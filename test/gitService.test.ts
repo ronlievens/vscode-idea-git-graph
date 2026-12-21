@@ -1,0 +1,418 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile, rename, readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { GitError, GitService } from '../src/gitService';
+
+test('native Git API receives the stash message as an options object', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'git-stash-api-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.com');
+  git('config', 'commit.gpgsign', 'false');
+  await writeFile(join(dir, 'file'), 'initial');
+  git('add', 'file');
+  git('commit', '-qm', 'initial');
+  await writeFile(join(dir, 'file'), 'changed');
+  const repository = {
+    rootUri: { scheme: 'file', fsPath: dir },
+    createStash: async (options?: { message?: string }) => {
+      git('stash', 'push', ...(options?.message ? ['-m', options.message] : []));
+    },
+  };
+  const Module = require('node:module');
+  const original = Module._load;
+  Module._load = function (id: string, ...args: unknown[]) {
+    if (id === 'vscode') return { Uri: { file: (path: string) => ({ fsPath: path }) }, extensions: { getExtension: () => ({ isActive: true, exports: { enabled: true, getAPI: () => ({ getRepository: () => repository }) } }) } };
+    return original.call(this, id, ...args);
+  };
+  try {
+    await new GitService(dir).action('stash', 'test');
+    assert.match(git('stash', 'list'), /: On .*: test$/);
+  } finally {
+    Module._load = original;
+  }
+});
+
+test('repository operations, pagination, filters, comparisons and actions', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'git-service-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  git('config', 'user.name', 'Test Author');
+  git('config', 'user.email', 'test@example.com');
+  git('config', 'commit.gpgsign', 'false');
+  const service = new GitService(dir);
+  assert.deepEqual(await service.log(), []);
+  await writeFile(join(dir, 'a file.txt'), 'one\n');
+  await service.stage(['a file.txt']);
+  assert.equal((await service.status())[0].index, 'A');
+  await service.unstage(['a file.txt']);
+  assert.equal((await service.status())[0].index, '?');
+  await service.stage(['a file.txt']);
+  await service.commit('first');
+  const first = (await service.log())[0];
+  assert.deepEqual(first.parents, []);
+  const details = await service.commitDetails(first.hash);
+  assert.deepEqual(details.signature, { status: 'N', signer: '', key: '' });
+  assert.deepEqual(details.diff.files, [{ status: 'A', path: 'a file.txt' }]);
+  assert.match(details.diff.patch, /\+one/);
+  await writeFile(join(dir, 'a file.txt'), 'two\n');
+  await service.stage(['a file.txt']);
+  await service.unstage(['a file.txt']);
+  assert.equal((await service.status())[0].workingTree, 'M');
+  await service.stage(['a file.txt']);
+  await service.commit('second\n\nbody');
+  const commits = await service.log();
+  assert.deepEqual(commits.map(c => c.subject), ['second', 'first']);
+  assert.equal((await service.log({ limit: 1, skip: 1 }))[0].hash, first.hash);
+  assert.equal((await service.log({ author: 'nobody' })).length, 0);
+  assert.equal((await service.log({ path: 'a file.txt' })).length, 2);
+  assert.equal((await service.log({ path: 'missing' })).length, 0);
+  assert.equal((await service.commitDetails('HEAD')).body.trim(), 'body');
+  assert.deepEqual((await service.diff('HEAD', first.hash)).files, [{ status: 'M', path: 'a file.txt' }]);
+  await service.createBranch('feature');
+  assert.ok((await service.refs()).some(ref => ref.name === 'refs/heads/feature'));
+  await service.switchBranch('feature');
+  assert.ok((await service.refs()).some(ref => ref.name === 'refs/heads/feature' && ref.head));
+  await rename(join(dir, 'a file.txt'), join(dir, 'renamed file.txt'));
+  await service.stage(['a file.txt', 'renamed file.txt']);
+  assert.equal((await service.status())[0].originalPath, 'a file.txt');
+  await service.commit('rename');
+  assert.equal((await service.diff('HEAD')).files[0].originalPath, 'a file.txt');
+  await assert.rejects(service.diff('--help'), /Invalid revision/);
+  await assert.rejects(service.stage([]), /valid path/);
+  await assert.rejects(service.log({ limit: -1 }), /pagination/);
+  await assert.rejects(service.switchBranch('--help'), GitError);
+});
+
+test('invalid repositories report Git errors', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'not-a-repository-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const service = new GitService(dir);
+  await assert.rejects(service.log(), GitError);
+  await assert.rejects(service.unstage(['file']), GitError);
+});
+
+test('remote symbolic refs are not listed as branches', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'git-remote-symref-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.com');
+  git('config', 'commit.gpgsign', 'false');
+  git('commit', '--allow-empty', '-qm', 'initial');
+  const hash = git('rev-parse', 'HEAD');
+  git('update-ref', 'refs/remotes/origin/main', hash);
+  git('update-ref', 'refs/remotes/origin/feature/HEAD', hash);
+  git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
+  const refs = await new GitService(dir).refs();
+  assert.ok(!refs.some(ref => ref.name === 'refs/remotes/origin/HEAD'));
+  assert.ok(refs.some(ref => ref.name === 'refs/remotes/origin/main'));
+  assert.ok(refs.some(ref => ref.name === 'refs/remotes/origin/feature/HEAD'));
+});
+
+test('refs are sorted by the target commit date, including annotated tags', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'git-ref-order-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.com');
+  git('config', 'commit.gpgsign', 'false');
+  git('config', 'tag.gpgSign', 'false');
+  const commit = (date: string) => execFileSync('git', ['commit', '--allow-empty', '-qm', date], { cwd: dir, env: { ...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } });
+  commit('2020-01-01T12:00:00Z');
+  git('branch', 'a-old');
+  git('tag', '-a', 'z-old', '-m', 'old');
+  commit('2022-01-01T12:00:00Z');
+  git('branch', 'z-new');
+  git('tag', 'a-new');
+  const refs = await new GitService(dir).refs();
+  assert.ok(refs.findIndex(ref => ref.name === 'refs/heads/z-new') < refs.findIndex(ref => ref.name === 'refs/heads/a-old'));
+  assert.ok(refs.findIndex(ref => ref.name === 'refs/tags/a-new') < refs.findIndex(ref => ref.name === 'refs/tags/z-old'));
+});
+
+test('tag refs resolve annotated and nested tags to their targets', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'git-tag-target-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.com');
+  git('config', 'commit.gpgsign', 'false');
+  git('config', 'tag.gpgSign', 'false');
+  git('commit', '--allow-empty', '-qm', 'first');
+  const first = git('rev-parse', 'HEAD');
+  git('tag', 'light', first);
+  git('tag', '-a', 'annotated', '-m', 'message', first);
+  git('tag', '-a', 'nested', '-m', 'nested', 'annotated');
+  git('commit', '--allow-empty', '-qm', 'second');
+  const second = git('rev-parse', 'HEAD');
+  git('tag', '-a', 'later', '-m', 'later', second);
+  await writeFile(join(dir, 'blob'), 'data');
+  const blob = git('hash-object', '-w', 'blob');
+  git('tag', '-a', 'blob-tag', '-m', 'blob', blob);
+  const service = new GitService(dir);
+  const refs = await service.refs();
+  for (const name of ['light', 'annotated', 'nested']) {
+    assert.equal(refs.find(ref => ref.name === `refs/tags/${name}`)?.hash, first);
+    assert.equal((await service.commitDetails(first)).refs.find(ref => ref.name === `refs/tags/${name}`)?.hash, first);
+  }
+  assert.equal(refs.find(ref => ref.name === 'refs/tags/later')?.hash, second);
+  assert.equal(refs.find(ref => ref.name === 'refs/tags/blob-tag')?.hash, blob);
+  assert.equal((await service.commitDetails(second)).refs.some(ref => ref.name === 'refs/tags/annotated'), false);
+  assert.equal((await service.commitDetails(first)).refs.find(ref => ref.name === 'refs/tags/later')?.hash, second);
+});
+
+test('search, content, metadata and safely dispatched actions', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'git-actions-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  git('config', 'user.name', 'Test Author');
+  git('config', 'user.email', 'test@example.com');
+  git('config', 'tag.gpgSign', 'false');
+  git('config', 'commit.gpgsign', 'false');
+  const service = new GitService(dir);
+  await writeFile(join(dir, 'a file.txt'), 'first\n');
+  await service.stage(['a file.txt']);
+  await service.commit('needle first');
+  const first = git('rev-parse', 'HEAD');
+  await writeFile(join(dir, 'a file.txt'), 'second\n');
+  await service.stage(['a file.txt']);
+  await service.commit('needle second');
+  assert.equal((await service.log({ text: 'needle', limit: 1, skip: 1 }))[0].hash, first);
+  assert.equal((await service.log({ text: first.slice(0, 10) }))[0].hash, first);
+  assert.equal((await service.log({ text: 'NEEDLE' })).length, 2);
+  assert.equal((await service.log({ text: 'NEEDLE', caseSensitive: true })).length, 0);
+  assert.equal((await service.log({ text: 'needle (first|second)', regex: true })).length, 2);
+  assert.equal((await service.log({ text: 'needle (first|second)' })).length, 0);
+  assert.equal(await service.content(first, 'a file.txt'), 'first\n');
+  await service.restoreFile(first, 'a file.txt');
+  assert.equal(await readFile(join(dir, 'a file.txt'), 'utf8'), 'first\n');
+  await assert.rejects(service.restoreFile(first, '../outside'), /Invalid path/);
+  assert.equal((await service.commitDetails(first)).email, 'test@example.com');
+  await service.action('createBranch', first, 'feature');
+  await service.action('createTag', first, 'v1');
+  assert.ok((await service.commitDetails(first)).refs.some(ref => ref.name === 'refs/tags/v1'));
+  await service.action('checkout', 'feature');
+  await writeFile(join(dir, 'a file.txt'), 'changed\n');
+  await service.action('stash', 'test stash');
+  assert.equal((await service.stashes()).length, 1);
+  await service.action('stashPop', 'stash@{0}');
+  assert.equal((await service.stashes()).length, 0);
+  await service.action('reset', first, 'hard');
+  await service.action('reset', first, 'soft');
+  await service.action('createBranch', first, 'disposable');
+  await service.action('deleteBranch', 'disposable');
+  await service.action('deleteTag', 'v1');
+  await assert.rejects(service.action('reset', 'HEAD', '--hard'), /Invalid/);
+  await assert.rejects(service.action('checkout', '--help'), /Invalid/);
+  await assert.rejects(service.action('createTag', 'HEAD', '--help'), /Invalid|failed/);
+  await assert.rejects(service.action('stashDrop', '--all'), /Invalid/);
+  await assert.rejects(service.action('unknown', 'HEAD'), /Invalid|Unsupported/);
+  await assert.rejects(service.content('--help', 'a file.txt'), /Invalid/);
+});
+
+test('detached HEAD and invalid HEAD are not treated as an empty repository', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'git-head-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.com');
+  git('config', 'commit.gpgsign', 'false');
+  const service = new GitService(dir);
+  assert.deepEqual(await service.log({ all: true }), []);
+  git('commit', '--allow-empty', '-qm', 'first');
+  const hash = git('rev-parse', 'HEAD');
+  git('checkout', '-q', '--detach');
+  assert.equal((await service.log())[0].hash, hash);
+  assert.ok((await service.refs()).every(ref => !ref.head));
+  await writeFile(join(dir, 'staged'), 'data');
+  await service.stage(['staged']);
+  await service.unstage(['staged']);
+  assert.equal((await service.status())[0].index, '?');
+  const blob = git('hash-object', '-w', 'staged');
+  git('update-ref', 'refs/tags/not-a-commit', blob);
+  git('symbolic-ref', 'HEAD', 'refs/tags/not-a-commit');
+  await assert.rejects(service.log(), GitError);
+  await service.stage(['staged']);
+  await assert.rejects(service.unstage(['staged']), GitError);
+});
+
+test('hex search combines message and hash matches before pagination', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'git-hex-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.com');
+  git('config', 'commit.gpgsign', 'false');
+  git('commit', '--allow-empty', '-qm', 'old');
+  const first = git('rev-parse', 'HEAD');
+  git('commit', '--allow-empty', '-qm', `message ${first.slice(0, 8).toUpperCase()}`);
+  const second = git('rev-parse', 'HEAD');
+  const service = new GitService(dir);
+  assert.deepEqual((await service.log({ text: first.slice(0, 8), limit: 1 })).map(c => c.hash), [second]);
+  assert.deepEqual((await service.log({ text: first.slice(0, 8).toUpperCase(), limit: 1, skip: 1 })).map(c => c.hash), [first]);
+});
+
+test('action integrates history operations and reports conflicts', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'git-action-history-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.com');
+  git('config', 'commit.gpgsign', 'false');
+  git('config', 'core.editor', 'true');
+  await writeFile(join(dir, 'file'), 'base\n');
+  git('add', 'file');
+  git('commit', '-qm', 'base');
+  const base = git('rev-parse', 'HEAD');
+  const service = new GitService(dir);
+  await service.action('createBranch', base, 'feature');
+  await service.action('checkout', 'feature');
+  await writeFile(join(dir, 'feature'), 'feature\n');
+  git('add', 'feature');
+  git('commit', '-qm', 'feature');
+  const feature = git('rev-parse', 'HEAD');
+  await service.action('checkout', 'main');
+  await service.action('merge', 'feature');
+  assert.equal(git('rev-parse', 'HEAD'), feature);
+  await service.action('revert', feature);
+  assert.equal(git('show', '--format=%s', '--no-patch', 'HEAD'), 'Revert "feature"');
+  await service.action('cherryPick', feature);
+  assert.equal(await readFile(join(dir, 'feature'), 'utf8'), 'feature\n');
+  await service.action('reset', base, 'mixed');
+  assert.equal(git('rev-parse', 'HEAD'), base);
+  assert.match(git('status', '--porcelain'), /\?\? feature/);
+  await rm(join(dir, 'feature'));
+  await service.action('checkout', 'feature');
+  await writeFile(join(dir, 'other'), 'other\n');
+  git('add', 'other');
+  git('commit', '-qm', 'other');
+  await service.action('checkout', 'main');
+  await writeFile(join(dir, 'main'), 'main\n');
+  git('add', 'main');
+  git('commit', '-qm', 'main');
+  const main = git('rev-parse', 'HEAD');
+  await service.action('checkout', 'feature');
+  await service.action('rebase', 'main');
+  assert.equal(git('merge-base', 'HEAD', 'main'), main);
+  assert.equal(git('log', '-1', '--format=%s'), 'other');
+  await service.action('checkout', base);
+  assert.equal(git('rev-parse', 'HEAD'), base);
+  assert.equal(git('rev-parse', '--abbrev-ref', 'HEAD'), 'HEAD');
+  await service.action('checkout', 'main');
+  git('checkout', '-qb', 'conflict');
+  await writeFile(join(dir, 'file'), 'conflict\n');
+  git('commit', '-qam', 'conflict');
+  await service.action('checkout', 'main');
+  await writeFile(join(dir, 'file'), 'main change\n');
+  git('commit', '-qam', 'main change');
+  await assert.rejects(service.action('merge', 'conflict'), GitError);
+  assert.match(git('status', '--porcelain'), /^UU file/m);
+  git('merge', '--abort');
+});
+
+test('action stash variants preserve and remove the selected entries', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'git-action-stash-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.com');
+  git('config', 'commit.gpgsign', 'false');
+  await writeFile(join(dir, 'file'), 'base\n');
+  git('add', 'file');
+  git('commit', '-qm', 'base');
+  const service = new GitService(dir);
+  await writeFile(join(dir, 'file'), 'first\n');
+  await service.action('stash', 'first');
+  await writeFile(join(dir, 'file'), 'second\n');
+  await service.action('stash', 'second');
+  await service.action('stashApply', 'stash@{1}');
+  assert.equal(await readFile(join(dir, 'file'), 'utf8'), 'first\n');
+  assert.equal((await service.stashes()).length, 2);
+  git('restore', 'file');
+  await service.action('stashDrop', 'stash@{1}');
+  assert.equal((await service.stashes()).length, 1);
+  await service.action('stashPop', '');
+  assert.equal(await readFile(join(dir, 'file'), 'utf8'), 'second\n');
+  assert.equal((await service.stashes()).length, 0);
+  await assert.rejects(service.action('stashPop', ''), GitError);
+});
+
+test('action fetch, push and pull use configured local remotes', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'git-action-remote-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.com');
+  git('config', 'commit.gpgsign', 'false');
+  git('init', '-q', '--bare', 'remote.git');
+  git('remote', 'add', 'origin', join(dir, 'remote.git'));
+  git('commit', '--allow-empty', '-qm', 'base');
+  git('push', '-qu', 'origin', 'main');
+  const service = new GitService(dir);
+  git('commit', '--allow-empty', '-qm', 'pushed');
+  await service.action('push', 'origin');
+  assert.equal(git('--git-dir=remote.git', 'rev-parse', 'refs/heads/main'), git('rev-parse', 'HEAD'));
+  git('reset', '--hard', 'HEAD^');
+  await service.action('fetch', 'origin');
+  await service.action('pull', 'origin');
+  assert.equal(git('log', '-1', '--format=%s'), 'pushed');
+  await service.action('fetch', '');
+  await service.action('push', '');
+  await service.action('pull', '');
+  for (const action of ['fetch', 'push', 'pull']) {
+    await assert.rejects(service.action(action, '--help'), /Invalid remote/);
+    await assert.rejects(service.action(action, 'missing'), /Invalid remote/);
+  }
+});
+
+test('action rejects invalid inputs and exposes Git failures', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'git-action-errors-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.com');
+  git('config', 'commit.gpgsign', 'false');
+  git('commit', '--allow-empty', '-qm', 'base');
+  const service = new GitService(dir);
+  for (const action of ['merge', 'rebase', 'cherryPick', 'revert', 'reset']) {
+    await assert.rejects(service.action(action, '--help', 'hard'), /Invalid revision/);
+    await assert.rejects(service.action(action, 'missing-revision', 'hard'), GitError);
+  }
+  for (const action of ['stashApply', 'stashPop', 'stashDrop']) {
+    await assert.rejects(service.action(action, 'stash@{-1}'), /Invalid stash/);
+  }
+  for (const action of ['createBranch', 'createTag']) {
+    await assert.rejects(service.action(action, 'HEAD', '-bad'), /Invalid/);
+    await assert.rejects(service.action(action, 'missing-revision', 'valid'), GitError);
+  }
+  for (const action of ['deleteBranch', 'deleteTag']) {
+    await assert.rejects(service.action(action, '-bad'), /Invalid/);
+    await assert.rejects(service.action(action, 'missing'), GitError);
+  }
+  await assert.rejects(service.action('checkout', 'missing-revision'), GitError);
+  await assert.rejects(service.action('reset', 'HEAD'), /Invalid reset mode/);
+  await assert.rejects(service.action('unknown', ''), /Unsupported action/);
+  await assert.rejects(service.action('deleteBranch', 'main'), (error: unknown) => {
+    assert.ok(error instanceof GitError);
+    assert.equal(error.args[0], 'branch');
+    assert.notEqual(error.code, 0);
+    assert.ok(error.stderr);
+    return true;
+  });
+});

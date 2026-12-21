@@ -1,0 +1,137 @@
+import * as vscode from 'vscode';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { isAbsolute, relative, sep } from 'node:path';
+import { stat } from 'node:fs/promises';
+import { GitRepository } from './gitApi';
+import { GitService } from './gitService';
+import { createRefActions } from './refActions';
+import { runCommitActionWorkflow } from './commitActions';
+import { openFileHistory } from './fileHistory';
+import { t } from './l10n';
+
+type Repository = GitRepository & { add(paths: string[]): Promise<void> };
+type GitExtension = { enabled: boolean; getAPI(version: 1): { repositories: readonly Repository[]; getRepository(uri: vscode.Uri): Repository | null } };
+const exec = promisify(execFile);
+
+export function registerExplorerActions(context: vscode.ExtensionContext): void {
+  const commands = ['commit', 'add', 'blame', 'diff', 'compareRevision', 'compareRef', 'history', 'currentRevision', 'rollback', 'push', 'pull', 'fetch', 'merge', 'rebase', 'branches', 'newBranch', 'newTag', 'reset', 'stash', 'unstash', 'remotes', 'clone'] as const;
+  type Action = typeof commands[number];
+  const mutations: readonly Action[] = ['commit', 'add', 'rollback', 'push', 'pull', 'fetch', 'merge', 'rebase', 'branches', 'newBranch', 'newTag', 'reset', 'stash', 'unstash', 'remotes', 'clone'];
+  const fileActions: readonly Action[] = ['commit', 'add', 'blame', 'diff', 'compareRevision', 'compareRef', 'history', 'currentRevision', 'rollback'];
+  const confirm = async (message: string) => {
+    const yes = t('Continue');
+    return await vscode.window.showWarningMessage(message, { modal: true }, yes) === yes;
+  };
+  for (const action of commands) {
+    context.subscriptions.push(vscode.commands.registerCommand(`ideaGitGraph.explorer.${action}`, async (uri?: vscode.Uri | { uri?: string }, selection?: unknown[]) => {
+      try {
+        if (mutations.includes(action) && !vscode.workspace.isTrusted) throw new Error(t('This action requires a trusted workspace.'));
+        if (action === 'clone') { await vscode.commands.executeCommand('git.clone'); return; }
+        const extension = vscode.extensions.getExtension<GitExtension>('vscode.git');
+        if (!extension) throw new Error(t('VS Code Git extension is unavailable.'));
+        const git = extension.isActive ? extension.exports : await extension.activate();
+        if (!git?.enabled) throw new Error(t('VS Code Git extension is disabled.'));
+        const api = git.getAPI(1);
+        if (selection && selection.length > 1) throw new Error(t('Select exactly one item.'));
+        const target = uri ?? selection?.[0];
+        const selected: vscode.Uri | undefined = target && typeof target === 'object' && 'scheme' in target && 'fsPath' in target
+          ? target as vscode.Uri
+          : target && typeof target === 'object' && 'uri' in target && typeof target.uri === 'string' ? vscode.Uri.parse(target.uri) : undefined;
+        if (target && !selected) throw new Error(t('Select a local file or folder.'));
+        if (selected && selected.scheme !== 'file') throw new Error(t('Select a local file or folder.'));
+        let repo = selected ? api.getRepository(selected) : undefined;
+        if (selected && !repo) throw new Error(t('No Git repository for the selected item.'));
+        if (!repo && !selected) {
+          if (api.repositories.length === 1) repo = api.repositories[0];
+          else if (api.repositories.length > 1) {
+            const choice = await vscode.window.showQuickPick(api.repositories.map(repository => ({ label: repository.rootUri.fsPath, repository })), { placeHolder: t('Select a repository') });
+            if (!choice) return;
+            repo = choice.repository;
+          }
+        }
+        if (!repo) throw new Error(t('No Git repository available.'));
+        const repository = repo;
+        const root = repository.rootUri.fsPath;
+        const path = selected ? relative(root, selected.fsPath) : '';
+        if (selected && (isAbsolute(path) || path === '..' || path.startsWith(`..${sep}`))) throw new Error(t('Selected path is outside the repository.'));
+        if (action === 'history' && selected && !path) throw new Error(t('Select a file, not a folder.'));
+        if (fileActions.includes(action) && (!selected || !path)) throw new Error(t('Select a file or folder within the repository.'));
+        const service = new GitService(root);
+        const run = async (args: string[]) => (await exec('git', args, { cwd: root, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_LITERAL_PATHSPECS: '1' }, maxBuffer: 10 * 1024 * 1024 })).stdout;
+        const refresh = () => repository.status();
+        const mutate = async (operation: () => Promise<unknown>) => { try { await operation(); } finally { await refresh(); } };
+        const revisionUri = (revision: string) => vscode.Uri.from({ scheme: 'idea-git-graph', path: `/${path}`, query: JSON.stringify({ repository: root, revision, path: path.split(sep).join('/') }) });
+        const pickRef = async () => {
+          const refs = await service.refs();
+          const choice = await vscode.window.showQuickPick(refs.map(ref => ({ label: ref.name, description: ref.hash.slice(0, 7), ref })), { placeHolder: t('Select a branch or tag') });
+          return choice?.ref.name;
+        };
+        const inputRevision = () => vscode.window.showInputBox({ prompt: t('Revision'), value: 'HEAD' });
+        switch (action) {
+          case 'add': await mutate(() => repository.add([selected!.fsPath])); break;
+          case 'commit': {
+            const message = await vscode.window.showInputBox({ prompt: t('Commit message'), validateInput: value => value.trim() ? undefined : t('Enter a commit message') });
+            if (message === undefined) break;
+            if (!message.trim() || message.includes('\0')) throw new Error(t('Invalid commit message'));
+            await mutate(() => run(['commit', '--only', '-m', message, '--', path]));
+            break;
+          }
+          case 'rollback': {
+            const checkDirty = () => {
+              if (vscode.workspace.textDocuments.some(doc => doc.isDirty && doc.uri.scheme === 'file' && (doc.uri.fsPath === selected!.fsPath || doc.uri.fsPath.startsWith(selected!.fsPath + sep)))) throw new Error(t('Save or close unsaved files before restoring.'));
+            };
+            checkDirty();
+            if (await confirm(t('Discard working tree changes for {0}? Staged changes are preserved.', path))) { checkDirty(); await mutate(() => run(['restore', '--worktree', '--', path])); }
+            break;
+          }
+          case 'diff': case 'compareRevision': case 'compareRef': case 'currentRevision': {
+            const revision = action === 'compareRevision' ? await inputRevision() : action === 'compareRef' ? await pickRef() : 'HEAD';
+            if (revision === undefined) break;
+            const hash = (await service.commitDetails(revision)).hash;
+            if (action === 'currentRevision') await vscode.window.showTextDocument(revisionUri(hash));
+            else await vscode.commands.executeCommand('vscode.diff', revisionUri(hash), selected, `${path} (${hash.slice(0, 7)} ↔ ${t('Local')})`);
+            break;
+          }
+          case 'history': {
+            const info = await stat(selected!.fsPath).catch((error: NodeJS.ErrnoException) => {
+              if (error.code === 'ENOENT') return undefined;
+              throw error;
+            });
+            if (info?.isDirectory()) throw new Error(t('Select a file, not a folder.'));
+            openFileHistory(service, path.split(sep).join('/'));
+            break;
+          }
+          case 'blame': {
+            const output = await run(['blame', '--', path]);
+            const document = await vscode.workspace.openTextDocument({ content: output, language: 'plaintext' });
+            await vscode.window.showTextDocument(document);
+            break;
+          }
+          case 'push': case 'pull': case 'fetch': await mutate(() => repository[action]()); break;
+          case 'stash': case 'unstash': case 'remotes': case 'newTag':
+            await createRefActions(service, refresh).run(action === 'unstash' ? 'stashApply' : action === 'remotes' ? 'remoteManage' : action === 'newTag' ? 'createTag' : 'stash', action === 'newTag' ? 'HEAD' : undefined); break;
+          case 'reset': {
+            const revision = await inputRevision();
+            if (revision !== undefined) await mutate(() => runCommitActionWorkflow(root, 'reset', revision));
+            break;
+          }
+          case 'newBranch': {
+            const name = await vscode.window.showInputBox({ prompt: t('New branch name') });
+            if (name !== undefined) await mutate(() => service.action('createBranch', 'HEAD', name));
+            break;
+          }
+          case 'merge': case 'rebase': case 'branches': {
+            const ref = await pickRef();
+            if (!ref) break;
+            if (!await confirm(t('{0} {1}? This can change the working tree.', action, ref))) break;
+            await mutate(() => service.action(action === 'branches' ? 'checkout' : action, action === 'branches' && ref.startsWith('refs/heads/') ? ref.slice(11) : ref));
+            break;
+          }
+        }
+      } catch (error) {
+        await vscode.window.showErrorMessage(t('Git action failed: {0}', error instanceof Error ? error.message : String(error)));
+      }
+    }));
+  }
+}
