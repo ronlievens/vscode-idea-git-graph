@@ -34,7 +34,7 @@ test('graph context commands use the displayed comparison and dispose with the p
   const vscode = {
     commands: { registerCommand: (id: string, fn: (...args: any[]) => any) => { assert.ok(!commands.has(id)); commands.set(id, fn); return { dispose: () => commands.delete(id) }; }, executeCommand: async () => {} },
     workspace: { isTrusted: true, fs: { writeFile: async (_uri: any, data: Uint8Array) => { saved.push(data); } }, registerTextDocumentContentProvider: () => ({ dispose() {} }), getConfiguration: () => ({ get: (_key: string, value: number) => value }) },
-    window: { createWebviewPanel: () => panel, showSaveDialog: async () => destination, showTextDocument: async (uri: any) => { shown.push(uri); }, showErrorMessage: async (message: string) => { errors.push(message); }, showWarningMessage: async (_message: string, _options: any, action: string) => confirmed ? action : undefined },
+    window: { createWebviewPanel: () => panel, showSaveDialog: async () => destination, showTextDocument: async (uri: any) => { shown.push(uri); }, showErrorMessage: async (message: string) => { errors.push(message); }, showInformationMessage: async () => undefined, showWarningMessage: async (_message: string, _options: any, action: string) => confirmed ? action : undefined },
     Uri: { joinPath: (...args: any[]) => args.join('/'), file: (path: string) => path, from: (uri: any) => uri }, ViewColumn: { One: 1 }, env: { clipboard: { writeText: async (text: string) => { clipboard = text; } } },
   };
   const loader = Module as unknown as { _load: (...args: any[]) => any };

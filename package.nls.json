@@ -2,6 +2,8 @@
   "extension.displayName": "IDEA Git Graph",
   "extension.description": "A git graph with a workflow inspired by IntelliJ IDEA.",
   "command.open": "Git Graph",
+  "command.applyPatch": "Git Graph: Apply Patch...",
+  "command.createChangesPatch": "Git Graph: Create Patch from Local Changes...",
   "command.compareBranches": "Git Graph: Compare Branches...",
   "command.checkout": "Checkout...",
   "command.merge": "Merge into Current Branch...",

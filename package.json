@@ -2,7 +2,7 @@
   "name": "idea-git-graph",
   "displayName": "%extension.displayName%",
   "description": "%extension.description%",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "publisher": "ronlievens",
   "license": "MIT",
   "repository": {
@@ -32,6 +32,8 @@
       },
       { "command": "ideaGitGraph.stash", "title": "Stash Changes", "icon": "$(archive)", "enablement": "isWorkspaceTrusted" },
       { "command": "ideaGitGraph.context.checkout", "title": "%command.checkout%" },
+      { "command": "ideaGitGraph.applyPatch", "title": "%command.applyPatch%", "icon": "$(diff-added)", "enablement": "isWorkspaceTrusted" },
+      { "command": "ideaGitGraph.createPatch", "title": "%command.createChangesPatch%", "icon": "$(diff)", "enablement": "isWorkspaceTrusted" },
       { "command": "ideaGitGraph.compareBranches", "title": "%command.compareBranches%" },
       { "command": "ideaGitGraph.context.merge", "title": "%command.merge%" },
       { "command": "ideaGitGraph.context.rebase", "title": "%command.rebase%" },
@@ -142,7 +144,9 @@
           "command": "ideaGitGraph.open",
           "group": "navigation@1"
         },
-        { "command": "ideaGitGraph.stash", "group": "navigation@2" }
+        { "command": "ideaGitGraph.stash", "group": "navigation@2" },
+        { "command": "ideaGitGraph.applyPatch", "group": "navigation@3" },
+        { "command": "ideaGitGraph.createPatch", "group": "navigation@4" }
       ],
       "webview/context": [
         { "command": "ideaGitGraph.context.checkout", "when": "webviewId == ideaGitGraph && webviewSection == branch" },
@@ -170,6 +174,7 @@
         { "command": "ideaGitGraph.context.createPatch", "when": "webviewId == ideaGitGraph && webviewSection == commitSelection" },
         { "command": "ideaGitGraph.context.multiRevert", "when": "webviewId == ideaGitGraph && webviewSection == commitSelection" },
         { "command": "ideaGitGraph.context.multiDrop", "when": "webviewId == ideaGitGraph && webviewSection == commitSelection" },
+        { "command": "ideaGitGraph.context.createPatch", "when": "webviewId == ideaGitGraph && webviewSection == commit" },
         { "command": "ideaGitGraph.context.undo", "when": "webviewId == ideaGitGraph && webviewSection == commit && isHead" },
         { "command": "ideaGitGraph.context.drop", "when": "webviewId == ideaGitGraph && webviewSection == commit" },
         { "command": "ideaGitGraph.context.checkout", "when": "webviewId == ideaGitGraph && webviewSection == tag" },

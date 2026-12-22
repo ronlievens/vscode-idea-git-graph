@@ -1,6 +1,4 @@
 import * as vscode from 'vscode';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { GitService, Commit, Ref } from './gitService';
 import { errorMessage, getGitRepositories, getGitRepository, GitRepository } from './gitApi';
 import { CommitAction, runCommitActionWorkflow } from './commitActions';
@@ -10,8 +8,68 @@ import { registerExplorerActions } from './explorerActions';
 import { registerEditorBlame } from './editorBlame';
 import { registerBranchCompare } from './branchCompare';
 import { t } from './l10n';
+import { applyPatch, changesPatch, ChangeScope, checkPatch, commitsPatch, localChanges } from './patches';
+import { sep } from 'node:path';
 const scheme = 'idea-git-graph';
-const exec = promisify(execFile);
+
+const patchFilters = { Patch: ['patch', 'diff'] };
+
+async function pickRepository(): Promise<GitRepository | undefined> {
+  const repositories = (await getGitRepositories()).filter(repository => repository.rootUri.scheme === 'file');
+  if (!repositories.length) { void vscode.window.showWarningMessage(t('Open a local repository with the built-in Git extension enabled.')); return undefined; }
+  return repositories.length === 1 ? repositories[0] : (await vscode.window.showQuickPick(repositories.map(repository => ({ label: vscode.workspace.asRelativePath(repository.rootUri), description: repository.rootUri.fsPath, repository })), { placeHolder: t('Choose a repository') }))?.repository;
+}
+
+async function pickPatchDestination(defaultUri?: vscode.Uri): Promise<vscode.Uri | undefined> {
+  return vscode.window.showSaveDialog({ ...(defaultUri ? { defaultUri } : {}), filters: patchFilters, saveLabel: t('Save patch') });
+}
+
+async function savePatch(destination: vscode.Uri, patch: Buffer): Promise<void> {
+  await vscode.workspace.fs.writeFile(destination, patch);
+  const open = t('Open File');
+  if (await vscode.window.showInformationMessage(t('Patch saved to {0}', destination.fsPath), open) === open) await vscode.window.showTextDocument(destination);
+}
+
+async function createChangesPatch(repository: GitRepository): Promise<void> {
+  const root = repository.rootUri.fsPath;
+  const changes = await localChanges(root);
+  if (changes.conflicted) throw new Error(t('Resolve merge conflicts before creating a patch'));
+  if (!changes.tracked) {
+    void vscode.window.showInformationMessage(changes.untracked ? t('Only untracked files have changed. Stage them to include them in a patch.') : t('The working tree is clean; there is nothing to create a patch from.'));
+    return;
+  }
+  const scope = await vscode.window.showQuickPick<{ label: string; scope: ChangeScope }>([
+    { label: t('All changes'), scope: 'all' }, { label: t('Staged changes'), scope: 'staged' }, { label: t('Unstaged changes'), scope: 'unstaged' },
+  ], { placeHolder: t('Changes to include (untracked files are not included)') });
+  if (!scope) return;
+  const patch = await changesPatch(root, scope.scope);
+  if (!patch.length) { void vscode.window.showInformationMessage(t('There are no changes of this kind.')); return; }
+  const destination = await pickPatchDestination(vscode.Uri.joinPath(repository.rootUri, 'changes.patch'));
+  if (destination) await savePatch(destination, patch);
+}
+
+async function applyPatchFile(repository: GitRepository): Promise<void> {
+  const root = repository.rootUri.fsPath;
+  const source = (await vscode.window.showOpenDialog({ canSelectMany: false, defaultUri: repository.rootUri, filters: patchFilters, openLabel: t('Apply Patch') }))?.[0];
+  if (!source) return;
+  await checkPatch(root, source.fsPath);
+  if (vscode.workspace.textDocuments.some(document => document.isDirty && document.uri.scheme === 'file' && document.uri.fsPath.startsWith(root + sep))) throw new Error(t('Save or close unsaved files before applying changes'));
+  try { await applyPatch(root, source.fsPath); }
+  catch (error) {
+    const threeWay = t('Try 3-Way Merge');
+    const reject = t('Apply with Rejects');
+    const choice = await vscode.window.showWarningMessage(t('The patch does not apply cleanly. Nothing was changed.'), { modal: true, detail: `${errorMessage(error)}\n\n${t('A 3-way merge can leave conflicts to resolve. Applying with rejects writes failed parts to .rej files.')}` }, threeWay, reject);
+    if (choice !== threeWay && choice !== reject) return;
+    try { await applyPatch(root, source.fsPath, choice === threeWay ? '3way' : 'reject'); }
+    catch (retryError) {
+      if (choice === threeWay && (await localChanges(root)).conflicted) void vscode.window.showWarningMessage(t('Patch applied with conflicts. Resolve them before committing.'));
+      else if (choice === reject) void vscode.window.showWarningMessage(t('Not everything could be applied. Check the working tree and any .rej files: {0}', errorMessage(retryError)));
+      else throw retryError;
+      return;
+    }
+  }
+  void vscode.window.showInformationMessage(t('Patch applied.'));
+}
 
 export function activate(context: vscode.ExtensionContext): void {
   registerBranchCompare(context);
@@ -35,13 +93,25 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(vscode.commands.registerCommand('ideaGitGraph.stash', async () => {
     if (!vscode.workspace.isTrusted) { void vscode.window.showWarningMessage(t('IDEA Git requires a trusted workspace.')); return; }
     try {
-      const repositories = (await getGitRepositories()).filter(repository => repository.rootUri.scheme === 'file');
-      if (!repositories.length) { void vscode.window.showWarningMessage(t('Open a local repository with the built-in Git extension enabled.')); return; }
-      const repository = repositories.length === 1 ? repositories[0] : (await vscode.window.showQuickPick(repositories.map(repository => ({ label: vscode.workspace.asRelativePath(repository.rootUri), description: repository.rootUri.fsPath, repository })), { placeHolder: t('Choose a repository') }))?.repository;
+      const repository = await pickRepository();
       if (!repository) return;
       await createRefActions(new GitService(repository.rootUri.fsPath), () => repository.status()).run('stash');
     } catch (error) { void vscode.window.showErrorMessage(t('Cannot open Git repository: {0}', String(error))); }
   }));
+  let refreshGraph: (() => Promise<void>) | undefined;
+  for (const [command, run] of [['applyPatch', applyPatchFile], ['createPatch', createChangesPatch]] as const) {
+    context.subscriptions.push(vscode.commands.registerCommand(`ideaGitGraph.${command}`, async () => {
+      if (!vscode.workspace.isTrusted) { void vscode.window.showWarningMessage(t('IDEA Git requires a trusted workspace.')); return; }
+      try {
+        const repository = await pickRepository();
+        if (!repository) return;
+        try { await run(repository); }
+        finally {
+          if (command === 'applyPatch') { await repository.status(); await refreshGraph?.(); }
+        }
+      } catch (error) { void vscode.window.showErrorMessage(t('Git action failed: {0}', errorMessage(error))); }
+    }));
+  }
   context.subscriptions.push(contentProvider, vscode.commands.registerCommand('ideaGitGraph.open', async () => {
     if (panel) { panel.reveal(); return; }
     if (!vscode.workspace.isTrusted) { void vscode.window.showWarningMessage(t('IDEA Git requires a trusted workspace.')); return; }
@@ -110,6 +180,8 @@ export function activate(context: vscode.ExtensionContext): void {
       try { await (await getGitRepository(service.repository))?.status(); }
       finally { await load(); }
     };
+    refreshGraph = () => load();
+    currentPanel.onDidDispose(() => { if (!panel) refreshGraph = undefined; });
     let refreshTimer: ReturnType<typeof setTimeout> | undefined;
     const repositoryListener = selectedRepository.state.onDidChange(() => {
       if (refreshTimer) clearTimeout(refreshTimer);
@@ -188,20 +260,9 @@ export function activate(context: vscode.ExtensionContext): void {
             await vscode.env.clipboard.writeText(message.hashes.join('\n'));
           } else if (message.action === 'createPatch') {
             if (!message.hashes.length || message.hashes.some((hash: string) => !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(hash))) throw new Error(t('Expected full commit hashes'));
-            const destination = await vscode.window.showSaveDialog({ filters: { Patch: ['patch', 'diff'] }, saveLabel: t('Save patch') });
+            const destination = await pickPatchDestination();
             if (!destination) return;
-            const options = { cwd: git.repository, encoding: 'buffer' as const, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } };
-            const ordered = (await exec('git', ['rev-list', '--no-walk', '--reverse', '--topo-order', ...new Set<string>(message.hashes)], options)).stdout.toString().trim().split('\n');
-            const patches: Buffer[] = [];
-            for (const hash of ordered) {
-              // format-patch silently skips a merge and emits an older commit instead.
-              const parents = (await exec('git', ['rev-list', '--parents', '-n', '1', hash], options)).stdout.toString().trim().split(' ');
-              if (parents.length > 2) throw new Error(t('Merge commits are not supported'));
-              const patch = (await exec('git', ['format-patch', '--stdout', '--no-signature', '--binary', '-1', hash], options)).stdout;
-              if (!patch.length) throw new Error(t('Cannot create a patch for commit {0}', hash));
-              patches.push(patch);
-            }
-            await vscode.workspace.fs.writeFile(destination, Buffer.concat(patches));
+            await savePatch(destination, await commitsPatch(git.repository, message.hashes));
           } else {
             try { await runCommitActionWorkflow(git.repository, message.action as CommitAction['type'], message.hashes); }
             finally { await refresh(); }
@@ -246,8 +307,10 @@ export function activate(context: vscode.ExtensionContext): void {
     const messageListener = currentPanel.webview.onDidReceiveMessage(handleMessage);
     currentPanel.onDidDispose(() => messageListener.dispose());
     for (const action of ['multiSquash', 'multiCherryPick', 'multiRevert', 'multiDrop', 'copyRevisions', 'createPatch']) {
-      const disposable = vscode.commands.registerCommand(`ideaGitGraph.context.${action}`, (data: { hashes?: string[] }) => {
-        return handleMessage({ type: 'action', action, hashes: data?.hashes });
+      const disposable = vscode.commands.registerCommand(`ideaGitGraph.context.${action}`, (data: { hashes?: string[]; hash?: string }) => {
+        // A single commit row has a hash but no selection.
+        const single = action === 'createPatch' && data?.hash ? [data.hash] : undefined;
+        return handleMessage({ type: 'action', action, hashes: data?.hashes ?? single });
       });
       currentPanel.onDidDispose(() => disposable.dispose());
     }

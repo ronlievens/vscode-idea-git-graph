@@ -71,6 +71,15 @@ Squash and drop rewrite later commits too, so avoid using them on history shared
 
 Applying a stash may cause conflicts; resolve them before continuing. Pop and drop require confirmation.
 
+## Patches
+
+The **Source Control** title bar has two patch buttons. If multiple repositories are open, select the repository first. Both are also in the Command Palette.
+
+- **Apply Patch** applies a `.patch` or `.diff` file to the working tree with `git apply`. If it does not apply cleanly, nothing changes and you can retry with a 3-way merge (may leave conflicts, and stages the result) or with rejects (writes failed parts to `.rej` files). Commits in a mail-formatted patch are not recreated.
+- **Create Patch from Local Changes** saves all, staged or unstaged changes of tracked files. Stage new files to include them.
+
+In Git Graph, right-click one or more selected commits and choose **Create Patch...**. Merge commits are not supported.
+
 ## Comparing changes
 
 ### Compare commits
