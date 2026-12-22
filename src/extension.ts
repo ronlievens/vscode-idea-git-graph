@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { GitService, Commit, Ref } from './gitService';
-import { getGitRepositories, getGitRepository, GitRepository } from './gitApi';
+import { errorMessage, getGitRepositories, getGitRepository, GitRepository } from './gitApi';
 import { CommitAction, runCommitActionWorkflow } from './commitActions';
 import { createRefActions, RefAction } from './refActions';
 import { createFileActions, FileAction } from './fileActions';
@@ -23,6 +23,7 @@ export function activate(context: vscode.ExtensionContext): void {
   let refs: Ref[] = [];
   let filters = { text: '', branch: '', user: '', date: '', path: '', regex: false, caseSensitive: false };
   let generation = 0;
+  let loadedFilters = '';
   let detailGeneration = 0;
   const contentProvider = vscode.workspace.registerTextDocumentContentProvider(scheme, {
     async provideTextDocumentContent(uri) {
@@ -53,7 +54,7 @@ export function activate(context: vscode.ExtensionContext): void {
       selectedRepository = picked;
       service = new GitService(picked.rootUri.fsPath);
     } catch (error) { void vscode.window.showErrorMessage(t('Cannot open Git repository: {0}', String(error))); return; }
-    commits = []; filters = { text: '', branch: '', user: '', date: '', path: '', regex: false, caseSensitive: false };
+    commits = []; loadedFilters = ''; filters = { text: '', branch: '', user: '', date: '', path: '', regex: false, caseSensitive: false };
     panel = vscode.window.createWebviewPanel('ideaGitGraph', 'Git Graph', vscode.ViewColumn.One, { enableScripts: true, localResourceRoots: [vscode.Uri.joinPath(context.extensionUri, 'media'), vscode.Uri.joinPath(context.extensionUri, 'node_modules', '@vscode', 'codicons', 'dist')] });
     const currentPanel = panel;
     const css = currentPanel.webview.asWebviewUri(vscode.Uri.joinPath(context.extensionUri, 'media', 'style.css'));
@@ -70,13 +71,19 @@ export function activate(context: vscode.ExtensionContext): void {
       const id = ++generation;
       const repository = await getGitRepository(git.repository);
       const pageSize = Math.max(20, Math.min(500, vscode.workspace.getConfiguration('ideaGitGraph').get<number>('pageSize', 100)));
+      // Only extend or keep the loaded pages when they were loaded with the current filters.
+      const filterKey = JSON.stringify(filters);
+      const sameFilters = filterKey === loadedFilters;
+      append = append && sameFilters;
+      const limit = !append && sameFilters ? Math.max(pageSize, commits.length) : pageSize;
       const [page, nextRefs, statusEntries, stashes] = await Promise.all([
-        git.log({ limit: pageSize + 1, skip: append ? commits.length : 0, ...(filters.branch ? { revision: filters.branch } : { all: true }), ...(filters.user ? { author: filters.user } : {}), ...(filters.date ? { since: filters.date } : {}), ...(filters.path ? { path: filters.path } : {}), ...(filters.text ? { text: filters.text, regex: filters.regex, caseSensitive: filters.caseSensitive } : {}) }),
+        git.log({ limit: limit + 1, skip: append ? commits.length : 0, ...(filters.branch ? { revision: filters.branch } : { all: true }), ...(filters.user ? { author: filters.user } : {}), ...(filters.date ? { since: filters.date } : {}), ...(filters.path ? { path: filters.path } : {}), ...(filters.text ? { text: filters.text, regex: filters.regex, caseSensitive: filters.caseSensitive } : {}) }),
         git.refs(), git.status(), git.stashes()
       ]);
       if (id !== generation) return;
       refs = nextRefs;
-      commits = append ? commits.concat(page.slice(0, pageSize)) : page.slice(0, pageSize);
+      commits = append ? commits.concat(page.slice(0, limit)) : page.slice(0, limit);
+      loadedFilters = filterKey;
       const short = (name: string) => name.replace(/^refs\/(heads|remotes|tags)\//, '');
       const head = refs.find(ref => ref.head);
       const refsByHash = new Map<string, string[]>();
@@ -88,7 +95,7 @@ export function activate(context: vscode.ExtensionContext): void {
       await send({ type: 'state', state: {
         commits: commits.map(commit => ({ ...commit, refs: refsByHash.get(commit.hash) || [] })),
         refs: { head: head ? short(head.name) : '', local: refs.filter(ref => ref.name.startsWith('refs/heads/')).map(ref => short(ref.name)), remote: refs.filter(ref => ref.name.startsWith('refs/remotes/')).map(ref => short(ref.name)), tags: refs.filter(ref => ref.name.startsWith('refs/tags/')).map(ref => short(ref.name)), stashes },
-        dirty: repository ? repository.state.indexChanges.length + repository.state.workingTreeChanges.length + repository.state.untrackedChanges.length > 0 : statusEntries.length > 0, hasMore: page.length > pageSize, branch: repository?.state.HEAD?.name || (head ? short(head.name) : ''), headHash: repository?.state.HEAD?.commit || head?.hash || '', filters
+        dirty: repository ? repository.state.indexChanges.length + repository.state.workingTreeChanges.length + repository.state.untrackedChanges.length > 0 : statusEntries.length > 0, hasMore: page.length > limit, branch: repository?.state.HEAD?.name || (head ? short(head.name) : ''), headHash: repository?.state.HEAD?.commit || head?.hash || '', filters
       } });
     };
     const refresh = async () => {
@@ -187,6 +194,9 @@ export function activate(context: vscode.ExtensionContext): void {
             const ordered = (await exec('git', ['rev-list', '--no-walk', '--reverse', '--topo-order', ...new Set<string>(message.hashes)], options)).stdout.toString().trim().split('\n');
             const patches: Buffer[] = [];
             for (const hash of ordered) {
+              // format-patch silently skips a merge and emits an older commit instead.
+              const parents = (await exec('git', ['rev-list', '--parents', '-n', '1', hash], options)).stdout.toString().trim().split(' ');
+              if (parents.length > 2) throw new Error(t('Merge commits are not supported'));
               const patch = (await exec('git', ['format-patch', '--stdout', '--no-signature', '--binary', '-1', hash], options)).stdout;
               if (!patch.length) throw new Error(t('Cannot create a patch for commit {0}', hash));
               patches.push(patch);
@@ -220,12 +230,21 @@ export function activate(context: vscode.ExtensionContext): void {
             const confirm = await vscode.window.showWarningMessage(message.target ? t('Run {0} on {1}?', message.action, message.target) : t('Run {0}?', message.action), { modal: true }, proceed);
             if (confirm !== proceed) return;
           }
-          try { await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: t('Git: {0}', message.action) }, () => git.action(message.action, message.target, extra)); }
+          const run = (option = extra) => vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: t('Git: {0}', message.action) }, () => git.action(message.action, message.target, option));
+          try {
+            try { await run(); }
+            catch (error) {
+              if (message.action !== 'deleteBranch' || await git.isMerged(message.target)) throw error;
+              const force = t('Force Delete');
+              if (await vscode.window.showWarningMessage(t('Branch {0} is not fully merged. Delete it anyway?', message.target), { modal: true, detail: t('Commits that exist only on this branch can be lost.') }, force) === force) await run('force');
+            }
+          }
           finally { await refresh(); }
         }
-      } catch (error) { const text = error instanceof Error ? error.message : String(error); await send({ type: 'error', message: text }); void vscode.window.showErrorMessage(text); }
+      } catch (error) { const text = errorMessage(error); await send({ type: 'error', message: text }); void vscode.window.showErrorMessage(text); }
     };
-    currentPanel.webview.onDidReceiveMessage(handleMessage, undefined, context.subscriptions);
+    const messageListener = currentPanel.webview.onDidReceiveMessage(handleMessage);
+    currentPanel.onDidDispose(() => messageListener.dispose());
     for (const action of ['multiSquash', 'multiCherryPick', 'multiRevert', 'multiDrop', 'copyRevisions', 'createPatch']) {
       const disposable = vscode.commands.registerCommand(`ideaGitGraph.context.${action}`, (data: { hashes?: string[] }) => {
         return handleMessage({ type: 'action', action, hashes: data?.hashes });

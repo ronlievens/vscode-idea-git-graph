@@ -538,7 +538,8 @@
       state.hasMore = Boolean(incoming.hasMore);
       if (incoming.filters) {
         state.filters = incoming.filters;
-        for (const [key] of filterDefinitions) filterInputs[key].value = incoming.filters[key] || '';
+        // A pending debounce means the user is still typing; keep their text.
+        for (const [key] of filterDefinitions) if (key !== 'text' || filterTimer === undefined) filterInputs[key].value = incoming.filters[key] || '';
         updateFilterLabels();
       }
       showError(incoming.error);

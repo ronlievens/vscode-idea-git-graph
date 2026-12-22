@@ -82,6 +82,12 @@ export class GitService {
     return (await this.run(['rev-parse', '--verify', '--end-of-options', `${value}^{commit}`])).trim();
   }
 
+  /** Older Git (e.g. 2.43) peels only one level of a nested annotated tag. */
+  private async target(name: string, hash: string, peeledHash: string, peeledType: string): Promise<string> {
+    if (peeledType !== 'tag') return peeledHash || hash;
+    return (await this.run(['rev-parse', '--verify', '--end-of-options', `${name}^{}`])).trim();
+  }
+
   private async unbornHead(error: unknown): Promise<void> {
     if (!(error instanceof GitError)) throw error;
     await this.run(['status', '--porcelain=v1']);
@@ -146,11 +152,11 @@ export class GitService {
 
   /** Local branches, remote branches and tags, ordered by target commit date. */
   async refs(): Promise<Ref[]> {
-    const raw = await this.run(['for-each-ref', '--format=%(refname)%00%(objectname)%00%(HEAD)%00%(committerdate:unix)%00%(*committerdate:unix)%00%(*objectname)%00%(symref)', 'refs/heads', 'refs/remotes', 'refs/tags']);
-    return raw.split('\n').filter(Boolean).map(line => {
-      const [name, hash, head, date, peeledDate, peeledHash, symref] = line.split('\0');
-      return { ref: { name, hash: peeledHash || hash, head: head === '*' }, date: Number(peeledDate || date) || 0, symref };
-    }).filter(item => !item.ref.name.startsWith('refs/remotes/') || !item.symref)
+    const raw = await this.run(['for-each-ref', '--format=%(refname)%00%(objectname)%00%(HEAD)%00%(committerdate:unix)%00%(*committerdate:unix)%00%(*objectname)%00%(symref)%00%(*objecttype)', 'refs/heads', 'refs/remotes', 'refs/tags']);
+    return (await Promise.all(raw.split('\n').filter(Boolean).map(async line => {
+      const [name, hash, head, date, peeledDate, peeledHash, symref, peeledType] = line.split('\0');
+      return { ref: { name, hash: await this.target(name, hash, peeledHash, peeledType), head: head === '*' }, date: Number(peeledDate || date) || 0, symref };
+    }))).filter(item => !item.ref.name.startsWith('refs/remotes/') || !item.symref)
       .sort((a, b) => b.date - a.date || a.ref.name.localeCompare(b.ref.name)).map(item => item.ref);
   }
 
@@ -196,13 +202,13 @@ export class GitService {
     const [raw, diff, containing] = await Promise.all([
       this.run(['show', '-s', '--format=format:%H%x00%P%x00%an%x00%ae%x00%aI%x00%s%x00%b%x00%G?%x00%GS%x00%GK', hash, '--']),
       this.diff(hash),
-      this.run(['for-each-ref', `--contains=${hash}`, '--format=%(refname)%00%(objectname)%00%(HEAD)%00%(*objectname)', 'refs/heads', 'refs/remotes', 'refs/tags']),
+      this.run(['for-each-ref', `--contains=${hash}`, '--format=%(refname)%00%(objectname)%00%(HEAD)%00%(*objectname)%00%(*objecttype)', 'refs/heads', 'refs/remotes', 'refs/tags']),
     ]);
     const [id, parents, author, email, date, subject, body, status, signer, key] = raw.split('\0');
-    const refs = containing.split('\n').filter(Boolean).map(line => {
-      const [name, hash, head, peeledHash] = line.split('\0');
-      return { name, hash: peeledHash || hash, head: head === '*' };
-    });
+    const refs = await Promise.all(containing.split('\n').filter(Boolean).map(async line => {
+      const [name, hash, head, peeledHash, peeledType] = line.split('\0');
+      return { name, hash: await this.target(name, hash, peeledHash, peeledType), head: head === '*' };
+    }));
     return { hash: id, parents: parents ? parents.split(' ') : [], author, email, date, subject, body, refs, diff, signature: { status, signer, key } };
   }
 
@@ -282,9 +288,7 @@ export class GitService {
       }
       case 'deleteBranch': {
         await branch(target);
-        const repository = await getGitRepository(this.repository);
-        if (repository) await repository.deleteBranch(target, false);
-        else await this.run(['branch', '-d', '--', target]);
+        await this.run(['branch', extra === 'force' ? '-D' : '-d', '--', target]);
         return;
       }
       case 'deleteTag': {
@@ -325,6 +329,15 @@ export class GitService {
         return;
       }
       default: throw new Error(t('Unsupported action'));
+    }
+  }
+
+  /** Whether a local branch is contained in HEAD. Independent of the language of Git's messages. */
+  async isMerged(branch: string): Promise<boolean> {
+    try { await this.run(['merge-base', '--is-ancestor', `refs/heads/${branch}`, 'HEAD']); return true; }
+    catch (error) {
+      if (error instanceof GitError && error.code === 1) return false;
+      throw error;
     }
   }
 

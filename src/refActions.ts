@@ -1,6 +1,7 @@
 import type * as vscode from 'vscode';
 import { spawn } from 'node:child_process';
 import { GitService } from './gitService';
+import { errorMessage } from './gitApi';
 import { t } from './l10n';
 
 export type RefAction = 'stash' | 'stashApply' | 'stashPop' | 'stashDrop' | 'stashBranch' | 'fetch' | 'fetchAllPrune' | 'pull' | 'push' | 'pullBranch' | 'pushBranch' | 'remoteAdd' | 'remoteRemove' | 'remoteManage' | 'createTag' | 'deleteTag' | 'pushTag' | 'deleteRemoteTag' | 'deleteRemoteBranch';
@@ -84,15 +85,21 @@ export function createRefActions(service: GitService, refresh: () => void | Prom
             }
             if (!target || !entries.some(entry => entry.ref === target)) throw new Error(t('Invalid or unavailable stash'));
             const displayTarget = target.replace(/^stash@\{([0-9]+)\}$/, 'Stash $1');
+            // stash@{n} shifts when stashes are added or removed while a dialog is open.
+            const unchanged = async () => {
+              if ((await service.stashes()).join('\n') !== stashes.join('\n')) throw new Error(t('Invalid or unavailable stash'));
+            };
             if (action === 'stashBranch') {
               const name = await dialogs.input({ prompt: t('New branch name') });
               if (name === undefined) return false;
               await branch(name);
               if (!await dialogs.confirm(t('Create branch {0} from {1}?', name, displayTarget), t('This checks out the new branch and applies the stash; the stash is dropped on success.'))) return false;
+              await unchanged();
               await mutate(() => git(['stash', 'branch', name, target!]));
             } else {
               if (action === 'stashPop' && !await dialogs.confirm(t('Pop {0}?', displayTarget), t('Applies the stash to the working tree and removes it if successful. If applying fails, the stash is kept.'), t('Pop Stash'))) return false;
               if (action === 'stashDrop' && !await dialogs.confirm(t('Drop {0}?', displayTarget), t('Permanently removes the stash without applying its changes.'), t('Drop Stash'))) return false;
+              await unchanged();
               await mutate(() => service.action(action, target!));
             }
             break;
@@ -196,7 +203,7 @@ export function createRefActions(service: GitService, refresh: () => void | Prom
         }
         success = true;
       } catch (error) {
-        await dialogs.error(t('Git workflow failed: {0}', error instanceof Error ? error.message : String(error)));
+        await dialogs.error(t('Git workflow failed: {0}', errorMessage(error)));
       } finally {
         if (attempted) {
           try { await refresh(); }

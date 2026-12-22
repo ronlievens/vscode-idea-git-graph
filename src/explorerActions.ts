@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { isAbsolute, relative, sep } from 'node:path';
 import { stat } from 'node:fs/promises';
-import { GitRepository } from './gitApi';
+import { errorMessage, GitRepository } from './gitApi';
 import { GitService } from './gitService';
 import { createRefActions } from './refActions';
 import { runCommitActionWorkflow } from './commitActions';
@@ -130,7 +130,7 @@ export function registerExplorerActions(context: vscode.ExtensionContext): void 
           }
         }
       } catch (error) {
-        await vscode.window.showErrorMessage(t('Git action failed: {0}', error instanceof Error ? error.message : String(error)));
+        await vscode.window.showErrorMessage(t('Git action failed: {0}', errorMessage(error)));
       }
     }));
   }

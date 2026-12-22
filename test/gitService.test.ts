@@ -6,6 +6,32 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { GitError, GitService } from '../src/gitService';
 
+test('local branch deletion reports Git errors even when the native API is available', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'git-delete-branch-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.com');
+  git('commit', '--allow-empty', '-qm', 'initial');
+  git('switch', '-qc', 'feature');
+  git('commit', '--allow-empty', '-qm', 'unmerged');
+  git('switch', '-q', '-');
+  const repository = { rootUri: { scheme: 'file', fsPath: dir }, deleteBranch: async () => { throw new Error('Failed to execute git'); } };
+  const Module = require('node:module');
+  const original = Module._load;
+  Module._load = function (id: string, ...args: unknown[]) {
+    if (id === 'vscode') return { l10n: { t: (message: string, ...values: string[]) => message.replace(/\{(\d+)\}/g, (_match: string, index: string) => values[Number(index)]) }, Uri: { file: (path: string) => ({ fsPath: path }) }, extensions: { getExtension: () => ({ isActive: true, exports: { enabled: true, getAPI: () => ({ getRepository: () => repository }) } }) } };
+    return original.call(this, id, ...args);
+  };
+  try {
+    await assert.rejects(new GitService(dir).action('deleteBranch', 'feature'), /not fully merged/);
+    assert.equal(git('branch', '--list', 'feature'), 'feature');
+  } finally {
+    Module._load = original;
+  }
+});
+
 test('native Git API receives the stash message as an options object', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'git-stash-api-'));
   t.after(() => rm(dir, { recursive: true, force: true }));

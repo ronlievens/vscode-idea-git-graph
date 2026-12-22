@@ -30,7 +30,7 @@ test('graph context commands use the displayed comparison and dispose with the p
     async status() { return []; }
     async stashes() { return ['stash@{0}: On main: my saved changes']; }
   }
-  const panel = { webview: { asWebviewUri: (uri: any) => uri, cspSource: 'test', html: '', postMessage: async (message: any) => { if (message.type === 'state') states.push(message.state); }, onDidReceiveMessage: (fn: typeof receive) => { receive = fn; } }, onDidDispose: (fn: () => void) => disposers.push(fn), reveal() {} };
+  const panel = { webview: { asWebviewUri: (uri: any) => uri, cspSource: 'test', html: '', postMessage: async (message: any) => { if (message.type === 'state') states.push(message.state); }, onDidReceiveMessage: (fn: typeof receive) => { receive = fn; return { dispose() {} }; } }, onDidDispose: (fn: () => void) => disposers.push(fn), reveal() {} };
   const vscode = {
     commands: { registerCommand: (id: string, fn: (...args: any[]) => any) => { assert.ok(!commands.has(id)); commands.set(id, fn); return { dispose: () => commands.delete(id) }; }, executeCommand: async () => {} },
     workspace: { isTrusted: true, fs: { writeFile: async (_uri: any, data: Uint8Array) => { saved.push(data); } }, registerTextDocumentContentProvider: () => ({ dispose() {} }), getConfiguration: () => ({ get: (_key: string, value: number) => value }) },
@@ -44,7 +44,7 @@ test('graph context commands use the displayed comparison and dispose with the p
     loader._load = function (id: string, ...args: any[]) {
       if (id === 'vscode') return vscode;
       if (id === './gitService') return { GitService };
-      if (id === './gitApi') return { getGitRepositories: async () => [repository], getGitRepository: async () => repository };
+      if (id === './gitApi') return { errorMessage: (error: Error) => error.message, getGitRepositories: async () => [repository], getGitRepository: async () => repository };
       if (id === './refActions') return { createRefActions: (_git: any, refresh: () => Promise<void>) => ({ run: async (...args: any[]) => { refCalls.push(args); if (args[0] === 'deleteRemoteBranch') { branchExists = false; await refresh(); } } }) };
       if (id === './fileActions') return { createFileActions: () => ({ run: async (request: any) => { fileCalls.push(request); } }) };
       if (id === './commitActions') return { runCommitActionWorkflow: async (...args: any[]) => { commitCalls.push(args); return false; } };

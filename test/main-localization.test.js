@@ -213,3 +213,11 @@ test('commit selection supports ranges and toggling while retaining comparison',
   assert.equal(rows().filter(row => row.classList.contains('selected')).length, 1);
   assert.equal(JSON.parse(rows()[0].attributes['data-vscode-context']).webviewSection, 'commit');
 });
+test('a state update does not overwrite search text that is still being typed', () => {
+  const { send, byClass } = setup({ setTimeout: () => 1, clearTimeout() {} });
+  const input = byClass('search-input');
+  input.value = 'fix';
+  input.events.input();
+  send({ type: 'state', state: { filters: { text: '' } } });
+  assert.equal(input.value, 'fix');
+});

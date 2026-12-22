@@ -110,5 +110,5 @@ button:focus-visible, input:focus-visible, summary:focus-visible { outline: 1px 
 .status-U { color: var(--vscode-gitDecoration-conflictingResourceForeground, var(--vscode-errorForeground)); }
 .file-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .empty { padding: 20px 16px; color: var(--vscode-descriptionForeground); }
-@media (max-width: 850px) { .layout { grid-template-columns: 150px minmax(250px, 1fr) 230px; } .commit-author { display: none; } }
-@media (max-width: 630px) { .layout { grid-template-columns: 1fr; overflow: auto; } .sidebar, .history, .details { min-height: 180px; max-height: 55vh; border: 0; border-bottom: 1px solid var(--vscode-panel-border); } .history { min-height: 350px; } }
+@media (max-width: 850px) { .commit-author { display: none; } }
+@media (max-width: 630px) { .layout { grid-template-columns: 1fr; overflow: auto; } .splitter { display: none; } .sidebar, .history, .details { min-height: 180px; max-height: 55vh; border: 0; border-bottom: 1px solid var(--vscode-panel-border); } .history { min-height: 350px; } }

@@ -49,3 +49,12 @@ export async function getGitRepository(path: string): Promise<GitRepository | un
     return realpathSync(repository.rootUri.fsPath) === realpathSync(path) ? repository : undefined;
   } catch { return undefined; }
 }
+
+/** The built-in Git extension reports only a generic message; the reason is in stderr. */
+export function errorMessage(error: unknown): string {
+  if (!(error instanceof Error)) return String(error);
+  const { stderr } = error as Error & { stderr?: unknown };
+  return error.message === 'Failed to execute git' && typeof stderr === 'string' && stderr.trim()
+    ? `${error.message}: ${stderr.trim()}`
+    : error.message;
+}
