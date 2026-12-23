@@ -10,6 +10,7 @@ test('graph context commands use the displayed comparison and dispose with the p
   const disposers: (() => void)[] = [];
   const shown: any[] = [], errors: string[] = [], restored: string[][] = [], diffs: string[][] = [];
   const refCalls: any[][] = [], fileCalls: any[] = [], commitCalls: any[][] = [];
+  const localCalls: string[][] = [];
   let confirmed = false;
   let branchExists = true;
   let gitService: GitService;
@@ -27,7 +28,10 @@ test('graph context commands use the displayed comparison and dispose with the p
     async restoreFile(...args: string[]) { restored.push(args); }
     async log(options: any) { if (options.revision && !branchExists) throw new Error('fatal: Needed a single revision'); return []; }
     async refs() { return branchExists ? [{ name: 'refs/remotes/origin/feature', hash: 'abc', head: false }] : []; }
-    async status() { return []; }
+    async status() { return [{ index: 'R', workingTree: 'M', path: 'new', originalPath: 'old' }, { index: '?', workingTree: '?', path: 'other' }]; }
+    async unstage(paths: string[]) { localCalls.push(['unstage', ...paths]); }
+    async stage(paths: string[]) { localCalls.push(['stage', ...paths]); }
+    async rollback(paths: string[]) { localCalls.push(['rollback', ...paths]); }
     async stashes() { return ['stash@{0}: On main: my saved changes']; }
   }
   const panel = { webview: { asWebviewUri: (uri: any) => uri, cspSource: 'test', html: '', postMessage: async (message: any) => { if (message.type === 'state') states.push(message.state); }, onDidReceiveMessage: (fn: typeof receive) => { receive = fn; return { dispose() {} }; } }, onDidDispose: (fn: () => void) => disposers.push(fn), reveal() {} };
@@ -99,7 +103,15 @@ test('graph context commands use the displayed comparison and dispose with the p
   assert.equal(JSON.parse(shown[0].query).revision, 'resolved-hash');
   await revert(data);
   assert.deepEqual(restored, []);
+  const rollback = commands.get('ideaGitGraph.local.rollback')!;
+  await rollback({ localGroup: 'changes', path: 'new' });
+  assert.deepEqual(localCalls, []);
   confirmed = true;
+  await rollback({ localGroup: 'untracked', wholeGroup: true });
+  await rollback({ localGroup: 'changes', path: 'new' });
+  await commands.get('ideaGitGraph.local.unstage')!({ localGroup: 'staged', wholeGroup: true });
+  await commands.get('ideaGitGraph.local.stage')!({ localGroup: 'untracked', path: 'other' });
+  assert.deepEqual(localCalls, [['rollback', 'new'], ['unstage', 'old', 'new'], ['stage', 'other']]);
   await revert(data);
   assert.deepEqual(restored, [['resolved-hash', 'comparison.txt']]);
   assert.deepEqual(diffs, [['selected', 'base'], ['selected', 'base'], ['selected', 'base']]);

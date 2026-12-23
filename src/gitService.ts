@@ -1,3 +1,4 @@
+import { parseStatus } from './localChanges';
 import { spawn } from 'node:child_process';
 import { getGitRepository } from './gitApi';
 import { t } from './l10n';
@@ -42,7 +43,7 @@ export interface LogOptions {
 }
 
 export interface Ref { name: string; hash: string; head: boolean; }
-export interface StatusEntry { index: string; workingTree: string; path: string; originalPath?: string; }
+export interface StatusEntry { index: string; workingTree: string; headBlob?: string; indexBlob?: string; path: string; originalPath?: string; }
 export interface FileChange { status: string; path: string; originalPath?: string; }
 export interface DiffData { files: FileChange[]; patch: string; }
 /** Git's raw %G? status and %GS/%GK signer and key strings; unavailable values are empty strings. */
@@ -161,16 +162,8 @@ export class GitService {
   }
 
   /** Porcelain status; rename entries include originalPath. */
-  async status(): Promise<StatusEntry[]> {
-    const parts = (await this.run(['status', '--porcelain=v1', '-z', '--untracked-files=all'])).split('\0');
-    const entries: StatusEntry[] = [];
-    for (let i = 0; i < parts.length && parts[i]; i++) {
-      const item = parts[i];
-      const entry: StatusEntry = { index: item[0], workingTree: item[1], path: item.slice(3) };
-      if (item[0] === 'R' || item[0] === 'C' || item[1] === 'R' || item[1] === 'C') entry.originalPath = parts[++i];
-      entries.push(entry);
-    }
-    return entries;
+  async status(includeBlobs = false): Promise<StatusEntry[]> {
+    return parseStatus(await this.run(['status', '--porcelain=v2', '-z', '-uall']), includeBlobs);
   }
 
   /** Compare commits as `from..to`; omit `from` to compare a commit with its first parent (or the empty tree). */
@@ -216,6 +209,7 @@ export class GitService {
   async content(revision: string, path: string): Promise<string> {
     this.paths([path]);
     if (path.startsWith('/') || path.split('/').includes('..')) throw new Error(t('Invalid path'));
+    if (/^blob:[0-9a-f]{40,64}$/.test(revision)) return this.run(['cat-file', 'blob', revision.slice(5)]);
     return this.run(['show', `${await this.revision(revision)}:${path}`]);
   }
 
@@ -341,6 +335,7 @@ export class GitService {
     }
   }
 
+  async rollback(paths: string[]): Promise<void> { await this.run(['restore', '--worktree', '--', ...this.paths(paths)]); }
   async stage(paths: string[]): Promise<void> { await this.run(['add', '--', ...this.paths(paths)]); }
   async unstage(paths: string[]): Promise<void> {
     const valid = this.paths(paths);
@@ -350,7 +345,7 @@ export class GitService {
       await this.run(['rm', '--cached', '-r', '--ignore-unmatch', '--', ...valid]);
       return;
     }
-    await this.run(['restore', '--staged', '--', ...valid]);
+    await this.run(['reset', 'HEAD', '--', ...valid]);
   }
   async commit(message: string): Promise<void> {
     if (!message || message.includes('\0')) throw new Error(t('Invalid commit message'));

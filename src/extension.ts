@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { groupChanges } from './localChanges';
 import { GitService, Commit, Ref } from './gitService';
 import { errorMessage, getGitRepositories, getGitRepository, GitRepository } from './gitApi';
 import { CommitAction, runCommitActionWorkflow } from './commitActions';
@@ -165,7 +166,8 @@ export function activate(context: vscode.ExtensionContext): void {
       await send({ type: 'state', state: {
         commits: commits.map(commit => ({ ...commit, refs: refsByHash.get(commit.hash) || [] })),
         refs: { head: head ? short(head.name) : '', local: refs.filter(ref => ref.name.startsWith('refs/heads/')).map(ref => short(ref.name)), remote: refs.filter(ref => ref.name.startsWith('refs/remotes/')).map(ref => short(ref.name)), tags: refs.filter(ref => ref.name.startsWith('refs/tags/')).map(ref => short(ref.name)), stashes },
-        dirty: repository ? repository.state.indexChanges.length + repository.state.workingTreeChanges.length + repository.state.untrackedChanges.length > 0 : statusEntries.length > 0, hasMore: page.length > limit, branch: repository?.state.HEAD?.name || (head ? short(head.name) : ''), headHash: repository?.state.HEAD?.commit || head?.hash || '', filters
+        localChanges: groupChanges(statusEntries), localCount: statusEntries.length,
+        hasMore: page.length > limit, branch: repository?.state.HEAD?.name || (head ? short(head.name) : ''), headHash: repository?.state.HEAD?.commit || head?.hash || '', filters
       } });
     };
     const refresh = async () => {
@@ -229,6 +231,36 @@ export function activate(context: vscode.ExtensionContext): void {
           const value = message.filters || {};
           filters = { text: String(value.text || ''), branch: String(value.branch || ''), user: String(value.user || ''), date: String(value.date || ''), path: String(value.path || ''), regex: value.regex === true, caseSensitive: value.caseSensitive === true };
           await load();
+        } else if (message.type === 'localChange') {
+          if (!vscode.workspace.isTrusted) throw new Error(t('Workspace trust is required'));
+          const { action, localGroup, path } = message;
+          if (!['conflicts', 'staged', 'changes', 'untracked'].includes(localGroup)) return;
+          const groups = groupChanges(await git.status(action === 'open'));
+          const files = groups[localGroup as keyof typeof groups].filter(file => path === file.path || message.wholeGroup === true);
+          if (!files.length) return;
+          const staged = localGroup === 'staged';
+          if (action === 'open' && path === files[0].path) {
+            const file = files[0];
+            const working = vscode.Uri.joinPath(selectedRepository.rootUri, path);
+            if (['?', 'A', 'U'].includes(file.status)) {
+              await vscode.window.showTextDocument(working);
+              return;
+            }
+            const before = revisionUri(git, 'blob:' + (staged ? file.headBlob : file.indexBlob), file.originalPath || path);
+            const after = file.status === 'D' ? revisionUri(git, '', path) : staged ? revisionUri(git, 'blob:' + file.indexBlob, path) : working;
+            await vscode.commands.executeCommand('vscode.diff', before, after, staged ? t('{0} (HEAD ↔ Index)', path) : t('{0} (Index ↔ Working Tree)', path));
+            return;
+          }
+          const paths = files.flatMap(file => file.status === 'R' && file.originalPath ? [file.originalPath, file.path] : [file.path]);
+          if (action === 'rollback' && localGroup === 'changes') {
+            const confirm = t('Rollback');
+            const prompt = files.length === 1 ? t('Discard unstaged changes to {0}?', files[0].path) : t('Discard unstaged changes to {0} files?', files.length);
+            if (await vscode.window.showWarningMessage(prompt, { modal: true }, confirm) !== confirm) return;
+            await git.rollback(paths);
+          } else if (action === 'stage' && !staged) await git.stage(paths);
+          else if (action === 'unstage' && staged) await git.unstage(paths);
+          else return;
+          await refresh();
         } else if (message.type === 'select' && typeof message.hash === 'string') {
           const id = ++detailGeneration;
           const detail = await git.commitDetails(message.hash);
@@ -306,6 +338,11 @@ export function activate(context: vscode.ExtensionContext): void {
     };
     const messageListener = currentPanel.webview.onDidReceiveMessage(handleMessage);
     currentPanel.onDidDispose(() => messageListener.dispose());
+    for (const action of ['stage', 'unstage', 'rollback']) {
+      const disposable = vscode.commands.registerCommand(`ideaGitGraph.local.${action}`, data =>
+        handleMessage({ type: 'localChange', action, localGroup: data?.localGroup, path: data?.path, wholeGroup: data?.wholeGroup }));
+      currentPanel.onDidDispose(() => disposable.dispose());
+    }
     for (const action of ['multiSquash', 'multiCherryPick', 'multiRevert', 'multiDrop', 'copyRevisions', 'createPatch']) {
       const disposable = vscode.commands.registerCommand(`ideaGitGraph.context.${action}`, (data: { hashes?: string[]; hash?: string }) => {
         // A single commit row has a hash but no selection.

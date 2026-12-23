@@ -272,11 +272,19 @@
       }
       refTree.append(section);
     }
-    if (state.dirty && !query) refTree.append(el('div', 'dirty', t('●  Uncommitted changes')));
+    const local = button(t('Local Changes ({count})', { count: state.localCount || 0 }), '', () => {
+      selectedHashes = [];
+      selectionAnchor = state.selected = state.compare = state.details = null;
+      state.showLocal = true;
+      renderRefs(); renderCommits(); renderDetails();
+    }, 'text-button local-changes');
+    local.setAttribute('aria-pressed', String(Boolean(state.showLocal)));
+    refTree.prepend(local);
   }
 
 
   function select(hash) {
+    if (state.showLocal) { state.showLocal = false; renderRefs(); }
     state.selected = hash;
     state.details = null;
     send({ type: 'select', hash, ...(state.compare ? { compare: state.compare } : {}) });
@@ -425,6 +433,22 @@
 
   function renderDetails() {
     clear(detailsPanel);
+    if (state.showLocal) {
+      const content = el('div', 'details-content');
+      content.append(el('h2', '', t('Local Changes')));
+      if (!state.localCount) content.append(el('div', 'empty', t('No local changes')));
+      for (const [key, label] of [['conflicts', 'Merge Conflicts'], ['staged', 'Staged Changes'], ['changes', 'Changes'], ['untracked', 'Unversioned Files']]) {
+        const files = state.localChanges?.[key];
+        if (!files?.length) continue;
+        const section = group('local:' + key, t(label), `(${files.length})`);
+        section.classList.add('ref-group');
+        context(section.firstChild, { webviewSection: 'localChange', localGroup: key, wholeGroup: true });
+        renderFileTree(section, files, null, key);
+        content.append(section);
+      }
+      detailsPanel.append(content);
+      return;
+    }
     if (state.compare) {
       const heading = el('div', 'panel-heading details-heading');
       heading.append(button(t('Clear comparison'), '', () => setCompare(null), 'text-button'));
@@ -468,6 +492,12 @@
     }
     content.append(el('div', 'files-heading', t('CHANGED FILES · {count}', { count: files.length })));
     if (!files.length) content.append(el('div', 'empty', t('No changed files')));
+    renderFileTree(content, files, detail);
+    detailsPanel.append(content);
+  }
+
+  function renderFileTree(content, files, detail, localGroup) {
+    const prefix = localGroup ? 'local:' + localGroup + ':' : 'files:';
     const root = { children: new Map(), files: [], count: 0 };
     for (const file of files) {
       const parts = file.path.split('/');
@@ -484,11 +514,11 @@
     function renderFolder(node, parent) {
       for (let child of node.children.values()) {
         const names = [child.name];
-        const keys = ['files:' + child.path];
+        const keys = [prefix + child.path];
         while (!child.files.length && child.children.size === 1) {
           child = child.children.values().next().value;
           names.push(child.name);
-          keys.push('files:' + child.path);
+          keys.push(prefix + child.path);
         }
         const folder = group(keys[0], names.join('/'), child.count, keys, true);
         folder.classList.add('file-folder');
@@ -496,17 +526,21 @@
         renderFolder(child, folder);
       }
       for (const file of node.files) {
-        const fileButton = button('', t('Open diff for {path}', { path: file.path }), () => send({ type: 'diff', path: file.path, hash: detail.hash, ...(state.compare ? { compare: state.compare } : {}), ...(file.status ? { status: file.status } : {}) }), 'file-row');
-        context(fileButton, { webviewSection: 'file', target: file.path, path: file.path, hash: detail.hash, ...(state.compare ? { compare: state.compare } : {}), ...(file.status ? { status: file.status } : {}), ...(file.oldPath ? { oldPath: file.oldPath } : {}) });
+        const data = localGroup ? { localGroup, path: file.path } : {
+          path: file.path, hash: detail.hash, ...(state.compare ? { compare: state.compare } : {}), ...(file.status ? { status: file.status } : {})
+        };
+        const open = localGroup ? { type: 'localChange', action: 'open', ...data } : { type: 'diff', ...data };
+        const fileButton = button('', t(localGroup ? 'Open {path}' : 'Open diff for {path}', { path: file.path }), () => send(open), 'file-row');
+        context(fileButton, { webviewSection: localGroup ? 'localChange' : 'file', target: file.path, ...data, ...(file.oldPath ? { oldPath: file.oldPath } : {}) });
         const status = typeof file.status === 'string' ? file.status.charAt(0).toUpperCase() : '';
         fileButton.append(icon(fileIcon(file.path)), el('span', 'file-path', file.path.split('/').pop()));
         if (status) fileButton.append(el('span', 'file-status status-' + (/^[A-Z]$/.test(status) ? status : 'unknown'), `(${status})`));
-        if (file.oldPath) fileButton.title += ` (${file.oldPath} → ${file.path})`;
+        const oldPath = file.oldPath || file.originalPath;
+        if (oldPath) fileButton.title += ` (${oldPath} → ${file.path})`;
         parent.append(fileButton);
       }
     }
     renderFolder(root, content);
-    detailsPanel.append(content);
   }
 
   window.addEventListener('message', (event) => {
@@ -534,7 +568,8 @@
       state.refs = incoming.refs && typeof incoming.refs === 'object' ? incoming.refs : {};
       state.branch = incoming.branch || '';
       state.headHash = incoming.headHash || '';
-      state.dirty = incoming.dirty;
+      state.localChanges = incoming.localChanges;
+      state.localCount = incoming.localCount;
       state.hasMore = Boolean(incoming.hasMore);
       if (incoming.filters) {
         state.filters = incoming.filters;

@@ -221,3 +221,19 @@ test('a state update does not overwrite search text that is still being typed', 
   send({ type: 'state', state: { filters: { text: '' } } });
   assert.equal(input.value, 'fix');
 });
+
+test('Local Changes uses separate group and file contexts and stays selected after refresh', () => {
+  const { send, byClass, all, messages } = setup();
+  const file = { status: '?', path: 'dir/new file' };
+  send({ type: 'state', state: { localCount: 1, localChanges: { untracked: [file] } } });
+  byClass('local-changes').events.click();
+  const heading = all().find(node => node.children.some(child => child.textContent === 'Unversioned Files'));
+  assert.equal(JSON.parse(heading.attributes['data-vscode-context']).wholeGroup, true);
+  assert.equal(heading.children.at(-1).textContent, '(1)');
+  const row = byClass('file-row');
+  assert.equal(JSON.parse(row.attributes['data-vscode-context']).path, file.path);
+  row.events.click();
+  assert.deepEqual({ ...messages.at(-1) }, { type: 'localChange', action: 'open', localGroup: 'untracked', path: file.path });
+  send({ type: 'state', state: { localCount: 0, localChanges: {} } });
+  assert.ok(all().some(node => node.textContent === 'No local changes'));
+});
