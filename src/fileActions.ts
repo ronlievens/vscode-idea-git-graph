@@ -1,7 +1,9 @@
-import { spawn } from 'node:child_process';
+import { revisionUri } from './revisionUri';
+import type { GitService } from './gitService';
+import { runGit } from './gitProcess';
+import { isRepositoryPath } from './validation';
 import { realpath } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
-import { GitError, GitService } from './gitService';
 import { openFileHistory } from './fileHistory';
 import { t } from './l10n';
 
@@ -12,17 +14,7 @@ export interface FileActionRequest { type: FileAction; hash: string; paths: stri
  * catches errors, and refreshes the graph and Git status after mutations. */
 export function createFileActions(git: GitService, refresh: () => Promise<void>) {
   const vscode = require('vscode') as typeof import('vscode');
-  const run = (args: string[], input?: Buffer): Promise<Buffer> => new Promise((resolvePromise, reject) => {
-    const child = spawn('git', args, { cwd: git.repository, shell: false, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_LITERAL_PATHSPECS: '1' }, stdio: ['pipe', 'pipe', 'pipe'] });
-    const output: Buffer[] = [], errors: Buffer[] = [];
-    child.stdout.on('data', chunk => output.push(chunk));
-    child.stderr.on('data', chunk => errors.push(chunk));
-    child.on('error', reject);
-    child.on('close', code => code === 0 ? resolvePromise(Buffer.concat(output)) : reject(new GitError(args, code, Buffer.concat(errors).toString('utf8'))));
-    child.stdin.on('error', () => {});
-    child.stdin.end(input);
-  });
-  const revisionUri = (revision: string, path: string) => vscode.Uri.from({ scheme: 'idea-git-graph', path: `/${path}`, query: JSON.stringify({ repository: git.repository, revision, path }) });
+  const run = (args: string[], input?: Buffer) => runGit(git.repository, args, { input });
   const localUri = async (path: string) => {
     const root = await realpath(git.repository);
     const actual = await realpath(resolve(root, path));
@@ -32,7 +24,7 @@ export function createFileActions(git: GitService, refresh: () => Promise<void>)
   };
   const localOrEmptyUri = async (path: string) => {
     try { return await localUri(path); } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return revisionUri('', path);
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return revisionUri(vscode.Uri, git.repository, '', path);
       throw error;
     }
   };
@@ -50,11 +42,11 @@ export function createFileActions(git: GitService, refresh: () => Promise<void>)
   };
   return {
     async run(request: FileActionRequest): Promise<boolean> {
-      if (!request || !Array.isArray(request.paths) || !request.paths.length || request.paths.some(path => typeof path !== 'string' || !path || path.includes('\0') || path.includes('\\') || isAbsolute(path) || path.split('/').some(part => !part || part === '.' || part === '..'))) throw new Error(t('Invalid path'));
+      if (!request || !Array.isArray(request.paths) || !request.paths.length || !request.paths.every(isRepositoryPath)) throw new Error(t('Invalid path'));
       if (new Set(request.paths).size !== request.paths.length) throw new Error(t('Duplicate paths are not supported'));
-      const detail = await git.commitDetails(request.hash);
-      const base = request.compare ? (await git.commitDetails(request.compare)).hash : detail.parents[0];
-      const diff = request.compare ? await git.diff(detail.hash, base) : detail.diff;
+      const detail = await git.commitDetails(request.hash, false, { patch: false, refs: false });
+      const base = request.compare ? await git.revision(request.compare) : detail.parents[0];
+      const diff = request.compare ? await git.diff(detail.hash, base, { patch: false }) : detail.diff;
       const files = request.paths.map(path => {
         const file = diff.files.find(item => item.path === path);
         if (!file) throw new Error(t('File is not part of this comparison'));
@@ -68,7 +60,7 @@ export function createFileActions(git: GitService, refresh: () => Promise<void>)
         case 'copyPath': await vscode.env.clipboard.writeText(one().path); return true;
         case 'diff': case 'diffNewTab': {
           const file = one();
-          await vscode.commands.executeCommand('vscode.diff', revisionUri(file.status.startsWith('A') ? '' : base || '', file.originalPath || file.path), revisionUri(file.status.startsWith('D') ? '' : detail.hash, file.path), `${file.path} (${base?.slice(0, 7) || t('empty')} ↔ ${detail.hash.slice(0, 7)})`, ...(request.type === 'diffNewTab' ? [{ preview: false }] : []));
+          await vscode.commands.executeCommand('vscode.diff', revisionUri(vscode.Uri, git.repository, file.status.startsWith('A') ? '' : base || '', file.originalPath || file.path), revisionUri(vscode.Uri, git.repository, file.status.startsWith('D') ? '' : detail.hash, file.path), `${file.path} (${base?.slice(0, 7) || t('empty')} ↔ ${detail.hash.slice(0, 7)})`, ...(request.type === 'diffNewTab' ? [{ preview: false }] : []));
           return true;
         }
         case 'diffLocal': case 'compareBeforeLocal': {
@@ -77,7 +69,7 @@ export function createFileActions(git: GitService, refresh: () => Promise<void>)
           const parentFile = before ? detail.diff.files.find(item => item.path === file.path) : file;
           if (!parentFile) throw new Error(t('File is not part of this comparison'));
           const revision = before ? (parentFile.status.startsWith('A') ? '' : detail.parents[0] || '') : (file.status.startsWith('D') ? '' : detail.hash);
-          await vscode.commands.executeCommand('vscode.diff', revisionUri(revision, before ? parentFile.originalPath || file.path : file.path), await localOrEmptyUri(file.path), `${file.path} (${revision.slice(0, 7) || t('empty')} ↔ ${t('Local')})`);
+          await vscode.commands.executeCommand('vscode.diff', revisionUri(vscode.Uri, git.repository, revision, before ? parentFile.originalPath || file.path : file.path), await localOrEmptyUri(file.path), `${file.path} (${revision.slice(0, 7) || t('empty')} ↔ ${t('Local')})`);
           return true;
         }
         case 'showChangesToParents': {
@@ -88,10 +80,10 @@ export function createFileActions(git: GitService, refresh: () => Promise<void>)
             if (!selected) return false;
             parent = selected.hash;
           }
-          const parentDiff = parent ? await git.diff(detail.hash, parent) : detail.diff;
+          const parentDiff = parent && parent !== detail.parents[0] ? await git.diff(detail.hash, parent, { patch: false }) : detail.diff;
           const parentFile = parentDiff.files.find(item => item.path === file.path);
           if (!parentFile) throw new Error(t('File is not part of this comparison'));
-          await vscode.commands.executeCommand('vscode.diff', revisionUri(parentFile.status.startsWith('A') ? '' : parent || '', parentFile.originalPath || parentFile.path), revisionUri(parentFile.status.startsWith('D') ? '' : detail.hash, parentFile.path), `${file.path} (${parent?.slice(0, 7) || t('empty')} ↔ ${detail.hash.slice(0, 7)})`);
+          await vscode.commands.executeCommand('vscode.diff', revisionUri(vscode.Uri, git.repository, parentFile.status.startsWith('A') ? '' : parent || '', parentFile.originalPath || parentFile.path), revisionUri(vscode.Uri, git.repository, parentFile.status.startsWith('D') ? '' : detail.hash, parentFile.path), `${file.path} (${parent?.slice(0, 7) || t('empty')} ↔ ${detail.hash.slice(0, 7)})`);
           return true;
         }
         case 'getFromRevision': {
@@ -113,7 +105,7 @@ export function createFileActions(git: GitService, refresh: () => Promise<void>)
           const file = one();
           const before = request.type === 'before';
           const revision = before ? (file.status.startsWith('A') ? '' : base || '') : (file.status.startsWith('D') ? '' : detail.hash);
-          await vscode.window.showTextDocument(revisionUri(revision, before ? file.originalPath || file.path : file.path));
+          await vscode.window.showTextDocument(revisionUri(vscode.Uri, git.repository, revision, before ? file.originalPath || file.path : file.path));
           return true;
         }
         case 'edit': await vscode.window.showTextDocument(await localUri(one().path)); return true;

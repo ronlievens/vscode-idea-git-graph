@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, win32 } from 'node:path';
 
@@ -14,18 +14,19 @@ export class GpgMissingError extends Error {
 
 interface Result { code: number | null; stdout: string; stderr: string; }
 
-function run(command: string, args: string[], cwd: string, input?: string): Promise<Result> {
+function run(command: string, args: string[], cwd: string, input?: string, signal?: AbortSignal): Promise<Result> {
   return new Promise((done, reject) => {
     // The timeout keeps an unresponsive keyserver from blocking the next attempt.
-    const child = spawn(command, args, { cwd, shell: false, timeout: 30_000, stdio: ['pipe', 'pipe', 'pipe'] });
+    signal?.throwIfAborted();
+    const child = spawn(command, args, { cwd, shell: false, windowsHide: true, signal, timeout: 30_000, stdio: ['pipe', 'pipe', 'pipe'] });
     const stdout: Buffer[] = [];
-    const stderr: Buffer[] = [];
+    let stderr = '';
     child.stdout.on('data', chunk => stdout.push(chunk));
-    child.stderr.on('data', chunk => stderr.push(chunk));
+    child.stderr.setEncoding('utf8').on('data', chunk => { stderr = (stderr + chunk).slice(-65536); });
     child.on('error', reject);
     child.stdin.on('error', () => {});
     child.stdin.end(input);
-    child.on('close', code => done({ code, stdout: Buffer.concat(stdout).toString('utf8'), stderr: Buffer.concat(stderr).toString('utf8') }));
+    child.on('close', code => done({ code, stdout: Buffer.concat(stdout).toString('utf8'), stderr }));
   });
 }
 
@@ -55,10 +56,10 @@ export function windowsGpgPaths(git: string, execPath: string, env: NodeJS.Proce
 }
 
 /** The gpg that Git verifies with, so the key lands in the keyring Git reads. */
-async function gpgProgram(repository: string): Promise<string> {
+async function gpgProgram(repository: string, signal?: AbortSignal): Promise<string> {
   const git = gitExecutable();
   for (const setting of ['gpg.openpgp.program', 'gpg.program']) {
-    const configured = await run(git, ['config', '--type=path', '--get', setting], repository);
+    const configured = await run(git, ['config', '--type=path', '--get', setting], repository, undefined, signal);
     if (configured.code === 0 && configured.stdout.trim()) {
       const program = configured.stdout.trim();
       if (process.platform !== 'win32' || !/^gpg(?:\.exe)?$/i.test(program)) return program;
@@ -66,7 +67,7 @@ async function gpgProgram(repository: string): Promise<string> {
     }
   }
   if (process.platform === 'win32') {
-    const execPath = (await run(git, ['--exec-path'], repository)).stdout.trim();
+    const execPath = (await run(git, ['--exec-path'], repository, undefined, signal)).stdout.trim();
     return windowsGpgPaths(git, execPath, process.env).find(existsSync) ?? 'gpg';
   }
   return 'gpg';
@@ -90,8 +91,13 @@ const userId = (value: string) => value
   .replace(/\\x([0-9a-f]{2})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
   .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, ' ');
 
-/** Parses `gpg --with-colons --fingerprint --list-keys`; returns the primary keys that own keyId. */
-export function parseKeys(output: string, keyId = ''): KeyInfo[] {
+/** A key in the local keyring, with every fingerprint (primary and subkeys) it can sign with. */
+export interface LocalKey extends KeyInfo {
+  fingerprints: string[];
+  own: boolean;
+}
+
+function parseRecords(output: string) {
   const keys: (KeyInfo & { fingerprints: string[] })[] = [];
   let primary = false;
   for (const line of output.split(/\r?\n/)) {
@@ -109,19 +115,34 @@ export function parseKeys(output: string, keyId = ''): KeyInfo[] {
     } else if (!key) continue;
     else if (field[0] === 'sub') primary = false;
     else if (field[0] === 'fpr') {
+      if (!isKeyId(field[9])) throw new Error('Invalid public key fingerprint');
       if (primary && !key.fingerprint) key.fingerprint = field[9];
       key.fingerprints.push(field[9]);
     } else if (field[0] === 'uid' && field[1] !== 'r') key.userIds.push(userId(field[9]));
   }
+  return keys;
+}
+
+const owns = (fingerprints: string[], keyId: string) => {
   const wanted = keyId.toUpperCase();
-  return keys.filter(key => key.fingerprints.some(print => print.endsWith(wanted))).map(({ fingerprints, ...info }) => info);
+  return fingerprints.some(print => print.toUpperCase().endsWith(wanted));
+};
+
+/** Parses `gpg --with-colons --fingerprint --list-keys`; returns the primary keys that own keyId. */
+export function parseKeys(output: string, keyId = ''): KeyInfo[] {
+  return parseRecords(output).filter(key => owns(key.fingerprints, keyId)).map(({ fingerprints, ...info }) => info);
+}
+
+/** All local keys that may have made a signature with keyId; more than one means a short ID collision. */
+export function matchKeys(keys: LocalKey[], keyId: string): LocalKey[] {
+  return keys.filter(key => owns(key.fingerprints, keyId));
 }
 
 const batch = ['--batch', '--no-tty'];
 
-async function gpg(program: string, args: string[], cwd: string, input?: string): Promise<Result> {
+async function gpg(program: string, args: string[], cwd: string, input?: string, signal?: AbortSignal): Promise<Result> {
   try {
-    const result = await run(program, [...batch, ...args], cwd, input);
+    const result = await run(program, [...batch, ...args], cwd, input, signal);
     // Launchers may report a missing executable via their exit status.
     if (result.code === 127 || result.code === 9009) throw new GpgMissingError();
     return result;
@@ -142,6 +163,7 @@ function checkProgram(program: string, repository: string): Promise<void> {
       if (result.code !== 0) throw new GpgMissingError();
     });
     probes.set(key, probe);
+    void probe.catch(() => probes.delete(key));
   }
   return probe;
 }
@@ -154,29 +176,42 @@ export async function gpgAvailable(repository: string): Promise<boolean> {
 }
 
 async function findKey(program: string, cwd: string, keyId: string, home: string[] = []): Promise<KeyInfo | undefined> {
-  const listed = await gpg(program, [...home, '--with-colons', '--fingerprint', '--fingerprint', '--list-keys', keyId], cwd);
+  if (!isKeyId(keyId)) throw new Error('Invalid key ID');
+  const listed = await gpg(program, [...home, '--with-colons', '--fingerprint', '--fingerprint', '--list-keys', '--', keyId], cwd);
   const keys = parseKeys(listed.stdout, keyId);
   if (keys.length > 1) throw new Error(`Several keys match ${keyId}; use gpg directly and compare fingerprints.`);
   return keys[0];
 }
 
 export function normalizeKeyId(value: string): string {
-  const id = value.replace(/^0x/i, '');
-  if (!isKeyId(id)) throw new Error('Invalid key ID');
-  return id.toUpperCase();
+  if (!isKeyId(value)) throw new Error('Invalid key ID');
+  return value.toUpperCase();
+}
+
+export async function cleanupKeyHome(program: string, directory: string, execute = run, remove = rm): Promise<void> {
+  const paths = process.platform === 'win32' || /^[A-Za-z]:[\\/]/.test(program) ? win32 : undefined;
+  const gpgconf = paths ? paths.join(paths.dirname(program), 'gpgconf.exe') : join(dirname(program), 'gpgconf');
+  try {
+    await execute(gpgconf, ['--homedir', directory, '--kill', 'all'], directory);
+  } catch {
+    // Missing gpgconf must not prevent deletion of the inspection keyring.
+  } finally {
+    await remove(directory, { recursive: true, force: true, maxRetries: 3 });
+  }
 }
 
 export async function withKeyHome<T>(repository: string, task: (program: string, directory: string) => Promise<T>): Promise<T> {
-  const program = await gpgProgram(repository);
+  const configured = await gpgProgram(repository);
+  // Inspection commands run inside the temporary home, not the repository.
+  const program = basename(configured) === configured ? configured : resolve(repository, configured);
   // Fail before contacting any keyserver if the key cannot be inspected.
   await checkProgram(program, repository);
-  const gpgconf = basename(program) === program ? 'gpgconf' : join(dirname(program), process.platform === 'win32' ? 'gpgconf.exe' : 'gpgconf');
-  const directory = await mkdtemp(join(tmpdir(), 'igg-gpg-'));
+  const directory = await mkdtemp(resolve(tmpdir(), 'igg-gpg-'));
   try {
+    await chmod(directory, 0o700);
     return await task(program, directory);
   } finally {
-    await run(gpgconf, ['--homedir', '.', '--kill', 'all'], directory).catch(() => undefined);
-    await rm(directory, { recursive: true, force: true, maxRetries: 3 });
+    await cleanupKeyHome(program, directory);
   }
 }
 
@@ -233,8 +268,8 @@ export async function fetchPublicKey(program: string, directory: string, keyId: 
   const home = ['--homedir', '.'];
   const candidate = join(directory, 'candidate.asc');
   const info = await lookupPublicKey(keyId, async (armor, id) => {
-    await writeFile(candidate, armor + '\n');
-    const result = await gpg(program, [...home, '--import', 'candidate.asc'], directory);
+    await writeFile(candidate, armor + '\n', { mode: 0o600 });
+    const result = await gpg(program, [...home, '--import', '--', 'candidate.asc'], directory);
     if (result.code !== 0) throw new Error(result.stderr.trim() || 'GPG import failed');
     return findKey(program, directory, id, home);
   }, isEmail(email) ? async id => {
@@ -243,14 +278,15 @@ export async function fetchPublicKey(program: string, directory: string, keyId: 
   } : undefined);
 
   // A response may contain extra keys. Only carry the previewed public key across.
-  const exported = await gpg(program, [...home, '--armor', '--export', info.fingerprint], directory);
+  const exported = await gpg(program, [...home, '--armor', '--export', '--', info.fingerprint], directory);
   if (exported.code !== 0 || !exported.stdout) throw new Error(exported.stderr.trim() || 'GPG export failed');
   await writeFile(candidate, exported.stdout);
   return info;
 }
 
 export async function importFetchedKey(program: string, repository: string, directory: string, key: KeyInfo): Promise<void> {
-  const result = await gpg(program, ['--import', join(directory, 'candidate.asc')], repository);
+  if (!isKeyId(key.fingerprint)) throw new Error('Invalid key ID');
+  const result = await gpg(program, ['--import', '--', join(directory, 'candidate.asc')], repository);
   if (result.code !== 0 || !await findKey(program, repository, key.fingerprint)) throw new Error(result.stderr.trim() || 'GPG import failed');
 }
 
@@ -283,8 +319,8 @@ export function parseSecretKeys(output: string): Set<string> {
   return ids;
 }
 
-async function listKeys(program: string, repository: string, command: '--list-keys' | '--list-secret-keys') {
-  const result = await gpg(program, ['--with-colons', '--fingerprint', '--fingerprint', command], repository);
+async function listKeys(program: string, repository: string, command: '--list-keys' | '--list-secret-keys', signal?: AbortSignal) {
+  const result = await gpg(program, ['--with-colons', '--fingerprint', '--fingerprint', command], repository, undefined, signal);
   // Some versions return 2 before creating the first keybox. Other failures
   // (notably permission errors) must never be treated as proof of ownership.
   if (result.code === 2 && !result.stdout.trim() &&
@@ -293,8 +329,8 @@ async function listKeys(program: string, repository: string, command: '--list-ke
   return result.stdout;
 }
 
-async function secretKeys(program: string, repository: string) {
-  const listing = await listKeys(program, repository, '--list-secret-keys');
+async function secretKeys(program: string, repository: string, signal?: AbortSignal) {
+  const listing = await listKeys(program, repository, '--list-secret-keys', signal);
   return listing === undefined ? undefined : parseSecretKeys(listing);
 }
 
@@ -303,22 +339,26 @@ export function isExternal(fingerprint: string, secrets: Set<string>): boolean {
   return /^[A-F0-9]{40}$/.test(full) && !secrets.has(full) && !secrets.has(full.slice(-16)) && !secrets.has(full.slice(-8));
 }
 
-export async function readKeyring(repository: string): Promise<{ available: boolean; keys: KeyInfo[]; localIds: Set<string> }> {
+export async function readKeyring(repository: string, signal?: AbortSignal): Promise<{ available: boolean; keys: KeyInfo[]; local: LocalKey[]; localIds: Set<string> }> {
   const localIds = new Set<string>();
   try {
-    const program = await gpgProgram(repository);
-    const listing = await listKeys(program, repository, '--list-keys') ?? '';
+    const program = await gpgProgram(repository, signal);
+    const listing = await listKeys(program, repository, '--list-keys', signal) ?? '';
     // Include signing subkeys and our own keys for matching, never for management.
     for (const line of listing.split(/\r?\n/)) {
       const [type, , , , id] = line.split(':', 5);
       if ((type === 'pub' || type === 'sub') && isKeyId(id)) localIds.add(id.toUpperCase());
     }
-    const keys = parseKeys(listing);
-    if (!keys.length) return { available: true, localIds, keys: [] };
-    const secrets = await secretKeys(program, repository);
-    return { available: true, localIds, keys: secrets ? keys.filter(key => isExternal(key.fingerprint, secrets)) : [] };
+    const records = parseRecords(listing);
+    if (!records.length) return { available: true, localIds, keys: [], local: [] };
+    const secrets = await secretKeys(program, repository, signal);
+    // Without the secret list ownership is unknown, so nothing is labelled or managed.
+    if (!secrets) return { available: true, localIds, keys: [], local: [] };
+    const local = records.map(record => ({ ...record, own: !isExternal(record.fingerprint, secrets) }));
+    const keys = local.filter(key => !key.own).map(({ fingerprints, own, ...info }) => info);
+    return { available: true, localIds, keys, local };
   } catch (error) {
-    if (error instanceof GpgMissingError) return { available: false, localIds, keys: [] };
+    if (error instanceof GpgMissingError) return { available: false, localIds, keys: [], local: [] };
     throw error;
   }
 }
@@ -341,7 +381,7 @@ export async function changeExternalKey(repository: string, fingerprint: string,
   const program = await gpgProgram(repository);
   await guard(program, repository, fingerprint);
   const result = action === 'delete'
-    ? await gpg(program, ['--yes', '--delete-key', fingerprint], repository)
+    ? await gpg(program, ['--yes', '--delete-key', '--', fingerprint], repository)
     : await gpg(program, ['--import-ownertrust'], repository, `${fingerprint}:${action === 'trust' ? 6 : 2}:\n`);
   if (result.code !== 0) throw new Error(result.stderr.trim() || 'GPG key update failed');
 }

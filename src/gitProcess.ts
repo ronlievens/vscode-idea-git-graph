@@ -1,0 +1,72 @@
+import { spawn } from 'node:child_process';
+import { join } from 'node:path';
+import { t } from './l10n';
+
+export class GitError extends Error {
+  constructor(readonly args: string[], readonly code: number | null, readonly stderr: string) {
+    super(t('git {0} failed: {1}', args[0], stderr.trim()));
+    this.name = 'GitError';
+  }
+}
+
+interface GitOptions {
+  env?: NodeJS.ProcessEnv;
+  input?: string | Buffer;
+  signal?: AbortSignal;
+  consume?: (chunk: string) => boolean;
+  executable?: string;
+}
+
+/** Cancellable reads can launch a verifier. Stop the entire process tree on abort. */
+export function gitResult(cwd: string, args: string[], options: GitOptions = {}) {
+  const { signal, consume } = options;
+  return new Promise<{ code: number | null; stdout: Buffer; stderr: string }>((resolve, reject) => {
+    signal?.throwIfAborted();
+    if (args.some(arg => typeof arg !== 'string' || arg.includes('\0'))) throw new Error(t('Invalid Git argument'));
+    const windows = process.platform === 'win32';
+    const child = spawn(options.executable ?? 'git', args, {
+      cwd, shell: false, windowsHide: true, detached: !!signal && !windows,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_LITERAL_PATHSPECS: '1', ...options.env },
+      stdio: ['pipe', 'pipe', 'pipe']
+    });
+    const abort = () => {
+      if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+      if (windows) {
+        const taskkill = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
+        const killer = spawn(taskkill, ['/PID', String(child.pid), '/T', '/F'], { shell: false, windowsHide: true, stdio: 'ignore' });
+        killer.once('error', () => child.kill());
+        killer.once('close', code => { if (code !== 0) child.kill(); });
+      } else {
+        try { process.kill(-child.pid, 'SIGTERM'); }
+        catch { child.kill(); }
+      }
+    };
+    signal?.addEventListener('abort', abort, { once: true });
+    const output: Buffer[] = [];
+    let stderr = '';
+    let complete = false;
+    if (consume) {
+      child.stdout.setEncoding('utf8').on('data', (chunk) => {
+        if (!complete && !signal?.aborted && consume(chunk)) {
+          complete = true;
+          child.kill();
+        }
+      });
+    } else child.stdout.on('data', chunk => output.push(chunk));
+    child.stderr.setEncoding('utf8').on('data', chunk => { stderr = (stderr + chunk).slice(-65536); });
+    child.once('error', reject);
+    child.once('close', code => {
+      signal?.removeEventListener('abort', abort);
+      if (signal?.aborted) reject(signal.reason);
+      else resolve({ code: complete ? 0 : code, stdout: Buffer.concat(output), stderr });
+    });
+    child.stdin.on('error', () => { });
+    child.stdin.end(options.input);
+  });
+}
+
+export async function runGit(repository: string, args: string[], options?: GitOptions) {
+  const result = await gitResult(repository, args, options);
+  if (result.code !== 0) throw new GitError(args, result.code, result.stderr);
+  return result.stdout;
+}

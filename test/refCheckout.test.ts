@@ -19,6 +19,7 @@ test('sidebar checkout uses named branches, explicit tracking and qualified tags
   git('tag', '--no-sign', 'v1');
   git('branch', 'v1');
   git('remote', 'add', 'origin', '.');
+  git('branch', 'origin/team/topic');
   git('update-ref', 'refs/remotes/origin/team/topic', 'HEAD');
 
   const service = new GitService(cwd);
@@ -57,11 +58,11 @@ test('sidebar checkout uses named branches, explicit tracking and qualified tags
   git('branch', '-d', 'v1');
   await assert.rejects(checkoutRef(window, service, sidebarRef('local', 'v1')));
   assert.deepEqual(commands, [
-    ['checkout', 'team/local'],
-    ['checkout', '-b', 'team/topic', '--track', 'origin/team/topic'],
-    ['checkout', 'refs/tags/v1'],
-    ['checkout', 'team/topic'],
-    ['checkout', '-b', 'alternate', '--track', 'origin/team/topic']
+    ['checkout', 'team/local', '--'],
+    ['checkout', '-b', 'team/topic', '--track', 'refs/remotes/origin/team/topic'],
+    ['checkout', 'refs/tags/v1', '--'],
+    ['checkout', 'team/topic', '--'],
+    ['checkout', '-b', 'alternate', '--track', 'refs/remotes/origin/team/topic']
   ]);
   assert.ok(!commands.flat().some(arg => /^[a-f0-9]{7,40}$/i.test(arg)));
 });

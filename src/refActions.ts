@@ -1,10 +1,12 @@
 import type * as vscode from 'vscode';
-import { spawn } from 'node:child_process';
-import { GitService } from './gitService';
+import type { GitService } from './gitService';
+import { parseRemotes } from './repositoryInfo';
+import { runGit } from './gitProcess';
+import { isArgument } from './validation';
 import { errorMessage } from './gitApi';
 import { t } from './l10n';
 
-export type RefAction = 'stash' | 'stashApply' | 'stashPop' | 'stashDrop' | 'stashBranch' | 'fetch' | 'fetchAllPrune' | 'pull' | 'push' | 'pullBranch' | 'pushBranch' | 'remoteAdd' | 'remoteRemove' | 'remoteManage' | 'createTag' | 'deleteTag' | 'pushTag' | 'deleteRemoteTag' | 'deleteRemoteBranch';
+export type RefAction = 'stash' | 'stashApply' | 'stashPop' | 'stashDrop' | 'stashBranch' | 'fetch' | 'fetchAllPrune' | 'pull' | 'push' | 'pullBranch' | 'pushBranch' | 'remoteAdd' | 'remoteRemove' | 'remoteManage' | 'createTag' | 'deleteTag' | 'pushTag' | 'deleteRemoteTag' | 'deleteRemoteBranch' | 'fetchRemoteBranch' | 'pullRemoteBranch' | 'pushRemoteBranch';
 
 /** Injectable subset of VS Code's native dialogs, also useful to hosts and tests. */
 export interface RefActionDialogs {
@@ -39,27 +41,19 @@ function nativeDialogs(): RefActionDialogs {
 export function createRefActions(service: GitService, refresh: () => void | Promise<void>, dialogs: RefActionDialogs = nativeDialogs()): {
   run(action: RefAction, target?: string): Promise<boolean>;
 } {
-  const git = (args: string[]): Promise<string> => new Promise((resolve, reject) => {
-    if (args.some(arg => arg.includes('\0'))) { reject(new Error(t('Invalid Git argument'))); return; }
-    const child = spawn('git', args, { cwd: service.repository, shell: false, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }, stdio: ['ignore', 'pipe', 'pipe'] });
-    const output: Buffer[] = [], errors: Buffer[] = [];
-    child.stdout.on('data', chunk => output.push(chunk));
-    child.stderr.on('data', chunk => errors.push(chunk));
-    child.on('error', reject);
-    child.on('close', code => code === 0 ? resolve(Buffer.concat(output).toString('utf8')) : reject(new Error(Buffer.concat(errors).toString('utf8').trim() || t('Git command failed'))));
-  });
+  const git = async (args: string[]) => (await runGit(service.repository, args)).toString('utf8');
   const remote = async (target?: string): Promise<string | undefined> => {
     const remotes = (await git(['remote'])).split('\n').filter(Boolean);
     const selected = target === undefined ? await dialogs.pick(remotes, { placeHolder: t('Choose a remote') }) : target;
-    if (selected !== undefined && !remotes.includes(selected)) throw new Error(t('Invalid remote'));
+    if (selected !== undefined && (!isArgument(selected) || !remotes.includes(selected))) throw new Error(t('Invalid remote'));
     return selected;
   };
   const branch = async (name: string): Promise<void> => {
-    if (!name || name.startsWith('-') || name.includes('\0')) throw new Error(t('Invalid branch'));
+    if (!isArgument(name)) throw new Error(t('Invalid branch'));
     await git(['check-ref-format', `refs/heads/${name}`]);
   };
   const tag = async (name: string): Promise<void> => {
-    if (!name || name.startsWith('-') || name.includes('\0')) throw new Error(t('Invalid tag'));
+    if (!isArgument(name)) throw new Error(t('Invalid tag'));
     await git(['check-ref-format', `refs/tags/${name}`]);
   };
   async function run(action: RefAction, target?: string): Promise<boolean> {
@@ -112,7 +106,25 @@ export function createRefActions(service: GitService, refresh: () => void | Prom
           }
           case 'remoteManage': {
             const actions: Record<string, RefAction> = { [t('Add remote')]: 'remoteAdd', [t('Remove remote')]: 'remoteRemove', [t('Fetch all and prune')]: 'fetchAllPrune', [t('Push to remote branch')]: 'pushBranch', [t('Pull from remote branch')]: 'pullBranch' };
-            const choice = await dialogs.pick(Object.keys(actions), { placeHolder: t('Manage remotes') });
+            const remotes = parseRemotes(await git(['remote', '-v']));
+            const labels = remotes.map(r => r.name + '   ' + [...new Set([...r.fetch, ...r.push])]
+              .map(url => url.replace(/(:\/\/)[^/]*@/, '$1…@')).join(' · '));
+            const choice = await dialogs.pick([...labels, ...Object.keys(actions)], { placeHolder: t('Manage remotes') });
+            const selected = choice && remotes[labels.indexOf(choice)];
+            if (selected) {
+              const edit = t('Edit URL'), rename = t('Rename'), remove = t('Remove remote');
+              const option = await dialogs.pick([edit, rename, remove], { placeHolder: selected.name });
+              if (!option) return false;
+              if (option === remove) return run('remoteRemove', selected.name);
+              const value = await dialogs.input(option === edit
+                ? { prompt: t('Remote URL or path'), value: selected.fetch[0] }
+                : { prompt: t('New remote name'), value: selected.name });
+              if (value === undefined) return false;
+              if (!isArgument(value)) throw new Error(t('Invalid remote value'));
+              if (option === rename) await git(['check-ref-format', 'refs/remotes/' + value + '/check']);
+              await mutate(() => git(['remote', option === edit ? 'set-url' : 'rename', '--', selected.name, value]));
+              return true;
+            }
             if (choice === undefined) return false;
             if (!actions[choice]) throw new Error(t('Invalid remote action'));
             return await run(actions[choice], target);
@@ -120,11 +132,11 @@ export function createRefActions(service: GitService, refresh: () => void | Prom
           case 'remoteAdd': {
             const name = target === undefined ? await dialogs.input({ prompt: t('Remote name') }) : target;
             if (name === undefined) return false;
-            if (!name || name.startsWith('-') || name.includes('\0')) throw new Error(t('Invalid remote name'));
+            if (!isArgument(name)) throw new Error(t('Invalid remote name'));
             await git(['check-ref-format', `refs/remotes/${name}/check`]);
             const url = await dialogs.input({ prompt: t('Remote URL or path') });
             if (url === undefined) return false;
-            if (!url || url.startsWith('-') || url.includes('\0')) throw new Error(t('Invalid remote URL'));
+            if (!isArgument(url)) throw new Error(t('Invalid remote URL'));
             await mutate(() => git(['remote', 'add', '--', name, url]));
             break;
           }
@@ -153,7 +165,7 @@ export function createRefActions(service: GitService, refresh: () => void | Prom
             }
             break;
           }
-          case 'deleteRemoteBranch': {
+          case 'fetchRemoteBranch': case 'pullRemoteBranch': case 'pushRemoteBranch': case 'deleteRemoteBranch': {
             if (!target || target.includes('\0')) throw new Error(t('Invalid remote branch'));
             const selected = target.startsWith('refs/remotes/') ? target.slice('refs/remotes/'.length) : target;
             const refs = (await git(['for-each-ref', '--format=%(refname)%00%(symref)', 'refs/remotes/'])).split('\n');
@@ -163,8 +175,16 @@ export function createRefActions(service: GitService, refresh: () => void | Prom
             const name = remotes[0];
             const remoteBranch = selected.slice(name.length + 1);
             await branch(remoteBranch);
-            if (!await dialogs.confirm(t('Delete branch {0} from {1}?', remoteBranch, name), t('This deletes the branch on the remote.'))) return false;
-            await mutate(() => git(['push', '--', name, `:refs/heads/${remoteBranch}`]));
+            const ref = 'refs/heads/' + remoteBranch;
+            if (action === 'deleteRemoteBranch') {
+              if (!await dialogs.confirm(t('Delete branch {0} from {1}?', remoteBranch, name), t('This deletes the branch on the remote.'))) return false;
+              await mutate(() => git(['push', '--', name, ':' + ref]));
+            } else if (action === 'pushRemoteBranch') {
+              await mutate(() => git(['push', '--', name, 'HEAD:' + ref]));
+            } else {
+              const command = action === 'fetchRemoteBranch' ? 'fetch' : 'pull';
+              await mutate(() => git([command, '--', name, ref]));
+            }
             break;
           }
           case 'pushTag': case 'deleteRemoteTag': {

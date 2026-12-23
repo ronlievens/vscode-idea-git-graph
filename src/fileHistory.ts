@@ -1,56 +1,59 @@
 import type * as vscode from 'vscode';
-import { randomBytes } from 'node:crypto';
-import { isAbsolute, posix } from 'node:path';
-import { Commit, GitService } from './gitService';
+import type { GitService, HistoryCommit } from './gitService';
+import { webviewSecurity } from './webviewSecurity';
+import { posix } from 'node:path';
+import { isRecord, isRepositoryPath } from './validation';
 import { t } from './l10n';
 
 /** Opens history for a repository-relative Git path. */
-export function openFileHistory(git: GitService, path: string, revision?: string): vscode.WebviewPanel {
+export function openFileHistory(git: GitService, path: string, revision?: string, range?: [number, number]): vscode.WebviewPanel {
   const vscode = require('vscode') as typeof import('vscode');
-  if (!path || path.includes('\0') || path.includes('\\') || isAbsolute(path) || path.split('/').some(part => !part || part === '.' || part === '..')) throw new Error(t('Invalid path'));
-  const panel = vscode.window.createWebviewPanel('ideaGitGraph.fileHistory', `History: ${posix.basename(path)}`, vscode.ViewColumn.Active, { enableScripts: true, localResourceRoots: [] });
-  const nonce = randomBytes(16).toString('hex');
-  let commits: Commit[] = [];
-  let selected = '';
-  let generation = 0;
+  if (!isRepositoryPath(path)) throw new Error(t('Invalid path'));
+  const panel = vscode.window.createWebviewPanel('ideaGitGraph.fileHistory', `History: ${posix.basename(path)}${range ? " · lines " + range.join("–") : ""}`, vscode.ViewColumn.Active, { enableScripts: true, localResourceRoots: [] });
+  const { nonce, meta } = webviewSecurity(panel.webview, { inlineStyle: true });
+  let commits: HistoryCommit[] = [];
+  let request: AbortController | undefined;
   let disposed = false;
-  const send = (message: object) => { if (!disposed) void panel.webview.postMessage(message); };
-  panel.onDidDispose(() => { disposed = true; generation++; });
-  panel.webview.onDidReceiveMessage(async (message: unknown) => {
-    if (!message || typeof message !== 'object' || !('type' in message)) return;
-    const request = message as { type: unknown; hash?: unknown };
+  const messages = panel.webview.onDidReceiveMessage(async (message: unknown) => {
+    if (disposed || !vscode.workspace.isTrusted || !isRecord(message)) return;
+    const entry = message.type === 'select' ? commits.find(item => item.hash === message.hash) : undefined;
+    if (message.type !== 'ready' && !entry) return;
+    request?.abort();
+    request = new AbortController();
+    const { signal } = request;
+    const send = (payload: object) => { if (!signal.aborted) void panel.webview.postMessage(payload); };
     try {
-      if (request.type === 'ready') {
-        const current = ++generation;
-        const result = await git.log({ path, revision, limit: 500 });
-        if (disposed || current !== generation) return;
+      if (entry) {
+        const { hash, path, previousPath } = entry;
+        const patch = entry.patch ?? await git.fileHistoryDiff(hash, path, previousPath, signal);
+        send({ type: 'diff', hash, patch });
+      } else {
+        commits = [];
+        const result = await git.fileHistory(path, revision, range, signal);
+        if (signal.aborted) return;
         commits = result;
-        selected = '';
-        send({ type: 'commits', commits, locale: vscode.env?.language });
-      } else if (request.type === 'select' && typeof request.hash === 'string' && commits.some(commit => commit.hash === request.hash)) {
-        const hash = request.hash;
-        selected = hash;
-        const current = ++generation;
-        try {
-          const patch = await git.fileHistoryDiff(hash, path);
-          if (!disposed && current === generation && selected === hash) send({ type: 'diff', hash, patch });
-        } catch (error) {
-          if (!disposed && current === generation && selected === hash) {
-            const text = error instanceof Error ? error.message : String(error);
-            send({ type: 'diffError', hash, message: text });
-          }
-        }
+        send({ type: 'commits', commits: commits.map(({ patch, ...item }) => item), locale: vscode.env?.language });
       }
     } catch (error) {
-      if (!disposed) {
-        const text = error instanceof Error ? error.message : String(error);
+      if (signal.aborted) return;
+      const text = error instanceof Error ? error.message : String(error);
+      if (entry) send({ type: 'diffError', hash: entry.hash, message: text });
+      else {
         send({ type: 'error', message: text });
         void vscode.window.showErrorMessage(t('File history failed: {0}', text));
       }
+    } finally {
+      if (request?.signal === signal) request = undefined;
     }
   });
+  panel.onDidDispose(() => {
+    disposed = true;
+    request?.abort();
+    messages.dispose();
+    commits = [];
+  });
   panel.webview.html = `<!DOCTYPE html>
-<html><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}';"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<html><head><meta charset="UTF-8">${meta}<meta name="viewport" content="width=device-width, initial-scale=1.0">
 <style nonce="${nonce}">
   * { box-sizing: border-box; } body { padding: 0; margin: 0; color: var(--vscode-foreground); font: var(--vscode-font-size) var(--vscode-font-family); }
   .layout { display: flex; height: 100vh; } .history { flex: 1 1 40%; overflow: auto; min-width: 0; border-right: 1px solid var(--vscode-panel-border); }
@@ -91,6 +94,10 @@ export function openFileHistory(git: GitService, path: string, revision?: string
     const after = element('div', 'diff-header', 'After: ' + commit.hash.slice(0, 7));
     if (parent) before.title = parent;
     after.title = commit.hash;
+    if (commit.path) {
+      before.textContent += ' · ' + (commit.previousPath || commit.path);
+      after.textContent += ' · ' + commit.path;
+    }
     grid.appendChild(before);
     grid.appendChild(after);
     function cell(line, kind) {
@@ -127,7 +134,7 @@ export function openFileHistory(git: GitService, path: string, revision?: string
       }
     });
     flush();
-    if (hasHunk) diff.appendChild(grid); else diff.textContent = 'No textual changes to display';
+    if (hasHunk || commit.previousPath) diff.appendChild(grid); else diff.textContent = 'No textual changes to display';
   }
   function select(hash, row) {
     selected = hash; document.querySelectorAll('tr.selected').forEach(item => item.classList.remove('selected')); row.classList.add('selected');
@@ -140,7 +147,7 @@ export function openFileHistory(git: GitService, path: string, revision?: string
       if (!message.commits.length) diff.textContent = 'No changes to display';
       message.commits.forEach(commit => {
         const row = document.createElement('tr'); row.tabIndex = 0;
-        [commit.author, relativeDate(commit.date, message.locale), commit.subject].forEach((value, index) => {
+        [commit.author, relativeDate(commit.date, message.locale), commit.subject + (commit.path ? ' · ' + commit.path : '')].forEach((value, index) => {
           const cell = document.createElement('td'); cell.textContent = value;
           if (index === 1 && commit.date && !Number.isNaN(new Date(commit.date).getTime())) cell.title = new Date(commit.date).toLocaleString(message.locale);
           row.appendChild(cell);

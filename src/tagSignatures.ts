@@ -1,4 +1,5 @@
-import { spawn } from 'node:child_process';
+import { gitResult } from './gitProcess';
+import { isHash } from './validation';
 
 export type TagSignatureStatus = 'valid' | 'untrusted' | 'missing-key' | 'bad' | 'unsigned';
 export interface TagSignature {
@@ -46,36 +47,29 @@ export function parseVerification(output: string, code: number | null): Verifica
   return { status: 'missing-key', signer: '', key: '' };
 }
 
-function git(repository: string, args: string[]): Promise<{ code: number | null; stdout: string; stderr: string }> {
-  return new Promise((resolve, reject) => {
-    const child = spawn('git', args, { cwd: repository, shell: false, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }, stdio: ['ignore', 'pipe', 'pipe'] });
-    const stdout: Buffer[] = [];
-    const stderr: Buffer[] = [];
-    child.stdout.on('data', chunk => stdout.push(chunk));
-    child.stderr.on('data', chunk => stderr.push(chunk));
-    child.on('error', reject);
-    child.on('close', code => resolve({ code, stdout: Buffer.concat(stdout).toString('utf8'), stderr: Buffer.concat(stderr).toString('utf8') }));
-  });
-}
-
-async function verifyTag(repository: string, ref: string): Promise<TagSignature> {
+async function verifyTag(repository: string, ref: string, signal?: AbortSignal): Promise<TagSignature> {
+  const git = async (args: string[]) => {
+    const result = await gitResult(repository, args, { signal });
+    return { ...result, stdout: result.stdout.toString('utf8') };
+  };
   const name = ref.replace(/^refs\/tags\//, '');
   const unsigned: TagSignature = { name, status: 'unsigned', signer: '', key: '' };
-  const resolved = await git(repository, ['rev-parse', '--verify', '--end-of-options', ref]);
+  const resolved = await git(['rev-parse', '--verify', '--end-of-options', ref]);
   if (resolved.code !== 0) throw new Error(resolved.stderr.trim());
   const object = resolved.stdout.trim();
+  if (!isHash(object)) throw new Error('Invalid tag object');
   // Fails for lightweight tags, whose ref points straight at the commit.
-  const tag = await git(repository, ['cat-file', 'tag', object]);
+  const tag = await git(['cat-file', 'tag', object]);
   if (tag.code !== 0 || !/^-----BEGIN (PGP SIGNATURE|PGP MESSAGE|SSH SIGNATURE|SIGNED MESSAGE)-----\r?$/m.test(tag.stdout)) return unsigned;
-  const result = await git(repository, ['verify-tag', '--raw', object]);
+  const result = await git(['verify-tag', '--raw', '--', object]);
   const verification = parseVerification(result.stderr, result.code);
   const email = verification.status === 'missing-key' ? /^tagger [^<\n]*<([^>\n]*)>/m.exec(tag.stdout)?.[1] : undefined;
   return { name, ...verification, ...(email ? { email } : {}) };
 }
 
 /** Verifies full tag ref names one at a time, so a heavily tagged commit does not start many gpg processes. */
-export async function tagSignatures(repository: string, refs: string[]): Promise<TagSignature[]> {
+export async function tagSignatures(repository: string, refs: string[], signal?: AbortSignal): Promise<TagSignature[]> {
   const results: TagSignature[] = [];
-  for (const ref of refs) results.push(await verifyTag(repository, ref));
+  for (const ref of refs) results.push(await verifyTag(repository, ref, signal));
   return results;
 }

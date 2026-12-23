@@ -62,6 +62,34 @@ test('the PGP tab clears actions if GPG disappears and allows a retry', () => {
   assert.equal(action().textContent, 'Lookup & Import');
 });
 
+test('repository keys show own, imported and missing keys differently', () => {
+  const { elements, sent, send } = setup();
+  const local = { fingerprint: 'A'.repeat(40), userIds: ['Ann <ann@example.com>'], created: '2025-01-02', expires: '', valid: true, ownerTrusted: true };
+  const base = { commits: 1, samples: [], tags: ['v1'], canImport: false };
+  send({ type: 'scan', commits: 3, tags: 3, done: true, keys: [
+    { ...base, keyId: 'AAAAAAAAAAAAAAAA', local: { ...local, own: true } },
+    { ...base, keyId: 'BBBBBBBBBBBBBBBB', local: { ...local, fingerprint: 'B'.repeat(40), own: false, valid: false, ownerTrusted: false } },
+    { ...base, keyId: 'CCCCCCCCCCCCCCCC', canImport: true },
+  ] });
+  const text = node => [node.textContent, ...node.children.map(text)].filter(Boolean).join('|');
+  const [own, imported, missing] = elements.unknown.children;
+  const buttons = row => row.lastChild.children.map(button => button.textContent);
+
+  assert.match(text(own), /Ann <ann@example\.com>\|Your Key\|/);
+  assert.match(text(own), /A{40}\|Created 2025-01-02 · Expires never/);
+  assert.doesNotMatch(text(own), /Valid|Untrusted/);
+  assert.deepEqual(buttons(own), ['Copy Fingerprint', 'Copy Key ID']);
+  assert.match(text(imported), /Ann <ann@example\.com>\|Untrusted\|/);
+  assert.match(text(imported), /B{40}/);
+  assert.doesNotMatch(text(imported), /Your Key/);
+  assert.deepEqual(buttons(imported), ['Copy Fingerprint', 'Copy Key ID']);
+  assert.match(text(missing), /CCCCCCCCCCCCCCCC\|.*Tag v1/);
+  assert.deepEqual(buttons(missing), ['Lookup & Import', 'Copy Key ID']);
+
+  own.lastChild.firstChild.click();
+  assert.deepEqual({ ...sent.at(-1) }, { type: 'copy', id: 'A'.repeat(40) });
+});
+
 test('external key actions toggle on refresh and preserve copy and delete', () => {
   const { elements, sent, send } = setup();
   const fingerprint = 'A'.repeat(40);

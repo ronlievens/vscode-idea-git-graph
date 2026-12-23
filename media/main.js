@@ -83,7 +83,7 @@
   refSearch.placeholder = t('Branch or tag');
   refSearch.setAttribute('aria-label', t('Branch or tag'));
   const refSearchBox = el('div', 'ref-search');
-  refSearchBox.append(icon('search'), refSearch);
+  refSearchBox.append(icon('search'), refSearch, button('+', t('Add Worktree…'), () => send({ type: 'worktree' }), 'text-button'));
   const refTree = el('div', 'ref-tree');
   sidebar.append(refSearchBox, refTree);
   refSearch.addEventListener('input', () => renderRefs());
@@ -310,6 +310,35 @@
       }
       refTree.append(section);
     }
+    const trees = state.refs.worktrees || [];
+    if (trees.length > 1) {
+      const section = group('refs:worktrees', t('Worktrees'), trees.length);
+      for (const tree of trees) {
+        const name = tree.branch || (tree.bare ? 'bare' : (tree.head || '').slice(0, 8));
+        if (!(name + ' ' + tree.path).toLowerCase().includes(query)) continue;
+        const row = el('div', 'ref-row');
+        const label = (tree.locked !== undefined ? '🔒 ' : '') + name + ' · ' + tree.path;
+        row.append(button(label, label, () => send({ type: 'worktree', path: tree.path }), 'text-button stash-name'));
+        section.append(row);
+      }
+      refTree.append(section);
+    }
+    const modules = (state.refs.submodules || []).filter(item => item.path.toLowerCase().includes(query));
+    if (modules.length) {
+      const section = group('refs:submodules', t('Submodules'), modules.length);
+      for (const item of modules) {
+        const row = el('div', 'ref-row');
+        const label = el('span', 'stash-name', item.status + item.path);
+        label.title = item.path + ' · ' + (item.description || item.hash);
+        row.append(label);
+        for (const [action, title] of [['update', 'Update'], ['sync', 'Sync'], ['open', 'Open Submodule Folder']]) {
+          row.append(button(action === 'open' ? '↗' : t(title), t(title),
+            () => send({ type: 'submodule', action, path: item.path }), 'text-button stash-action'));
+        }
+        section.append(row);
+      }
+      refTree.append(section);
+    }
     if (state.dirty && !query) refTree.append(el('div', 'dirty', t('●  Uncommitted changes')));
     highlightRef();
   }
@@ -419,7 +448,7 @@
       row.setAttribute('aria-posinset', String(index + 1));
       const isHead = Boolean(state.headHash) && commit.hash === state.headHash;
       const multi = selectedHashes.length > 1 && selectedHashes.includes(commit.hash);
-      context(row, { webviewSection: multi ? 'commitSelection' : 'commit', target: commit.hash, hash: commit.hash, isHead, ...(multi ? { hashes: selectedHashes } : {}) });
+      context(row, { webviewSection: multi ? 'commitSelection' : 'commit', target: commit.hash, hash: commit.hash, isHead, bisectActive: !!state.bisectActive, ...(multi ? { hashes: selectedHashes } : {}) });
       const main = button('', t('Select {hash}', { hash: commit.hash }), (event) => {
         if (event.shiftKey && selectionAnchor && state.commits.some(item => item.hash === selectionAnchor)) {
           const anchor = state.commits.findIndex(item => item.hash === selectionAnchor);
@@ -443,6 +472,11 @@
       main.dataset.index = String(index);
       const summary = el('span', 'commit-summary');
       const title = el('span', 'subject', commit.subject || t('(no subject)'));
+      if (commit.bisect === 'good' || commit.bisect === 'bad') {
+        const badge = el('span', 'ref-badge bisect-' + commit.bisect, 'bisect: ' + commit.bisect);
+        badge.title = 'refs/bisect/' + (commit.bisect === 'bad' ? 'bad' : 'good-' + commit.hash);
+        summary.append(badge);
+      }
       summary.append(title);
       for (const ref of Array.isArray(commit.refs) ? commit.refs : []) summary.append(el('span', 'ref-badge', ref));
       if (state.compare === commit.hash) summary.append(el('span', 'compare-badge', t('COMPARE')));
@@ -677,6 +711,7 @@
       renderRefs(); renderCommits(); renderDetails();
     } else if (message.type === 'state' && message.state) {
       const incoming = message.state;
+      state.bisectActive = Boolean(incoming.bisectActive);
       state.commits = Array.isArray(incoming.commits) ? incoming.commits : [];
       if (incoming.filters && (incoming.filters.branch || '') !== (state.filters.branch || '')) resetSelection();
       const loadedHashes = new Set(state.commits.map(commit => commit.hash));
@@ -704,7 +739,15 @@
       showError(incoming.error);
       if (incoming.refs) renderRefs();
       else highlightRef();
-      if (selectionChanged) select(active);
+      if (incoming.focusHash && loadedHashes.has(incoming.focusHash)) {
+        const hash = incoming.focusHash;
+        selectedHashes = [hash];
+        selectionAnchor = hash;
+        state.compare = null;
+        const index = state.commits.findIndex(commit => commit.hash === hash);
+        commitList.scrollTop = Math.max(0, index * rowHeight - commitList.clientHeight / 2);
+        select(hash);
+      } else if (selectionChanged) select(active);
       else { renderCommits(); renderDetails(); }
     } else if (message.type === 'gpgUnavailable') {
       state.gpgUnavailable = true;

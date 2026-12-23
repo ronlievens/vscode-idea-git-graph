@@ -13,6 +13,7 @@ test('local branch deletion reports Git errors even when the native API is avail
   git('init', '-q');
   git('config', 'user.name', 'Test');
   git('config', 'user.email', 'test@example.com');
+  git('config', 'commit.gpgsign', 'false');
   git('commit', '--allow-empty', '-qm', 'initial');
   git('switch', '-qc', 'feature');
   git('commit', '--allow-empty', '-qm', 'unmerged');
@@ -113,7 +114,7 @@ test('repository operations, pagination, filters, comparisons and actions', asyn
   await assert.rejects(service.diff('--help'), /Invalid revision/);
   await assert.rejects(service.stage([]), /valid path/);
   await assert.rejects(service.log({ limit: -1 }), /pagination/);
-  await assert.rejects(service.switchBranch('--help'), GitError);
+  await assert.rejects(service.switchBranch('--help'), /Invalid branch/);
 });
 
 test('invalid repositories report Git errors', async t => {
@@ -177,7 +178,7 @@ test('tag refs resolve annotated and nested tags to their targets', async t => {
   const first = git('rev-parse', 'HEAD');
   git('tag', 'light', first);
   git('tag', '-a', 'annotated', '-m', 'message', first);
-  git('tag', '-a', 'nested', '-m', 'nested', 'annotated');
+  git('-c', 'advice.nestedTag=false', 'tag', '-a', 'nested', '-m', 'nested', 'annotated');
   git('commit', '--allow-empty', '-qm', 'second');
   const second = git('rev-parse', 'HEAD');
   git('tag', '-a', 'later', '-m', 'later', second);

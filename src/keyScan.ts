@@ -1,6 +1,5 @@
-import { spawn } from 'node:child_process';
-import { join } from 'node:path';
-import { createInterface } from 'node:readline';
+import { gitResult } from './gitProcess';
+import { isHash } from './validation';
 import { gitExecutable, isKeyId } from './keyImport';
 import { parseVerification } from './tagSignatures';
 
@@ -28,7 +27,7 @@ export class KeyScan {
 
   commit(line: string) {
     const [hash, , id] = line.split('\t', 3);
-    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(hash)) return;
+    if (!isHash(hash)) return;
     this.commits++;
     if (!isKeyId(id)) return;
     const item = this.entry(id);
@@ -49,37 +48,19 @@ export function signedTag(line: string): string | undefined {
 
 async function git(repository: string, args: string[], signal: AbortSignal,
   onLine?: (text: string) => void) {
-  signal.throwIfAborted();
-  const windows = process.platform === 'win32';
-  const child = spawn(gitExecutable(), args, {
-    cwd: repository, detached: !windows, signal: windows ? undefined : signal, stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }
-  });
-  // Git can have a verifier running. On Windows keep the parent alive until
-  // taskkill has identified its descendants. On POSIX use a private process group.
-  const terminate = () => {
-    if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
-    if (windows) {
-      const taskkill = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
-      const killer = spawn(taskkill, ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
-      killer.on('error', () => child.kill());
-      killer.on('close', code => { if (code !== 0) child.kill(); });
-    } else {
-      try { process.kill(-child.pid, 'SIGTERM'); }
-      catch { /* The process group may already have exited. */ }
+  let pending = '';
+  const { code, stderr } = await gitResult(repository, args, {
+    signal, executable: gitExecutable(),
+    consume(chunk) {
+      if (onLine) {
+        const lines = (pending + chunk).split(/\r?\n/);
+        pending = lines.pop()!;
+        for (const line of lines) onLine(line);
+      }
+      return false;
     }
-  };
-  signal.addEventListener('abort', terminate, { once: true });
-  const result = new Promise<number | null>((resolve, reject) => {
-    child.once('error', reject);
-    child.once('close', resolve);
   });
-  let stderr = '';
-  child.stderr.setEncoding('utf8').on('data', chunk => { stderr = (stderr + chunk).slice(-4096); });
-  if (onLine) createInterface({ input: child.stdout, crlfDelay: Infinity }).on('line', onLine);
-  else child.stdout.resume();
-  const code = await result.finally(() => signal.removeEventListener('abort', terminate));
-  signal.throwIfAborted();
+  if (pending) onLine?.(pending);
   // verify-tag also emits the signing ID on stderr for missing or bad signatures.
   if (code !== 0 && !(args[0] === 'verify-tag' && code === 1)) {
     throw new Error(stderr.trim() || `git ${args[0]} failed`);
@@ -106,7 +87,7 @@ export async function scanRepository(repository: string, signal: AbortSignal, pr
     const queue = names.values();
     async function worker() {
       for (const name of queue) {
-        const { stderr, code } = await git(repository, ['verify-tag', '--raw', 'refs/tags/' + name], signal);
+        const { stderr, code } = await git(repository, ['verify-tag', '--raw', '--', 'refs/tags/' + name], signal);
         scan.tag(name, parseVerification(stderr, code).key);
         report();
       }
@@ -115,7 +96,7 @@ export async function scanRepository(repository: string, signal: AbortSignal, pr
   }
 
   await Promise.all([
-    git(repository, ['log', '-n', '2000', '--all', '--format=%H%x09%G?%x09%GK%x09%GS'], signal, line => {
+    git(repository, ['log', '-n', '2000', '--all', '--no-show-signature', '--format=%H%x09%G?%x09%GK'], signal, line => {
       scan.commit(line);
       report();
     }),

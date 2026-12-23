@@ -1,6 +1,8 @@
 import type * as vscode from 'vscode';
+import { webviewSecurity } from './webviewSecurity';
+import { isRecord } from './validation';
 import { errorMessage } from './gitApi';
-import { GpgMissingError, gpgMissingMessage, isKeyId, readKeyring } from './keyImport';
+import { GpgMissingError, gpgMissingMessage, isKeyId, LocalKey, matchKeys, readKeyring } from './keyImport';
 import { KeyScan, scanRepository } from './keyScan';
 import { deletePublicKey, importKeyWorkflow, KeyMessage, revokeTrustWorkflow, trustKeyWorkflow } from './keyWorkflows';
 
@@ -13,13 +15,17 @@ export function createPgpKeysPanel(api: typeof vscode, context: vscode.Extension
   const view = panel.webview;
   const asset = (name: string) => view.asWebviewUri(api.Uri.joinPath(media, name));
   let controller: AbortController | undefined;
-  let refreshId = 0;
+  let listing: AbortController | undefined;
   let loaded = false;
   let disposed = false;
   let busy = false;
   let external = new Set<string>();
   let discovered = new Set<string>();
   let localIds = new Set<string>();
+  let local: LocalKey[] = [];
+  // Own keys may only be copied; they never enter `external`, which authorizes changes.
+  let own = new Set<string>();
+  const isLocal = (id: string) => localIds.has(id) || matchKeys(local, id).length > 0;
   const post = (message: object) => { if (!disposed) void view.postMessage(message); };
 
   function stopScan() {
@@ -30,26 +36,34 @@ export function createPgpKeysPanel(api: typeof vscode, context: vscode.Extension
   async function refresh() {
     if (disposed || !api.workspace.isTrusted) return;
     stopScan();
-    const id = ++refreshId;
+    listing?.abort();
+    listing = new AbortController();
+    const { signal } = listing;
     loaded = false;
     discovered.clear();
     external.clear();
     localIds.clear();
+    local = [];
+    own.clear();
     post({ type: 'start', repository });
 
     try {
-      const ring = await readKeyring(repository);
-      if (disposed || id !== refreshId) return;
+      const ring = await readKeyring(repository, signal);
+      if (signal.aborted) return;
       if (!ring.available) {
         post({ type: 'unavailable', message: gpgMissingMessage });
         return;
       }
       localIds = ring.localIds;
+      local = ring.local;
+      own = new Set(local.filter(key => key.own).map(key => key.fingerprint));
       external = new Set(ring.keys.map(key => key.fingerprint));
       loaded = true;
       post({ type: 'external', keys: ring.keys });
     } catch (error) {
-      if (id === refreshId) post({ type: 'unavailable', message: errorMessage(error) });
+      if (!signal.aborted) post({ type: 'unavailable', message: errorMessage(error) });
+    } finally {
+      if (listing?.signal === signal) listing = undefined;
     }
   }
 
@@ -62,7 +76,12 @@ export function createPgpKeysPanel(api: typeof vscode, context: vscode.Extension
     function update(scan: KeyScan, done: boolean) {
       if (signal.aborted) return;
       discovered = new Set(scan.keys.keys());
-      const keys = [...scan.keys.values()].map(key => ({ ...key, canImport: !localIds.has(key.keyId) }));
+      const keys = [...scan.keys.values()].map(key => {
+        const matches = matchKeys(local, key.keyId);
+        // An ambiguous short ID must not be attributed to either signer.
+        const match = matches.length === 1 ? matches[0] : undefined;
+        return { ...key, canImport: !isLocal(key.keyId), local: match && (({ fingerprints, ...info }) => info)(match) };
+      });
       post({ type: 'scan', keys, commits: scan.commits, tags: scan.tags, done });
     }
     try {
@@ -77,9 +96,8 @@ export function createPgpKeysPanel(api: typeof vscode, context: vscode.Extension
     }
   }
 
-  panel.onDidDispose(() => { disposed = true; stopScan(); });
-  view.onDidReceiveMessage(async message => {
-    if (!message || disposed) return;
+  const messages = view.onDidReceiveMessage(async (message: unknown) => {
+    if (disposed || !isRecord(message) || typeof message.type !== 'string') return;
     if (message.type === 'stopScan' && controller) {
       stopScan();
       post({ type: 'scanCancelled' });
@@ -92,8 +110,10 @@ export function createPgpKeysPanel(api: typeof vscode, context: vscode.Extension
     if (!isKeyId(id)) return;
     if (message.type === 'copyId' || message.type === 'import') {
       if (!discovered.has(id)) return;
-      if (message.type === 'import' && localIds.has(id)) return;
-    } else if (!external.has(id)) return;
+      if (message.type === 'import' && isLocal(id)) return;
+    } else if (message.type === 'copy') {
+      if (!external.has(id) && !own.has(id)) return;
+    } else if (!['trust', 'revoke', 'delete'].includes(message.type) || !external.has(id)) return;
     busy = true;
     post({ type: 'busy', value: true });
     try {
@@ -116,10 +136,17 @@ export function createPgpKeysPanel(api: typeof vscode, context: vscode.Extension
       post({ type: 'busy', value: false });
     }
   });
+  panel.onDidDispose(() => {
+    disposed = true;
+    messages.dispose();
+    listing?.abort();
+    stopScan();
+  });
+  const { nonce, meta } = webviewSecurity(view);
   view.html = `<!DOCTYPE html>
 <html lang="en"><head>
 <meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${view.cspSource}; script-src ${view.cspSource};">
+${meta}
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="${asset('pgpKeys.css')}">
 </head><body>
@@ -137,7 +164,7 @@ export function createPgpKeysPanel(api: typeof vscode, context: vscode.Extension
 <div id="unknown"></div>
 </section>
 </main>
-<script src="${asset('pgpKeys.js')}"></script>
+<script nonce="${nonce}" src="${asset('pgpKeys.js')}"></script>
 </body></html>`;
   return {
     panel, refresh,

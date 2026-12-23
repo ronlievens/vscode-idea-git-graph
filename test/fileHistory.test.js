@@ -23,14 +23,14 @@ function setup(fileHistoryDiff = async hash => `patch ${hash}`) {
   const messages = [], errors = [];
   let receive, dispose;
   const panel = {
-    webview: { html: '', postMessage: message => { messages.push(message); }, onDidReceiveMessage: callback => { receive = callback; } },
+    webview: { html: '', cspSource: 'test', postMessage: message => { messages.push(message); }, onDidReceiveMessage: callback => { receive = callback; return { dispose() {} }; } },
     onDidDispose: callback => { dispose = callback; },
   };
   const vscode = {
-    ViewColumn: { Active: 1 },
+    workspace: { isTrusted: true }, ViewColumn: { Active: 1 },
     window: { createWebviewPanel: () => panel, showErrorMessage: async message => { errors.push(message); } },
   };
-  const git = { log: async () => commits, fileHistoryDiff };
+  const git = { fileHistory: async () => commits.map(c => ({ ...c, path: "src/file.txt" })), fileHistoryDiff };
   const original = Module._load;
   try {
     Module._load = function (id, ...args) { return id === 'vscode' ? vscode : original.call(this, id, ...args); };
@@ -263,4 +263,24 @@ test('file history diff compares root and ordinary commits for only the selected
   assert.match(patch, /-original/);
   assert.match(patch, /\+updated/);
   assert.doesNotMatch(patch, /other\.txt/);
+});
+test('file history follows moves and selection history returns range patches', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'follow-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', ['-c','user.name=Test','-c','user.email=test@example.com','-c','commit.gpgsign=false', ...args], { cwd });
+  git('init','-q');
+  await writeFile(join(cwd, 'old name'), 'one\ntwo\n');
+  git('add','.'); git('commit','-qm','first');
+  git('mv','old name','new name'); git('commit','-qm','move');
+  await writeFile(join(cwd, 'new name'), 'changed\ntwo\n');
+  git('commit','-qam','edit');
+  const service = new GitService(cwd);
+  const history = await service.fileHistory('new name');
+  assert.deepEqual(history.map(c => c.path), ['new name','new name','old name']);
+  assert.equal(history[1].previousPath,'old name');
+  assert.match(await service.fileHistoryDiff(history[2].hash, history[2].path), /\+one/);
+  const selected = await service.fileHistory('new name', undefined, [1,1]);
+  assert.match(selected[0].patch, /\+changed/);
+  assert.doesNotMatch(selected[0].patch, /two/);
+  assert.equal(selected.at(-1).subject, 'first');
 });

@@ -33,6 +33,7 @@ function failure(action: string, keyId: string, error: unknown): Error {
 }
 
 export async function importKeyWorkflow(api: Api, repository: string, keyId: string, email: string | undefined, send: Send): Promise<void> {
+  if (!isKeyId(keyId)) throw new Error('Invalid key ID');
   let imported = false;
   const report = (state: KeyMessage['state']) => send({ type: 'keyImport', keyId, state });
   try {

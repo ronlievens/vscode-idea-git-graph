@@ -27,13 +27,20 @@
     return button;
   }
 
+  function trustStatus(key) {
+    const trusted = key.ownerTrusted ?? key.valid;
+    return key.revoked ? 'Revoked' : key.expired ? 'Expired' : trusted ? 'Valid' : 'Untrusted';
+  }
+
+  const badge = (status, style = status) => element('span', status, 'badge ' + style);
+  const dates = key => element('p', `Created ${key.created || 'unknown'} · Expires ${key.expires || 'never'}`);
+
   function externalRow(key) {
     const row = element('article');
     const info = element('div');
     const header = element('header');
     const trusted = key.ownerTrusted ?? key.valid;
-    const status = key.revoked ? 'Revoked' : key.expired ? 'Expired' : trusted ? 'Valid' : 'Untrusted';
-    header.append(element('h3', key.userIds[0] || 'Unknown signer'), element('span', status, 'badge ' + status));
+    header.append(element('h3', key.userIds[0] || 'Unknown signer'), badge(trustStatus(key)));
     info.append(header);
     if (key.userIds.length > 1) {
       const identities = element('details');
@@ -42,8 +49,7 @@
       info.append(identities);
     }
     const id = key.fingerprint;
-    info.append(element('code', id.slice(-16)), element('code', id, 'fingerprint'),
-      element('p', `Created ${key.created || 'unknown'} · Expires ${key.expires || 'never'}`));
+    info.append(element('code', id.slice(-16)), element('code', id, 'fingerprint'), dates(key));
     const actions = element('div', '', 'actions');
     if (trusted) actions.append(action('Revoke Trust', 'revoke', id));
     else if (!key.revoked && !key.expired) actions.append(action('Trust', 'trust', id));
@@ -62,17 +68,30 @@
       rows.set(key.keyId, row);
       unknown.append(row);
     }
-    if (row.dataset.importable !== String(key.canImport)) {
-      row.dataset.importable = String(key.canImport);
-      row.lastChild.replaceChildren(key.canImport
-        ? action('Lookup & Import', 'import', key.keyId, 'primary')
-        : action('Copy Key ID', 'copyId', key.keyId));
+    const local = key.local;
+    const state = `${key.canImport} ${local?.fingerprint ?? ''}`;
+    if (row.dataset.state !== state) {
+      row.dataset.state = state;
+      const buttons = [];
+      if (local) buttons.push(action('Copy Fingerprint', 'copy', local.fingerprint));
+      else if (key.canImport) buttons.push(action('Lookup & Import', 'import', key.keyId, 'primary'));
+      buttons.push(action('Copy Key ID', 'copyId', key.keyId));
+      row.lastChild.replaceChildren(...buttons);
     }
     const count = key.commits + key.tags.length;
     if (row.dataset.count === String(count)) return;
     row.dataset.count = String(count);
     const info = element('div');
+    if (local) {
+      const header = element('header');
+      header.append(element('h3', local.userIds[0] || 'Unknown signer'));
+      if (local.own) header.append(badge('Your Key', 'Valid'));
+      // Own keys only need a trust badge when they can no longer be used.
+      if (!local.own || local.revoked || local.expired) header.append(badge(trustStatus(local)));
+      info.append(header);
+    }
     info.append(element('code', key.keyId));
+    if (local) info.append(element('code', local.fingerprint, 'fingerprint'), dates(local));
     if (key.commits) {
       const commits = element('p', `${key.commits} commit${key.commits === 1 ? '' : 's'} · ${key.samples.map(hash => hash.slice(0, 12)).join(', ')}`);
       commits.title = key.samples.join('\n');

@@ -41,7 +41,7 @@ test('explorer actions use the selected repository and protect unrelated changes
   const { registerExplorerActions } = await import('../src/explorerActions');
   const subscriptions: unknown[] = [];
   registerExplorerActions({ subscriptions } as any);
-  assert.equal(subscriptions.length, 22);
+  assert.equal(subscriptions.length, 23);
   const uri = { scheme: 'file', fsPath: join(dir, 'a') };
   await handlers['ideaGitGraph.explorer.add']({ uri: `file://${uri.fsPath}` });
   assert.equal(refreshes, 1);

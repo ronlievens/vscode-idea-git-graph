@@ -1,10 +1,10 @@
 import { test, TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { changeExternalKey, externalKeys, gpgAvailable, GpgMissingError, lookupPublicKey, readKeyring, windowsGpgPaths } from '../src/keyImport';
+import { changeExternalKey, externalKeys, gpgAvailable, GpgMissingError, lookupPublicKey, readKeyring, windowsGpgPaths, withKeyHome } from '../src/keyImport';
 import { importKeyWorkflow, manageExternalKeys } from '../src/keyWorkflows';
 import { KeyScan, signedTag } from '../src/keyScan';
 import scans = require('../src/keyScan');
@@ -26,7 +26,7 @@ test('ENOENT gives an empty background list and blocks imports before any networ
   const { dir } = await fixture(t);
   const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected network request'); });
   assert.equal(await gpgAvailable(dir), false);
-  assert.deepEqual(await readKeyring(dir), { available: false, keys: [], localIds: new Set() });
+  assert.deepEqual(await readKeyring(dir), { available: false, keys: [], local: [], localIds: new Set() });
   assert.deepEqual(await externalKeys(dir), []);
   const messages: string[] = [];
   const api = { window: { showInformationMessage: (text: string) => messages.push(text) } } as any;
@@ -42,7 +42,7 @@ function panelFixture(dir: string) {
   let receive!: (message: object) => Promise<void>;
   const webview = {
     asWebviewUri: (value: string) => value, cspSource: 'test',
-    onDidReceiveMessage: (handler: typeof receive) => { receive = handler; },
+    onDidReceiveMessage: (handler: typeof receive) => { receive = handler; return { dispose() { } }; },
     postMessage: (message: object) => messages.push(message)
   };
   const api = {
@@ -114,10 +114,10 @@ test('empty output and absent pubring.kbx are empty keyrings, distinct from comm
   const { dir, stub } = await fixture(t);
   for (const script of ['exit 0', 'echo "gpg: pubring.kbx: No such file or directory" >&2; exit 2']) {
     await stub(script);
-    assert.deepEqual(await readKeyring(dir), { available: true, keys: [], localIds: new Set() });
+    assert.deepEqual(await readKeyring(dir), { available: true, keys: [], local: [], localIds: new Set() });
   }
   await stub('exit 127');
-  assert.deepEqual(await readKeyring(dir), { available: false, keys: [], localIds: new Set() });
+  assert.deepEqual(await readKeyring(dir), { available: false, keys: [], local: [], localIds: new Set() });
 });
 
 test('an empty secret list allows external keys but failed checks never authorize modifications', shell, async t => {
@@ -158,4 +158,18 @@ test('Windows GPG resolution tries PATH, the selected Git installation and stand
     'E:\\Git\\usr\\bin\\gpg.exe',
     'C:\\Program Files\\Git\\usr\\bin\\gpg.exe'
   ]);
+});
+
+
+test('inspection homes are private and removed even when inspection throws', async t => {
+  const { dir, stub } = await fixture(t);
+  await stub('exit 0');
+  let home = '';
+  await assert.rejects(withKeyHome(dir, async (_, directory) => {
+    home = directory;
+    if (process.platform !== 'win32') assert.equal((await stat(home)).mode & 0o777, 0o700);
+    throw new Error('inspection failed');
+  }), /inspection failed/);
+  assert.ok(home);
+  await assert.rejects(stat(home), { code: 'ENOENT' });
 });

@@ -21,7 +21,7 @@ export function registerEditorBlame(context: vscode.ExtensionContext): void {
     observedRepository = repository;
     repositoryListener = repository?.state.onDidChange(() => update());
   };
-  const reportError = (error: unknown) => console.error('Inline blame:', error);
+  const reportError = (stage: string) => console.error('Inline blame:', stage);
 
   const clear = () => {
     if (decorated) decorated.setDecorations(decoration, []);
@@ -60,8 +60,8 @@ export function registerEditorBlame(context: vscode.ExtensionContext): void {
         const chunks: Buffer[] = [];
         proc.stdout.on('data', chunk => chunks.push(chunk));
         proc.stderr.resume();
-        proc.stdin.on('error', (error: NodeJS.ErrnoException) => { if (error.code !== 'EPIPE' && id === generation && !disposed) reportError(error); });
-        proc.on('error', error => { if (id === generation && !disposed) reportError(error); });
+        proc.stdin.on('error', (error: NodeJS.ErrnoException) => { if (error.code !== 'EPIPE' && id === generation && !disposed) reportError('Writing input failed'); });
+        proc.on('error', () => { if (id === generation && !disposed) reportError('Git process spawn failed'); });
         proc.on('close', code => {
           if (child === proc) child = undefined;
           if (code !== 0 || id !== generation || disposed || vscode.window.activeTextEditor !== editor || document.version !== version) return;
@@ -80,7 +80,7 @@ export function registerEditorBlame(context: vscode.ExtensionContext): void {
           editor.setDecorations(decoration, [{ range: new vscode.Range(end, end), renderOptions: { after: { contentText: label } }, hoverMessage: uncommitted ? label : `${hash}\n\n${author} • ${date}\n\n${summary}` }]);
         });
         proc.stdin.end(document.getText());
-      })().catch(error => { if (id === generation && !disposed) reportError(error); });
+      })().catch(() => { if (id === generation && !disposed) reportError('Git repository lookup failed'); });
     }, 200);
   };
   context.subscriptions.push(

@@ -15,6 +15,7 @@ test('delete remote branch validates the selection, confirms and refreshes attem
   const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
   git('config', 'user.name', 'Test');
   git('config', 'user.email', 'test@example.com');
+  git('config', 'commit.gpgsign', 'false');
   await writeFile(join(repo, 'file'), 'initial');
   git('add', 'file');
   git('commit', '-qm', 'initial');
@@ -56,6 +57,7 @@ test('ref workflows use GitService and respect cancellation and confirmation', a
   git('init', '-q');
   git('config', 'user.name', 'Test');
   git('config', 'user.email', 'test@example.com');
+  git('config', 'commit.gpgsign', 'false');
   git('config', 'tag.gpgSign', 'false');
   await writeFile(join(dir, 'file'), 'initial');
   git('add', 'file');
@@ -161,6 +163,7 @@ test('extended workflows operate on real remotes, tags and stashes', async t => 
   const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
   git('config', 'user.name', 'Test');
   git('config', 'user.email', 'test@example.com');
+  git('config', 'commit.gpgsign', 'false');
   git('config', 'tag.gpgSign', 'false');
   await writeFile(join(repo, 'file'), 'initial');
   git('add', 'file');
@@ -302,6 +305,7 @@ test('empty stash and tag lists do not prompt or refresh; stash pop restores cha
   git('init', '-q');
   git('config', 'user.name', 'Test');
   git('config', 'user.email', 'test@example.com');
+  git('config', 'commit.gpgsign', 'false');
   await writeFile(join(dir, 'file'), 'initial');
   git('add', 'file');
   git('commit', '-qm', 'initial');
@@ -326,4 +330,41 @@ test('empty stash and tag lists do not prompt or refresh; stash pop restores cha
   assert.match(git('diff', '--', 'file'), /\+changed/);
   assert.equal(picks, 1);
   assert.equal(refreshes, 1);
+});
+test('clicked remote actions use the selected nested branch without picking a remote or branch', async t => {
+  const dir = await mkdtemp(join(process.cwd(), 'ref-target-test-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const bare = join(dir, 'remote.git'), cwd = join(dir, 'repo');
+  execFileSync('git', ['init', '-q', '--bare', bare]);
+  execFileSync('git', ['init', '-qb', 'main', cwd]);
+  const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding:'utf8' }).trim();
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.com');
+  git('config', 'commit.gpgsign', 'false');
+  git('commit', '--allow-empty', '-qm', 'base');
+  const base = git('rev-parse', 'HEAD');
+  git('remote', 'add', 'origin', 'unused');
+  git('remote', 'add', 'upstream', bare);
+  git('push', '-q', 'upstream', 'HEAD:refs/heads/team/topic', 'HEAD:refs/heads/other');
+  git('commit', '--allow-empty', '-qm', 'next');
+  const next = git('rev-parse', 'HEAD');
+  let refreshes = 0;
+  const unexpected = async (): Promise<never> => assert.fail('Unexpected prompt');
+  const errors: string[] = [];
+  const workflow = createRefActions(new GitService(cwd), () => { refreshes++; }, {
+    pick: unexpected, input: unexpected, confirm: unexpected, error: async message => { errors.push(message); }
+  });
+  const selected = 'upstream/team/topic';
+  assert.equal(await workflow.run('pushRemoteBranch', selected), true);
+  assert.equal(git('--git-dir', bare, 'rev-parse', 'refs/heads/team/topic'), next);
+  assert.equal(git('--git-dir', bare, 'rev-parse', 'refs/heads/other'), base);
+  git('reset', '--soft', base);
+  git('update-ref', 'refs/remotes/' + selected, base);
+  assert.equal(await workflow.run('fetchRemoteBranch', 'refs/remotes/' + selected), true);
+  assert.equal(git('rev-parse', selected), next);
+  assert.equal(await workflow.run('pullRemoteBranch', selected), true);
+  assert.equal(git('rev-parse', 'HEAD'), next);
+  assert.deepEqual(errors, []);
+  assert.equal(await workflow.run('pushRemoteBranch', 'upstream/missing'), false);
+  assert.equal(refreshes, 3);
 });

@@ -1,10 +1,11 @@
-import { execFile, spawn } from 'node:child_process';
+import { runGit } from './gitProcess';
+import { isHash } from './validation';
 import { access, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { GitError } from './gitService';
-import { promisify } from 'node:util';
+import { GitService } from './gitService';
 import { t } from './l10n';
+import { askCommitMessage } from './messageDialog';
 
 export type RebaseStep = { commit: string; action: 'pick' | 'fixup' | 'squash' | 'drop' | 'reword' | 'edit'; message?: string };
 export class RebaseEditStopped extends Error {
@@ -13,7 +14,7 @@ export class RebaseEditStopped extends Error {
 export type CommitAction =
   | { type: 'cherryPick' | 'revert'; target: string }
   | { type: 'reset'; target: string; mode: 'soft' | 'mixed' | 'hard' | 'keep' }
-  | { type: 'undo' | 'drop'; target: string }
+  | { type: 'undo' | 'drop' | 'amendHead'; target: string }
   | { type: 'fixup' | 'squash'; target: string; autosquash?: boolean }
   | { type: 'multiSquash'; hashes: string[]; message: string }
   | { type: 'editMessage'; target: string; message: string }
@@ -23,20 +24,24 @@ export type CommitAction =
 /** The caller must display a modal confirmation and return true only on explicit approval. */
 export async function executeCommitAction(repository: string, action: CommitAction, confirm: (message: string) => Promise<boolean>): Promise<boolean> {
   if (!repository || repository.includes('\0')) throw new Error(t('Invalid repository path'));
-  const run = (args: string[], env: NodeJS.ProcessEnv = {}): Promise<string> => new Promise((resolve, reject) => {
-    const child = spawn('git', args, { cwd: repository, shell: false, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
-    const output: Buffer[] = [], errors: Buffer[] = [];
-    child.stdout.on('data', chunk => output.push(chunk));
-    child.stderr.on('data', chunk => errors.push(chunk));
-    child.on('error', reject);
-    child.on('close', code => code === 0 ? resolve(Buffer.concat(output).toString('utf8')) : reject(new GitError(args, code, Buffer.concat(errors).toString('utf8'))));
-  });
-  const revision = async (value: string): Promise<string> => {
-    if (typeof value !== 'string' || !value || value.startsWith('-') || value.includes('\0')) throw new Error(t('Invalid revision'));
-    return (await run(['rev-parse', '--verify', '--end-of-options', `${value}^{commit}`])).trim();
-  };
+  const git = new GitService(repository);
+  const run = async (args: string[], env?: NodeJS.ProcessEnv) => (await runGit(repository, args, { env })).toString('utf8');
+  const revision = (value: string) => git.revision(value);
+  async function resolveSelection(hashes: string[]) {
+    if (!Array.isArray(hashes) || hashes.length < 2) throw new Error(t('Select at least two commits'));
+    if (!hashes.every(isHash)) throw new Error(t('Expected full commit hashes'));
+    const selected = (await runGit(repository, ['cat-file', '--batch-check=%(objectname) %(objecttype)'],
+      { input: hashes.join('\n') + '\n' })).toString().trim().split('\n').map(line => {
+        const [hash, type] = line.split(' ');
+        if (!isHash(hash) || type !== 'commit') throw new Error(t('Invalid revision'));
+        return hash;
+      });
+    if (new Set(selected).size !== selected.length) throw new Error(t('Duplicate commits are not allowed'));
+    return selected;
+  }
   const head = await revision('HEAD');
   let args: string[];
+  let stagedTree: string | undefined;
   let todo: string | undefined;
   let rewordSteps: RebaseStep[] = [];
   let squashMessage: { message: string; after: string } | undefined;
@@ -70,6 +75,13 @@ export async function executeCommitAction(repository: string, action: CommitActi
       args = ['reset', `--${action.mode}`, await revision(action.target)];
       break;
     }
+    case 'amendHead': {
+      if (await revision(action.target) !== head) throw new Error(t('Amend target must be HEAD'));
+      stagedTree = await run(['write-tree']);
+      if (stagedTree === await run(['rev-parse', head + '^{tree}'])) throw new Error(t('Stage changes before amending HEAD.'));
+      args = ['commit', '--amend', '--no-edit'];
+      break;
+    }
     case 'undo': {
       if (await revision(action.target) !== head) throw new Error(t('Undo target must be HEAD'));
       const parents = (await run(['rev-list', '--parents', '-n', '1', head])).trim().split(' ');
@@ -96,10 +108,7 @@ export async function executeCommitAction(repository: string, action: CommitActi
       break;
     }
     case 'multiCherryPick': {
-      if (!Array.isArray(action.hashes) || action.hashes.length < 2) throw new Error(t('Select at least two commits'));
-      if (action.hashes.some(hash => typeof hash !== 'string' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(hash))) throw new Error(t('Expected full commit hashes'));
-      const selected = await Promise.all(action.hashes.map(revision));
-      if (new Set(selected).size !== selected.length) throw new Error(t('Duplicate commits are not allowed'));
+      const selected = await resolveSelection(action.hashes);
       multiBranch = await checkMultiState();
       for (const hash of selected) {
         const parents = (await run(['rev-list', '--parents', '-n', '1', hash])).trim().split(' ');
@@ -115,10 +124,7 @@ export async function executeCommitAction(repository: string, action: CommitActi
     }
     case 'multiSquash': case 'multiRevert': case 'multiDrop': {
       if (action.type === 'multiSquash' && (typeof action.message !== 'string' || !action.message.trim() || action.message.includes('\0'))) throw new Error(t('Enter a valid message'));
-      if (!Array.isArray(action.hashes) || action.hashes.length < 2) throw new Error(t('Select at least two commits'));
-      if (action.hashes.some(hash => typeof hash !== 'string' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(hash))) throw new Error(t('Expected full commit hashes'));
-      const selected = await Promise.all(action.hashes.map(revision));
-      if (new Set(selected).size !== selected.length) throw new Error(t('Duplicate commits are not allowed'));
+      const selected = await resolveSelection(action.hashes);
       multiBranch = await checkMultiState();
       const history = (await run(['rev-list', '--first-parent', '--parents', head])).trim().split('\n').map(line => line.split(' '));
       const indices = selected.map(hash => history.findIndex(entry => entry[0] === hash)).sort((a, b) => a - b);
@@ -176,6 +182,7 @@ export async function executeCommitAction(repository: string, action: CommitActi
   }
   if (!await confirm(t('Run {0} on HEAD {1}?\n{2}\nThis may change history or working files.', action.type, head, `${todo ?? args.join(' ')}${autosquash ? `\n${autosquash.join(' ')}` : ''}${action.type === 'editMessage' || action.type === 'multiSquash' ? `\nMessage:\n${action.message}` : ''}`))) return false;
   if (await revision('HEAD') !== head) throw new Error(t('HEAD changed while awaiting confirmation'));
+  if (stagedTree && await run(['write-tree']) !== stagedTree) throw new Error(t('The index changed while awaiting confirmation'));
   if (multiBranch && await checkMultiState() !== multiBranch) throw new Error(t('Branch changed while awaiting confirmation'));
   if (multiBranch && await revision('HEAD') !== head) throw new Error(t('HEAD changed while awaiting confirmation'));
   if (todo === undefined) {
@@ -185,41 +192,50 @@ export async function executeCommitAction(repository: string, action: CommitActi
     const dir = await mkdtemp(join(tmpdir(), 'git-graph-rebase-'));
     try {
       const plan = join(dir, 'todo');
-      const editor = join(dir, 'editor.js');
+      const editor = require.resolve('./rebaseEditor');
       const quote = (value: string) => `'${value.replace(/'/g, "'\\''")}'`;
+      const rebaseDir = resolve(repository, (await run(['rev-parse', '--git-path', 'rebase-merge'])).trim());
+      if (/[\r\n]/.test(rebaseDir + process.execPath)) throw new Error(t('Rebase paths cannot contain a newline'));
+      // Git requires a command line for a todo exec. Only the quoted runtime
+      // and helper paths and fixed actions go here. Messages stay in files.
+      const helper = `exec ELECTRON_RUN_AS_NODE=1 ${quote(process.execPath)} ${quote(join(rebaseDir, 'git-graph-editor.cjs'))}`;
       if (squashMessage) {
-        const rebaseDir = resolve(repository, (await run(['rev-parse', '--git-path', 'rebase-merge'])).trim());
-        if (/[\r\n]/.test(rebaseDir)) throw new Error(t('Repository path cannot contain a newline for reword'));
-        const name = 'git-graph-message-squash';
-        await writeFile(join(dir, name), squashMessage.message, { mode: 0o600 });
-        todo = todo.replace(`fixup ${squashMessage.after}\n`, `fixup ${squashMessage.after}\nexec git commit --amend --allow-empty --cleanup=verbatim -F ${quote(join(rebaseDir, name))}\n`);
+        await writeFile(join(dir, 'git-graph-message-squash'), squashMessage.message, { mode: 0o600 });
+        const after = `fixup ${squashMessage.after}\n`;
+        todo = todo.replace(after, () => after + helper + ' amend squash\n');
       }
       if (rewordSteps.some(step => step.action === 'reword')) {
-        const rebaseDir = resolve(repository, (await run(['rev-parse', '--git-path', 'rebase-merge'])).trim());
-        if (/[\r\n]/.test(rebaseDir)) throw new Error(t('Repository path cannot contain a newline for reword'));
         const lines: string[] = [];
         for (const [index, step] of rewordSteps.entries()) {
           if (step.action !== 'reword') { lines.push(`${step.action} ${step.commit}`); continue; }
-          const name = `git-graph-message-${index}`;
-          const message = join(rebaseDir, name);
-          const marker = join(rebaseDir, `git-graph-head-${index}`);
-          await writeFile(join(dir, name), step.message!, { mode: 0o600 });
-          lines.push(`exec git rev-parse HEAD > ${quote(marker)}`, `pick ${step.commit}`,
-            `exec test "$(git rev-parse HEAD)" = "$(cat ${quote(marker)})" || git commit --amend --allow-empty --cleanup=verbatim -F ${quote(message)}`);
+          await writeFile(join(dir, 'git-graph-message-' + index), step.message!, { mode: 0o600 });
+          lines.push(`${helper} mark ${index}`, `pick ${step.commit}`, `${helper} amend ${index}`);
         }
         todo = lines.join('\n') + '\n';
       }
       await writeFile(plan, todo, { mode: 0o600 });
-      await writeFile(editor, "const fs = require('node:fs'); const path = require('node:path'); const dir = path.dirname(process.argv[2]); const dest = path.dirname(process.argv[3]); for (const name of fs.readdirSync(dir).filter(name => name.startsWith('git-graph-message-'))) fs.copyFileSync(path.join(dir, name), path.join(dest, name)); fs.copyFileSync(process.argv[2], process.argv[3]);\n", { mode: 0o600 });
-      await run(args, { GIT_SEQUENCE_EDITOR: `${quote(process.execPath)} ${quote(editor)} ${quote(plan)}`, ELECTRON_RUN_AS_NODE: '1', GIT_EDITOR: 'true', GIT_MERGE_AUTOEDIT: 'no' });
+      await run(args, { GIT_SEQUENCE_EDITOR: `${quote(process.execPath)} ${quote(editor)} install ${quote(plan)}`, ELECTRON_RUN_AS_NODE: '1', GIT_EDITOR: 'true', GIT_MERGE_AUTOEDIT: 'no' });
       if (action.type === 'interactiveRebase' && action.steps.some(step => step.action === 'edit')) {
-        const rebaseDir = (await run(['rev-parse', '--git-path', 'rebase-merge'])).trim();
-        const stopped = await access(resolve(repository, rebaseDir)).then(() => true, () => false);
+        const stopped = await access(rebaseDir).then(() => true, () => false);
         if (stopped) throw new RebaseEditStopped();
       }
     } finally { await rm(dir, { recursive: true, force: true }); }
   }
   return true;
+}
+
+/** IDEA-style default: the full messages, oldest commit first, separated by a blank line. */
+export async function commitMessages(repository: string, hashes: string[]): Promise<string> {
+  if (!hashes.every(isHash)) throw new Error(t('Expected full commit hashes'));
+  const selection = new Set(hashes);
+  const ordered = (await runGit(repository, ['rev-list', '--reverse', '--topo-order', ...hashes])).toString().trim().split('\n')
+    .filter(hash => selection.has(hash));
+  const messages: string[] = [];
+  for (const hash of ordered) {
+    const message = (await runGit(repository, ['log', '-1', '--no-show-signature', '--encoding=UTF-8', '--format=%B', hash, '--'])).toString();
+    messages.push(message.replace(/[\r\n]+$/, ''));
+  }
+  return messages.filter(Boolean).join('\n\n');
 }
 
 /** Host entry point. Returns false when a prompt is cancelled. */
@@ -228,24 +244,25 @@ export async function runCommitActionWorkflow(repository: string, type: CommitAc
   const pick = async (choices: readonly string[], placeHolder: string) => vscode.window.showQuickPick([...choices], { placeHolder });
   let action: CommitAction;
   if (type === 'multiSquash') {
-    const message = await vscode.window.showInputBox({ prompt: t('New commit message'), validateInput: value => value.trim() && !value.includes('\0') ? undefined : t('Enter a valid message') });
+    const hashes = Array.isArray(target) ? target : [];
+    if (hashes.length < 2) throw new Error(t('Select at least two commits'));
+    const message = await askCommitMessage(vscode, t('Squash Commits'), t('New commit message'), await commitMessages(repository, hashes));
     if (message === undefined) return false;
-    action = { type, hashes: Array.isArray(target) ? target : [], message };
+    action = { type, hashes, message };
   } else if (type === 'multiCherryPick' || type === 'multiRevert' || type === 'multiDrop') {
     action = { type, hashes: Array.isArray(target) ? target : [] };
   } else if (typeof target !== 'string') {
     throw new Error(t('Invalid revision'));
   } else if (type === 'editMessage') {
-    const message = await vscode.window.showInputBox({ prompt: t('New commit message for {0}', target), validateInput: value => value.trim() && !value.includes('\0') ? undefined : t('Enter a valid message') });
+    const current = await commitMessages(repository, [await new GitService(repository).revision(target)]);
+    const message = await askCommitMessage(vscode, t('Edit Commit Message'), t('New commit message for {0}', target), current);
     if (message === undefined) return false;
     action = { type, target, message };
   } else if (type === 'interactiveRebase') {
-    if (!target || target.startsWith('-') || target.includes('\0')) throw new Error(t('Invalid revision'));
-    const git = promisify(execFile);
-    const options = { cwd: repository, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } };
-    const upstream = (await git('git', ['rev-parse', '--verify', '--end-of-options', `${target}^{commit}`], options)).stdout.trim();
-    const head = (await git('git', ['rev-parse', '--verify', 'HEAD^{commit}'], options)).stdout.trim();
-    const raw = (await git('git', ['rev-list', '--reverse', '--topo-order', `${upstream}..${head}`], options)).stdout.trim();
+    const git = new GitService(repository);
+    const upstream = await git.revision(target);
+    const head = await git.revision('HEAD');
+    const raw = (await runGit(repository, ['rev-list', '--reverse', '--topo-order', `${upstream}..${head}`])).toString().trim();
     const steps: RebaseStep[] = [];
     for (const commit of raw ? raw.split('\n') : []) {
       const choice = await pick(['pick', 'fixup', 'squash', 'drop', 'reword', 'edit'], t('Action for commit {0}', commit));

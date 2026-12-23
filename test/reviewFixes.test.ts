@@ -53,7 +53,7 @@ test('graph reload keeps loaded pages and patch export rejects merge commits', a
   const vscode = {
     commands: { executeCommand: async () => {}, registerCommand: (id: string, fn: unknown) => { commands.set(id, fn); return { dispose() {} }; } },
     workspace: { isTrusted: true, fs: { writeFile: async () => { written = true; } }, registerTextDocumentContentProvider: () => ({ dispose() {} }), getConfiguration: () => ({ get: () => 20 }) },
-    window: { createWebviewPanel: () => ({ webview: { asWebviewUri: (uri: unknown) => uri, cspSource: 'test', html: '', postMessage: async (message: any) => { if (message.type === 'state') states.push(message.state); }, onDidReceiveMessage: (fn: typeof receive) => { receive = fn; return { dispose() {} }; } }, onDidDispose() {}, reveal() {} }), showSaveDialog: async () => 'patch', showErrorMessage: async (message: string) => { errors.push(message); }, withProgress: async (_options: unknown, task: () => unknown) => task() },
+    window: { createWebviewPanel: () => ({ webview: { asWebviewUri: (uri: unknown) => uri, cspSource: 'test', html: '', postMessage: async (message: any) => { if (message.type === 'state') states.push(message.state); }, onDidReceiveMessage: (fn: typeof receive) => { receive = fn; return { dispose() {} }; } }, onDidDispose() {}, onDidChangeViewState() {}, reveal() {} }), showSaveDialog: async () => 'patch', showErrorMessage: async (message: string) => { errors.push(message); }, withProgress: async (_options: unknown, task: () => unknown) => task() },
     Uri: { joinPath: (...parts: string[]) => parts.join('/') }, ViewColumn: { One: 1 }, ProgressLocation: { Window: 10 },
   };
   const loader = Module as unknown as { _load: (...args: any[]) => any };
@@ -62,6 +62,8 @@ test('graph reload keeps loaded pages and patch export rejects merge commits', a
     loader._load = function (id: string, ...args: any[]) {
       if (id === 'vscode') return { ...vscode, l10n: { t: (message: string) => message } };
       if (id === './gitApi') return { errorMessage, getGitRepositories: async () => [native], getGitRepository: async () => undefined };
+      if (id === './commitViews') return { registerCommitViews() {} };
+      if (id === './operationIndicator') return { registerOperationIndicator: () => () => {} };
       if (id === './branchCompare') return { registerBranchCompare() {} };
       if (id === './explorerActions') return { registerExplorerActions() {} };
       if (id === './editorBlame') return { registerEditorBlame() {} };

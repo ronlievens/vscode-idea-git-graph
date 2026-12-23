@@ -13,6 +13,7 @@ test('compares divergent branch tips, renames, additions and deletions', async t
   run('init', '-q');
   run('config', 'user.name', 'Test');
   run('config', 'user.email', 'test@example.com');
+  run('config', 'commit.gpgsign', 'false');
   await writeFile(join(dir, 'old name'), 'original\n');
   await writeFile(join(dir, 'removed'), 'removed\n');
   run('add', '.'); run('commit', '-qm', 'base');

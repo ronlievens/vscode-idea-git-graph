@@ -371,3 +371,18 @@ test('filtered pages reuse sidebar nodes and move the branch highlight', () => {
   assert.ok(!main.classList.contains('selected'));
   assert.ok(topic.classList.contains('selected'));
 });
+
+test('bisect marks, context menus and focused result follow graph state', () => {
+  const {send, byClass, messages} = setup();
+  const commits = [{hash:'abc', parents:['def'], bisect:'bad'}, {hash:'def', parents:[], bisect:'good'}];
+  send({type:'state', state:{commits, bisectActive:true, focusHash:'abc'}});
+  assert.equal(byClass('bisect-bad').title, 'refs/bisect/bad');
+  assert.equal(byClass('bisect-good').title, 'refs/bisect/good-def');
+  assert.equal(JSON.parse(byClass('commit-row').attributes['data-vscode-context']).bisectActive, true);
+  assert.ok(byClass('commit-row').classList.contains('selected'));
+  assert.equal(messages.at(-1).type, 'select');
+  assert.equal(messages.at(-1).hash, 'abc');
+  send({type:'state', state:{commits:[{hash:'abc',parents:[]}], bisectActive:false}});
+  assert.equal(byClass('bisect-bad'), undefined);
+  assert.equal(JSON.parse(byClass('commit-row').attributes['data-vscode-context']).bisectActive, false);
+});

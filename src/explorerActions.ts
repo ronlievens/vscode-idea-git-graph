@@ -1,6 +1,6 @@
+import { revisionUri } from './revisionUri';
 import * as vscode from 'vscode';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { runGit } from './gitProcess';
 import { isAbsolute, relative, sep } from 'node:path';
 import { stat } from 'node:fs/promises';
 import { errorMessage, GitRepository } from './gitApi';
@@ -14,13 +14,12 @@ import { t } from './l10n';
 
 type Repository = GitRepository & { add(paths: string[]): Promise<void> };
 type GitExtension = { enabled: boolean; getAPI(version: 1): { repositories: readonly Repository[]; getRepository(uri: vscode.Uri): Repository | null } };
-const exec = promisify(execFile);
 
-export function registerExplorerActions(context: vscode.ExtensionContext): void {
-  const commands = ['commit', 'add', 'blame', 'diff', 'compareRevision', 'compareRef', 'history', 'currentRevision', 'rollback', 'push', 'pull', 'fetch', 'merge', 'rebase', 'branches', 'newBranch', 'newTag', 'reset', 'stash', 'unstash', 'remotes', 'clone'] as const;
+export function registerExplorerActions(context: vscode.ExtensionContext, updateIndicator: (repo: GitRepository) => void = () => {}): void {
+  const commands = ['commit', 'add', 'blame', 'diff', 'compareRevision', 'compareRef', 'history', 'selectionHistory', 'currentRevision', 'rollback', 'push', 'pull', 'fetch', 'merge', 'rebase', 'branches', 'newBranch', 'newTag', 'reset', 'stash', 'unstash', 'remotes', 'clone'] as const;
   type Action = typeof commands[number];
   const mutations: readonly Action[] = ['commit', 'add', 'rollback', 'push', 'pull', 'fetch', 'merge', 'rebase', 'branches', 'newBranch', 'newTag', 'reset', 'stash', 'unstash', 'remotes', 'clone'];
-  const fileActions: readonly Action[] = ['commit', 'add', 'blame', 'diff', 'compareRevision', 'compareRef', 'history', 'currentRevision', 'rollback'];
+  const fileActions: readonly Action[] = ['commit', 'add', 'blame', 'diff', 'compareRevision', 'compareRef', 'history', 'selectionHistory', 'currentRevision', 'rollback'];
   const confirm = async (message: string) => {
     const yes = t('Continue');
     return await vscode.window.showWarningMessage(message, { modal: true }, yes) === yes;
@@ -36,7 +35,8 @@ export function registerExplorerActions(context: vscode.ExtensionContext): void 
         if (!git?.enabled) throw new Error(t('VS Code Git extension is disabled.'));
         const api = git.getAPI(1);
         if (selection && selection.length > 1) throw new Error(t('Select exactly one item.'));
-        const target = uri ?? selection?.[0];
+        const editor = vscode.window.activeTextEditor;
+        const target = action === 'selectionHistory' ? editor?.document.uri : uri ?? selection?.[0];
         const selected: vscode.Uri | undefined = target && typeof target === 'object' && 'scheme' in target && 'fsPath' in target
           ? target as vscode.Uri
           : target && typeof target === 'object' && 'uri' in target && typeof target.uri === 'string' ? vscode.Uri.parse(target.uri) : undefined;
@@ -60,10 +60,9 @@ export function registerExplorerActions(context: vscode.ExtensionContext): void 
         if (action === 'history' && selected && !path) throw new Error(t('Select a file, not a folder.'));
         if (fileActions.includes(action) && (!selected || !path)) throw new Error(t('Select a file or folder within the repository.'));
         const service = new GitService(root);
-        const run = async (args: string[]) => (await exec('git', args, { cwd: root, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_LITERAL_PATHSPECS: '1' }, maxBuffer: 10 * 1024 * 1024 })).stdout;
-        const refresh = () => repository.status();
+        const run = async (args: string[], input?: string) => (await runGit(root, args, { input })).toString('utf8');
+        const refresh = () => { updateIndicator(repository); return repository.status(); };
         const mutate = async (operation: () => Promise<unknown>) => { try { await operation(); } finally { await refresh(); } };
-        const revisionUri = (revision: string) => vscode.Uri.from({ scheme: 'idea-git-graph', path: `/${path}`, query: JSON.stringify({ repository: root, revision, path: path.split(sep).join('/') }) });
         const pickRef = async () => {
           const refs = await service.refs();
           const choice = await vscode.window.showQuickPick(refs.map(ref => ({ label: ref.name, description: ref.hash.slice(0, 7), ref })), { placeHolder: t('Select a branch or tag') });
@@ -76,7 +75,7 @@ export function registerExplorerActions(context: vscode.ExtensionContext): void 
             const message = await vscode.window.showInputBox({ prompt: t('Commit message'), validateInput: value => value.trim() ? undefined : t('Enter a commit message') });
             if (message === undefined) break;
             if (!message.trim() || message.includes('\0')) throw new Error(t('Invalid commit message'));
-            await mutate(() => run(['commit', '--only', '-m', message, '--', path]));
+            await mutate(() => run(['commit', '--only', '-F', '-', '--', path], message));
             break;
           }
           case 'rollback': {
@@ -90,9 +89,16 @@ export function registerExplorerActions(context: vscode.ExtensionContext): void 
           case 'diff': case 'compareRevision': case 'compareRef': case 'currentRevision': {
             const revision = action === 'compareRevision' ? await inputRevision() : action === 'compareRef' ? await pickRef() : 'HEAD';
             if (revision === undefined) break;
-            const hash = (await service.commitDetails(revision)).hash;
-            if (action === 'currentRevision') await vscode.window.showTextDocument(revisionUri(hash));
-            else await vscode.commands.executeCommand('vscode.diff', revisionUri(hash), selected, `${path} (${hash.slice(0, 7)} ↔ ${t('Local')})`);
+            const hash = await service.revision(revision);
+            const snapshot = revisionUri(vscode.Uri, root, hash, path.split(sep).join('/'));
+            if (action === 'currentRevision') await vscode.window.showTextDocument(snapshot);
+            else await vscode.commands.executeCommand('vscode.diff', snapshot, selected, `${path} (${hash.slice(0, 7)} ↔ ${t('Local')})`);
+            break;
+          }
+          case 'selectionHistory': {
+            if (!editor || editor.selection.isEmpty) throw new Error(t('Select lines in the active file.'));
+            const { start, end } = editor.selection;
+            openFileHistory(service, path.split(sep).join('/'), undefined, [start.line + 1, end.line + Number(end.character > 0)]);
             break;
           }
           case 'history': {

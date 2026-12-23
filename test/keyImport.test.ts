@@ -1,17 +1,18 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
+import { readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { readKeyring, lookupPublicKey, normalizeKeyId, isEmail, isKeyId, parseKeys, parseSecretKeys, isExternal, externalKeys, changeExternalKey } from '../src/keyImport';
+import { cleanupKeyHome, readKeyring, lookupPublicKey, normalizeKeyId, isEmail, isKeyId, parseKeys, parseSecretKeys, isExternal, externalKeys, changeExternalKey } from '../src/keyImport';
 import { deletePublicKey, importKeyWorkflow, KeyMessage, revokeTrustWorkflow, trustKeyWorkflow } from '../src/keyWorkflows';
+import { gpgFixture } from './gpgHome';
 import { scanRepository } from '../src/keyScan';
 import { tagSignatures } from '../src/tagSignatures';
 
 test('accepts only hexadecimal key IDs and plain e-mail addresses', () => {
   for (const id of ['38DBBDC86092693E', 'abcdef12', 'A'.repeat(40)]) assert.ok(isKeyId(id), id);
-  for (const id of ['', 'abc', '--keyserver', '38DBBDC8;rm', '38DBBDC8\n', 'A'.repeat(41), 'SHA256:abc', 5]) assert.ok(!isKeyId(id), String(id));
+  for (const id of ['', 'abc', '0xDEADBEEF', '--keyserver', '38DBBDC8;rm', '38DBBDC8\n', 'A'.repeat(41), 'SHA256:abc', 5]) assert.ok(!isKeyId(id), String(id));
   assert.ok(isEmail('greg@kernel.org'));
   for (const email of ['-o@x.org', 'a b@x.org', 'Greg <g@x.org>', 'g@localhost']) assert.ok(!isEmail(email), email);
 });
@@ -35,13 +36,13 @@ test('reads key metadata, matches subkeys and keeps user IDs on one line', () =>
 const armor = '-----BEGIN PGP PUBLIC KEY BLOCK-----\nexample\n-----END PGP PUBLIC KEY BLOCK-----';
 const sample = { fingerprint: 'A'.repeat(40), userIds: ['Signer <signer@example.com>'], created: '', expires: '', type: 'RSA', valid: false, ownerTrusted: false, revoked: false, expired: false };
 
-test('404 falls through to Ubuntu and normalizes a prefixed key ID', async t => {
+test('404 falls through to Ubuntu and normalizes a lowercase key ID', async (t) => {
   const urls: string[] = [];
   t.mock.method(globalThis, 'fetch', async (url: string) => {
     urls.push(url);
     return urls.length === 1 ? new Response(null, { status: 404 }) : new Response(armor);
   });
-  assert.equal(await lookupPublicKey('0xabcdef0123456789', async (body, id) => {
+  assert.equal(await lookupPublicKey('abcdef0123456789', async (body, id) => {
     assert.equal(body, armor);
     assert.equal(id, 'ABCDEF0123456789');
     return sample;
@@ -50,7 +51,7 @@ test('404 falls through to Ubuntu and normalizes a prefixed key ID', async t => 
     'https://keys.openpgp.org/vks/v1/by-keyid/ABCDEF0123456789',
     'https://keyserver.ubuntu.com/pks/lookup?op=get&options=mr&search=0xABCDEF0123456789'
   ]);
-  assert.throws(() => normalizeKeyId('0x--invalid'));
+  assert.throws(() => normalizeKeyId('0xabcdef0123456789'));
 });
 
 test('VKS fingerprint without user IDs falls back to Ubuntu before preview', async t => {
@@ -86,20 +87,8 @@ test('short IDs skip VKS and WKD runs last after network errors and invalid armo
 // Only HTTPS is mocked. Inspection, import, verification and deletion use real GnuPG.
 const skip = process.platform === 'win32' || spawnSync('gpg', ['--version']).status !== 0;
 test('imports only after the preview is accepted and trusts only after two confirmations', { skip }, async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'git-key-'));
-  const previous = { GNUPGHOME: process.env.GNUPGHOME, GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL };
-  t.after(async () => {
-    for (const home of ['author', 'user']) spawnSync('gpgconf', ['--homedir', join(dir, home), '--kill', 'all']);
-    for (const [name, value] of Object.entries(previous)) {
-      if (value === undefined) delete process.env[name];
-      else process.env[name] = value;
-    }
-    await rm(dir, { recursive: true, force: true, maxRetries: 3 });
-  });
-  for (const home of ['author', 'user']) await mkdir(join(dir, home), { mode: 0o700 });
+  const dir = await gpgFixture(t, 'author', 'user');
   const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
-  process.env.GIT_CONFIG_GLOBAL = join(dir, 'gitconfig');
-  process.env.GNUPGHOME = join(dir, 'author');
   execFileSync('gpg', ['--batch', '--passphrase', '', '--quick-gen-key', 'Signer <signer@example.com>', 'default', 'default', 'never'], { stdio: 'ignore' });
   const published = execFileSync('gpg', ['--armor', '--export'], { encoding: 'utf8' });
   t.mock.method(globalThis, 'fetch', async () => new Response(published));
@@ -205,4 +194,21 @@ test('secret listings protect primary fingerprints and key IDs, skipping subkey 
   assert.equal(isExternal('D'.repeat(24) + full.slice(-16), secrets), false);
   assert.equal(isExternal('D'.repeat(40), secrets), true);
   assert.throws(() => parseSecretKeys('sec::::invalid:'), /Invalid/);
+});
+
+test('inspection cleanup kills only the temporary home before retrying removal even if gpgconf fails', async () => {
+  for (const [program, directory, expected] of [
+    [join(tmpdir(), 'bin', 'gpg'), join(tmpdir(), 'temp keyring'), join(tmpdir(), 'bin', process.platform === 'win32' ? 'gpgconf.exe' : 'gpgconf')],
+    [String.raw`C:\Program Files\Git\usr\bin\gpg.exe`, String.raw`C:\Users\Test User\Temp\igg-gpg-test`, String.raw`C:\Program Files\Git\usr\bin\gpgconf.exe`]
+  ]) {
+    const calls: unknown[] = [];
+    await cleanupKeyHome(program, directory, async (command, args, cwd) => {
+      calls.push([command, args, cwd]);
+      throw new Error('gpgconf unavailable');
+    }, async (path, options) => { calls.push([path, options]); });
+    assert.deepEqual(calls, [
+      [expected, ['--homedir', directory, '--kill', 'all'], directory],
+      [directory, { recursive: true, force: true, maxRetries: 3 }]
+    ]);
+  }
 });

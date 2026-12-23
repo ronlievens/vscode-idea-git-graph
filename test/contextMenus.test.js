@@ -55,3 +55,46 @@ test('command categories group short, localized titles in the palette', () => {
   assert.deepEqual(manifest.contributes.menus['scm/title'].map(item => commands.get(item.command)),
     ['Git Graph', 'Update Project', 'Stash Changes', 'Apply Patch', 'Create Patch', 'PGP Keys']);
 });
+
+test('amend with staged changes is offered only on the HEAD commit', () => {
+  const command = 'ideaGitGraph.context.amendHead';
+  const entry = manifest.contributes.commands.find(item => item.command === command);
+  assert.equal(labels[entry.title.slice(1, -1)], 'Amend HEAD with Staged Changes...');
+  assert.deepEqual(manifest.contributes.menus['webview/context'].filter(item => item.command === command),
+    [{ command, when: 'webviewId == ideaGitGraph && webviewSection == commit && isHead' }]);
+});
+
+test('Changes Plus exposes repository icons in the native title toolbar', () => {
+  const toolbar = manifest.contributes.menus['view/title'].filter(item =>
+    item.when === 'view == ideaGitGraph.changesPlusView' && item.group.startsWith('navigation@'));
+  for (const [i,action] of ['refreshChangesPlus','open','updateProject','stash','createPatch','applyPatch','openPgpKeys'].entries()) {
+    const id = 'ideaGitGraph.' + action;
+    assert.equal(toolbar[i].command,id);
+    assert.equal(toolbar[i].group,'navigation@' + (i+1));
+    assert.ok(manifest.contributes.commands.find(item => item.command === id)?.icon, id);
+  }
+});
+
+test('Changes Plus exposes a single direct mode toggle and no overflow or Commit shortcut', () => {
+  const view = 'view == ideaGitGraph.changesPlusView';
+  const menu = manifest.contributes.menus['view/title'].filter(item => item.when.startsWith(view));
+  assert.equal(menu.length, 9);
+  assert.ok(menu.every(item => item.group.startsWith('navigation')));
+  for (const [mode, prefix, icon] of [['Tree', '!', '$(list-tree)'], ['List', '', '$(list-flat)']]) {
+    const command = 'ideaGitGraph.changesPlus' + mode;
+    const when = view + ' && ' + prefix + 'ideaGitGraph.changesPlusTreeView';
+    assert.deepEqual(menu.find(item => item.command === command), {command, when, group:'navigation'});
+    assert.equal(manifest.contributes.commands.find(item => item.command === command).icon, icon);
+  }
+});
+
+test('commit menu offers only Start before bisect and only mark, skip and reset during bisect', () => {
+  const prefix = 'ideaGitGraph.context.bisect';
+  const actions = manifest.contributes.menus['webview/context'].filter(item => item.command.startsWith(prefix));
+  assert.equal(actions.length, 5);
+  for (const action of ['Start', 'Good', 'Bad', 'Skip', 'Reset']) {
+    const condition = action === 'Start' ? '!bisectActive' : 'bisectActive';
+    assert.equal(actions.find(item => item.command === prefix + action)?.when,
+      'webviewId == ideaGitGraph && webviewSection == commit && ' + condition);
+  }
+});

@@ -1,11 +1,10 @@
+import { revisionUri } from './revisionUri';
 import type * as vscode from 'vscode';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { isHash } from './validation';
 import { GitService, Commit, FileChange, Ref } from './gitService';
 import { getGitRepositories } from './gitApi';
 import { t } from './l10n';
 
-const exec = promisify(execFile);
 const limit = 500;
 
 export interface BranchComparison {
@@ -18,18 +17,9 @@ export interface BranchComparison {
 
 /** Compare immutable branch tips; commits are reachable exclusively from each side. */
 export async function compareBranches(git: GitService, left: Ref, right: Ref): Promise<BranchComparison> {
-  if (![left, right].every(ref => /^refs\/(heads|remotes)\//.test(ref.name) && /^[0-9a-f]{40,64}$/i.test(ref.hash))) throw new Error(t('Invalid branch'));
-  const commits = async (include: string, exclude: string) => {
-    const { stdout } = await exec('git', ['log', '--no-show-signature', '-z', '--format=format:%H%x00%P%x00%an%x00%aI%x00%s', `--max-count=${limit + 1}`, include, `^${exclude}`, '--'], {
-      cwd: git.repository, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }, maxBuffer: 8 * 1024 * 1024,
-    });
-    if (!stdout) return [];
-    const fields = stdout.split('\0');
-    const result: Commit[] = [];
-    for (let i = 0; i + 4 < fields.length; i += 5) result.push({ hash: fields[i], parents: fields[i + 1] ? fields[i + 1].split(' ') : [], author: fields[i + 2], date: fields[i + 3], subject: fields[i + 4] });
-    return result;
-  };
-  const [leftCommits, rightCommits, diff] = await Promise.all([commits(left.hash, right.hash), commits(right.hash, left.hash), git.diff(right.hash, left.hash)]);
+  if (![left, right].every(ref => /^refs\/(heads|remotes)\//.test(ref.name) && isHash(ref.hash))) throw new Error(t('Invalid branch'));
+  const commits = (revision: string, exclude: string) => git.log({ revision, exclude, limit: limit + 1 });
+  const [leftCommits, rightCommits, diff] = await Promise.all([commits(left.hash, right.hash), commits(right.hash, left.hash), git.diff(right.hash, left.hash, { patch: false })]);
   return { left: leftCommits.slice(0, limit), right: rightCommits.slice(0, limit), leftTruncated: leftCommits.length > limit, rightTruncated: rightCommits.length > limit, files: diff.files };
 }
 
@@ -68,9 +58,8 @@ export function registerBranchCompare(context: vscode.ExtensionContext): void {
       if (!result.files.length) { void vscode.window.showInformationMessage(t('No file differences.')); return; }
       const file = (await vscode.window.showQuickPick(result.files.map(file => ({ label: file.path, description: file.status, detail: file.originalPath, file })), { placeHolder: t('Choose a file to compare') }))?.file;
       if (!file) return;
-      const uri = (revision: string, path: string) => vscode.Uri.from({ scheme: 'idea-git-graph', path: `/${path}`, query: JSON.stringify({ repository: git.repository, revision, path }) });
       const oldPath = file.originalPath || file.path;
-      await vscode.commands.executeCommand('vscode.diff', uri(file.status.startsWith('A') ? '' : left.hash, oldPath), uri(file.status.startsWith('D') ? '' : right.hash, file.path), `${oldPath} (${short(left)} ↔ ${short(right)})`);
+      await vscode.commands.executeCommand('vscode.diff', revisionUri(vscode.Uri, git.repository, file.status.startsWith('A') ? '' : left.hash, oldPath), revisionUri(vscode.Uri, git.repository, file.status.startsWith('D') ? '' : right.hash, file.path), `${oldPath} (${short(left)} ↔ ${short(right)})`);
     } catch (error) {
       void vscode.window.showErrorMessage(t('Branch comparison failed: {0}', error instanceof Error ? error.message : String(error)));
     }

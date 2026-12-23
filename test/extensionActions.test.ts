@@ -23,29 +23,39 @@ test('graph context commands use the displayed comparison and dispose with the p
   let probes = 0, ringReads = 0, refsReads = 0, stashReads = 0, disabled = 0;
   let staleSignal: AbortSignal | undefined;
   const verified: string[] = [];
-  const repository = { rootUri: { scheme: 'file', fsPath: '/repo' }, state: { onDidChange: () => ({ dispose() {} }), indexChanges: [], workingTreeChanges: [], untrackedChanges: [] }, status: async () => {} };
+  let changed!: () => void;
+  const repository = { rootUri: { scheme: 'file', fsPath: '/repo' }, state: { HEAD: { name: "main" }, onDidChange(fn: () => void) { changed = fn; return { dispose() {} }; }, indexChanges: [], workingTreeChanges: [], untrackedChanges: [] }, status: async () => {} };
   const checkouts: string[][] = [];
+  const selected = 'a'.repeat(40), base = 'b'.repeat(40);
+  const one = '1'.repeat(40), two = '2'.repeat(40);
+  const culprit = 'c'.repeat(40);
+  let reveal!: (repo: typeof repository, hash: string) => Promise<boolean>;
   class GitService {
     async hasLocalBranch() { return false; }
     async checkoutRef(...args: string[]) { checkouts.push(args); }
     repository = '/repo';
     constructor() { gitService = this; }
-    async commitDetails(hash: string, verify: boolean) {
+    async commitDetails(hash: string, verify: boolean, options: { compare?: string }) {
       if (verify) verified.push(hash);
-      return { refs: [], signature: { status: 'G', key: '1234567890ABCDEF' }, hash: 'resolved-hash', parents: ['parent'], diff: { files: [{ path: 'commit.txt', status: 'M' }] } }; }
+      return { refs: [], signature: { status: 'G', key: '1234567890ABCDEF' }, hash: 'resolved-hash', parents: ['parent'], diff: options.compare ? await this.diff(hash, options.compare) : { files: [{ path: 'commit.txt', status: 'M' }] } }; }
     async diff(hash: string, compare: string) { diffs.push([hash, compare]); return { files: [{ path: 'comparison.txt', status: 'M' }] }; }
     async restoreFile(...args: string[]) { restored.push(args); }
     async log(options: any) {
+      if (options.revision === culprit) return [{ hash: culprit, parents: [], subject: 'first bad' }];
       if (options.text === 'slow') {
         staleSignal = options.signal;
         await new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(new Error('aborted'))));
       }
-      if (options.revision && !branchExists) throw new Error('fatal: Needed a single revision'); return []; }
+      if (options.revision && !branchExists) throw new Error('fatal: Needed a single revision');
+      return [{ hash: selected, parents: [base] }, { hash: base, parents: [] }]; }
     async refs() { refsReads++; return branchExists ? [{ name: 'refs/remotes/origin/feature', hash: 'abc', head: false }] : []; }
     async status() { return []; }
+    async bisectState() { return { active: false, marks: new Map() }; }
+    async worktrees() { return []; }
+    async submodules() { return []; }
     async stashes() { stashReads++; return ['stash@{0}: On main: my saved changes']; }
   }
-  const panel = { webview: { asWebviewUri: (uri: any) => uri, cspSource: 'test', html: '', postMessage: async (message: any) => { if (message.type === 'state') states.push(message.state); if (message.type === 'gpgUnavailable') disabled++; }, onDidReceiveMessage: (fn: typeof receive) => { receive = fn; return { dispose() {} }; } }, onDidDispose: (fn: () => void) => disposers.push(fn), reveal() {} };
+  const panel = { webview: { asWebviewUri: (uri: any) => uri, cspSource: 'test', html: '', postMessage: async (message: any) => { if (message.type === 'state') states.push(message.state); if (message.type === 'gpgUnavailable') disabled++; }, onDidReceiveMessage: (fn: typeof receive) => { receive = fn; return { dispose() { } }; } }, onDidChangeViewState() { return { dispose() { } }; }, onDidDispose: (fn: () => void) => disposers.push(fn), reveal() { } };
   const vscode = {
     commands: { registerCommand: (id: string, fn: (...args: any[]) => any) => { assert.ok(!commands.has(id)); commands.set(id, fn); return { dispose: () => commands.delete(id) }; }, executeCommand: async (...args: unknown[]) => { contexts.push(args); } },
     workspace: { isTrusted: true, fs: { writeFile: async (_uri: any, data: Uint8Array) => { saved.push(data); } }, registerTextDocumentContentProvider: () => ({ dispose() {} }), getConfiguration: () => ({ get: (_key: string, value: number) => value }) },
@@ -65,6 +75,10 @@ test('graph context commands use the displayed comparison and dispose with the p
       if (id === './refActions') return { createRefActions: (_git: any, refresh: () => Promise<void>) => ({ run: async (...args: any[]) => { refCalls.push(args); if (args[0] === 'deleteRemoteBranch') { branchExists = false; await refresh(); } } }) };
       if (id === './fileActions') return { createFileActions: () => ({ run: async (request: any) => { fileCalls.push(request); } }) };
       if (id === './commitActions') return { runCommitActionWorkflow: async (...args: any[]) => { commitCalls.push(args); return false; } };
+      if (id === './commitViews') return { registerCommitViews() {} };
+      if (id === './operationIndicator') return { registerOperationIndicator: (...args: any[]) => {
+        reveal = args[3]; return () => {};
+      } };
       if (id === './branchCompare') return { registerBranchCompare() {} };
       if (id === './explorerActions') return { registerExplorerActions() {} };
       if (id === './editorBlame') return { registerEditorBlame() {} };
@@ -95,9 +109,18 @@ test('graph context commands use the displayed comparison and dispose with the p
   await receive({ type: 'loadMore' });
   assert.equal(refsReads, 1);
   assert.equal(stashReads, 1);
+  const previous = staleSignal;
+  const pending = receive({ type: 'filter', filters: { text: 'slow' } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.notEqual(staleSignal, previous);
+  repository.state.HEAD.name = 'next';
+  changed();
+  assert.equal(staleSignal?.aborted, true);
+  await pending;
+  await receive({ type: 'filter', filters: {} });
   assert.deepEqual(verified, []);
-  await receive({ type: 'select', hash: 'selected' });
-  assert.deepEqual(verified, ['selected']);
+  await receive({ type: 'select', hash: selected });
+  assert.deepEqual(verified, [selected]);
   assert.equal(probes, 0);
   assert.equal(ringReads, 0);
   await commands.get('ideaGitGraph.openPgpKeys')!();
@@ -109,36 +132,43 @@ test('graph context commands use the displayed comparison and dispose with the p
   assert.deepEqual(errors, []);
   const menus = require(`${process.cwd()}/package.json`).contributes.menus['webview/context'] as { command: string }[];
   for (const { command } of menus) assert.ok(commands.has(command), `${command} is registered`);
-  await commands.get('ideaGitGraph.file.compareLocal')!({ hash: 'selected', path: 'file.txt', compare: 'base' });
-  await commands.get('ideaGitGraph.file.compareLocal')!({ hash: 'selected' });
-  assert.deepEqual(fileCalls, [{ type: 'diffLocal', hash: 'selected', paths: ['file.txt'], compare: 'base' }]);
-  commands.get('ideaGitGraph.context.cherryPick')!({ hash: 'commit-hash' });
+  await commands.get('ideaGitGraph.file.compareLocal')!({ hash: selected, path: 'file.txt', compare: base });
+  await commands.get('ideaGitGraph.file.compareLocal')!({ hash: selected });
+  assert.deepEqual(fileCalls, [{ type: 'diffLocal', hash: selected, paths: ['file.txt'], compare: base }]);
+  commands.get('ideaGitGraph.context.cherryPick')!({ hash: selected });
   commands.get('ideaGitGraph.context.deleteTag')!({ target: 'v1' });
-  for (const action of ['fetch', 'pull', 'push']) commands.get(`ideaGitGraph.context.${action}`)!({ target: 'origin/feature', kind: 'remote' });
+  for (const action of ['fetch', 'pull', 'push']) {
+    const invoke = commands.get(`ideaGitGraph.context.${action}`)!;
+    await invoke({ target: 'origin/feature', kind: 'remote', hash: 'ignored' });
+    await invoke({ target: 'origin/feature', kind: 'local' });
+    await invoke({ hash: 'ignored', kind: 'remote' });
+  }
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(commitCalls, [['/repo', 'cherryPick', 'commit-hash']]);
-  commands.get('ideaGitGraph.context.editMessage')!({ hash: 'commit-hash' });
+  assert.deepEqual(commitCalls, [['/repo', 'cherryPick', selected]]);
+  commands.get('ideaGitGraph.context.editMessage')!({ hash: selected });
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(commitCalls.at(-1), ['/repo', 'editMessage', 'commit-hash']);
-  commands.get('ideaGitGraph.context.multiSquash')!({ hashes: ['one', 'two'] });
+  assert.deepEqual(commitCalls.at(-1), ['/repo', 'editMessage', selected]);
+  commands.get('ideaGitGraph.context.multiSquash')!({ hashes: [one, two] });
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(commitCalls.at(-1), ['/repo', 'multiSquash', ['one', 'two']]);
-  await receive({ type: 'action', action: 'multiSquash', hashes: ['two', 'one'] });
-  assert.deepEqual(commitCalls.at(-1), ['/repo', 'multiSquash', ['two', 'one']]);
-  commands.get('ideaGitGraph.context.multiCherryPick')!({ hashes: ['one', 'two'] });
+  assert.deepEqual(commitCalls.at(-1), ['/repo', 'multiSquash', [one, two]]);
+  await receive({ type: 'action', action: 'multiSquash', hashes: [two, one] });
+  assert.deepEqual(commitCalls.at(-1), ['/repo', 'multiSquash', [two, one]]);
+  commands.get('ideaGitGraph.context.multiCherryPick')!({ hashes: [one, two] });
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(commitCalls.at(-1), ['/repo', 'multiCherryPick', ['one', 'two']]);
+  assert.deepEqual(commitCalls.at(-1), ['/repo', 'multiCherryPick', [one, two]]);
   for (const action of ['multiRevert', 'multiDrop']) {
-    commands.get(`ideaGitGraph.context.${action}`)!({ hashes: ['one', 'two'] });
+    commands.get(`ideaGitGraph.context.${action}`)!({ hashes: [one, two] });
     await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(commitCalls.at(-1), ['/repo', action, ['one', 'two']]);
+    assert.deepEqual(commitCalls.at(-1), ['/repo', action, [one, two]]);
   }
   await receive({ type: 'action', action: 'multiSquash', hashes: 'bad' });
   assert.equal(errors.pop(), 'Expected commit hashes');
-  assert.deepEqual(refCalls, [['deleteTag', 'v1'], ['fetch', undefined], ['pullBranch', undefined], ['pushBranch', undefined]]);
+  assert.deepEqual(refCalls, [['deleteTag', 'v1'], ['fetchRemoteBranch', 'origin/feature'], ['pullRemoteBranch', 'origin/feature'], ['pushRemoteBranch', 'origin/feature']]);
+  await commands.get('ideaGitGraph.context.amendHead')!({ hash: selected, isHead: true });
+  assert.deepEqual(commitCalls.at(-1), ['/repo', 'amendHead', selected]);
   const open = commands.get('ideaGitGraph.context.openRevision')!;
   const revert = commands.get('ideaGitGraph.context.revertFile')!;
-  const data = { hash: 'selected', path: 'comparison.txt', compare: 'base' };
+  const data = { hash: selected, path: 'comparison.txt', compare: base };
   await open(data);
   assert.equal(JSON.parse(shown[0].query).revision, 'resolved-hash');
   await revert(data);
@@ -152,12 +182,12 @@ test('graph context commands use the displayed comparison and dispose with the p
   assert.deepEqual(checkouts, [['refs/heads/team/local'], ['refs/remotes/origin/team/topic', 'team/topic'], ['refs/tags/v1']]);
   await revert(data);
   assert.deepEqual(restored, [['resolved-hash', 'comparison.txt']]);
-  assert.deepEqual(diffs, [['selected', 'base'], ['selected', 'base'], ['selected', 'base']]);
+  assert.deepEqual(diffs, [[selected, base], [selected, base], [selected, base]]);
   await open({ ...data, path: 'commit.txt' });
   await revert({ ...data, path: 'commit.txt' });
   assert.equal(errors.length, 2);
   assert.equal(restored.length, 1);
-  await open({ hash: 'selected', path: 'commit.txt' });
+  await open({ hash: selected, path: 'commit.txt' });
   assert.equal(shown.length, 3);
   await receive({ type: 'filter', filters: { branch: 'origin/feature', text: 'search' } });
   assert.equal(states.at(-1).refs, undefined);
@@ -165,14 +195,21 @@ test('graph context commands use the displayed comparison and dispose with the p
   assert.equal(errors.length, 2);
   assert.equal(states[states.length - 1].filters.branch, '');
   assert.equal(states[states.length - 1].filters.text, 'search');
-  await commands.get('ideaGitGraph.context.copyRevisions')!({ hashes: ['one', 'two'] });
-  assert.equal(clipboard, 'one\ntwo');
+  await commands.get('ideaGitGraph.context.copyRevisions')!({ hashes: [one, two] });
+  assert.equal(clipboard, one + '\n' + two);
+  const shownCulprit = reveal(repository, culprit);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(states.at(-1).focusHash, culprit);
+  assert.equal(states.at(-1).commits[0].hash, culprit);
+  await receive({ type: 'select', hash: culprit });
+  assert.equal(await shownCulprit, true);
   const directory = mkdtempSync(join(process.cwd(), 'test-repo-'));
   testContext.after(() => rmSync(directory, { recursive: true, force: true }));
   const git = (...args: string[]) => execFileSync('git', args, { cwd: directory, encoding: 'utf8' }).trim();
   git('init', '-q');
   git('config', 'user.name', 'Test');
   git('config', 'user.email', 'test@example.com');
+  git('config', 'commit.gpgsign', 'false');
   const hashes: string[] = [];
   for (const name of ['first', 'middle', 'last']) {
     writeFileSync(join(directory, name), name);
@@ -196,7 +233,7 @@ test('graph context commands use the displayed comparison and dispose with the p
   assert.equal(errors.pop(), 'Expected full commit hashes');
   assert.equal(saved.length, 1);
   vscode.workspace.isTrusted = false;
-  await commands.get('ideaGitGraph.context.multiDrop')!({ hashes: ['one', 'two'] });
+  await commands.get('ideaGitGraph.context.multiDrop')!({ hashes: [one, two] });
   assert.equal(errors.pop(), 'Workspace trust is required');
   for (const dispose of disposers) dispose();
   assert.equal(commands.has('ideaGitGraph.context.openRevision'), false);

@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { gpgFixture } from './gpgHome';
 import { join } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { parseVerification, tagSignatures } from '../src/tagSignatures';
@@ -28,16 +27,7 @@ test('maps SSH verification output to tag signature statuses', () => {
 });
 
 test('verifies lightweight, annotated and GPG-signed tags', { skip: spawnSync('gpg', ['--version']).status !== 0 }, async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'git-tags-'));
-  const previous = process.env.GNUPGHOME;
-  process.env.GNUPGHOME = join(dir, 'keys');
-  t.after(async () => {
-    spawnSync('gpgconf', ['--kill', 'all']);
-    if (previous === undefined) delete process.env.GNUPGHOME;
-    else process.env.GNUPGHOME = previous;
-    await rm(dir, { recursive: true, force: true });
-  });
-  await mkdir(join(dir, 'keys'), { mode: 0o700 });
+  const dir = await gpgFixture(t, 'keys', 'empty');
   execFileSync('gpg', ['--batch', '--passphrase', '', '--quick-gen-key', 'Tagger <t@example.com>', 'default', 'default', 'never'], { stdio: 'ignore' });
   const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
   git('init', '-q');
@@ -55,11 +45,8 @@ test('verifies lightweight, annotated and GPG-signed tags', { skip: spawnSync('g
   assert.deepEqual(results.map(tag => tag.status), ['unsigned', 'unsigned', 'valid']);
   assert.equal(results[2].signer, 'Tagger <t@example.com>');
 
-  await mkdir(join(dir, 'empty'), { mode: 0o700 });
   process.env.GNUPGHOME = join(dir, 'empty');
   const [unknown] = await tagSignatures(dir, ['refs/tags/signed']);
   assert.equal(unknown.status, 'missing-key');
   assert.equal(unknown.key, results[2].key);
-  spawnSync('gpgconf', ['--kill', 'all']);
-  process.env.GNUPGHOME = join(dir, 'keys');
 });

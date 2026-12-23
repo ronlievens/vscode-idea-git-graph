@@ -22,6 +22,14 @@ export async function rebaseBranch(api: Pick<Api, 'workspace' | 'window'>, git: 
   if (result === 'autostash-conflict') warnRestoreConflict(api, t('Rebase'));
 }
 
+export async function pullWithSettings(api: Pick<Api, 'workspace' | 'window'>, git: GitService, root: vscode.Uri): Promise<boolean> {
+  const strategy = api.workspace.getConfiguration('ideaGitGraph', root).get<string>('updateProject.strategy', 'rebase');
+  const result = await git.pullUpstream(strategy, autoStashEnabled(api.workspace, root));
+  if (result !== 'autostash-conflict') return true;
+  warnRestoreConflict(api, t('Pull'));
+  return false;
+}
+
 export async function updateProject(api: Api, repository: GitRepository, refreshGraph: () => Promise<void> | undefined): Promise<void> {
   const git = new GitService(repository.rootUri.fsPath);
   const { branch, upstream } = await git.trackingBranch();
@@ -34,14 +42,11 @@ export async function updateProject(api: Api, repository: GitRepository, refresh
     return;
   }
 
-  const strategy = api.workspace.getConfiguration('ideaGitGraph', repository.rootUri).get<string>('updateProject.strategy', 'rebase');
   try {
-    const autoStash = autoStashEnabled(api.workspace, repository.rootUri);
-    const result = await api.window.withProgress(
+    const updated = await api.window.withProgress(
       { location: api.ProgressLocation.Notification, title: t('Updating project...') },
-      () => git.pullUpstream(strategy, autoStash));
-    if (result === 'autostash-conflict') warnRestoreConflict(api, t('Pull'));
-    else api.window.setStatusBarMessage(t('Project updated'), 3000);
+      () => pullWithSettings(api, git, repository.rootUri));
+    if (updated) api.window.setStatusBarMessage(t('Project updated'), 3000);
   } catch (error) {
     void api.window.showErrorMessage(t('Update Project failed. Resolve any conflicts or inspect the Git output below.\n{0}', errorMessage(error)));
   } finally {

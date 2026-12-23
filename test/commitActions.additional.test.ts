@@ -177,3 +177,32 @@ test('workflow handles cancellation, confirmation and edit stops', async t => {
   assert.equal(git('rev-parse', 'HEAD'), one);
   await assert.rejects(runCommitActionWorkflow(dir, 'interactiveRebase', '-invalid'), /Invalid revision/);
 });
+test('amend HEAD uses only the approved index and preserves the complete message', async t => {
+  const { dir, git, commit } = await repository(t);
+  const base = await commit('base');
+  git('commit', '--allow-empty', '-qm', 'subject', '-m', 'body');
+  const head = git('rev-parse', 'HEAD');
+  const action = { type: 'amendHead', target: head } as const;
+  await assert.rejects(executeCommitAction(dir, action, yes), /Stage changes/);
+  await writeFile(join(dir, 'base'), 'staged');
+  git('add', 'base');
+  await writeFile(join(dir, 'base'), 'unstaged');
+  await assert.rejects(executeCommitAction(dir, { ...action, target: base }, yes), /must be HEAD/);
+  assert.equal(await executeCommitAction(dir, action, async () => false), false);
+  assert.equal(git('rev-parse','HEAD'), head);
+  await executeCommitAction(dir, action, async prompt => {
+    assert.match(prompt, /^commit --amend --no-edit$/m);
+    return true;
+  });
+  assert.equal(git('log', '-1', '--format=%B'), 'subject\n\nbody');
+  assert.equal(git('show', 'HEAD:base'), 'staged');
+  assert.match(git('diff'), /\+unstaged/);
+  assert.equal(git('rev-parse','HEAD^'), base);
+  git('add', 'base');
+  const amended = git('rev-parse','HEAD');
+  await assert.rejects(executeCommitAction(dir, { ...action, target: amended }, async () => {
+    git('restore', '--staged', 'base');
+    return true;
+  }), /index changed/);
+  assert.equal(git('rev-parse','HEAD'), amended);
+});
