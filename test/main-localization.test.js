@@ -6,9 +6,9 @@ const path = require('node:path');
 
 class Node {
   constructor(tag = '') {
-    this.tag = tag; this.children = []; this.attributes = {}; this.style = {}; this.dataset = {};
+    this.tag = tag; this.tagName = tag.toUpperCase(); this.children = []; this.attributes = {}; this.style = {}; this.dataset = {};
     this.className = ''; this.textContent = ''; this.clientHeight = 320; this.scrollTop = 0;
-    this.classList = { contains: (name) => this.className.split(' ').includes(name), add: (name) => { this.className += ' ' + name; } };
+    this.classList = { contains: (name) => this.className.split(' ').includes(name), add: (name) => { this.className += ' ' + name; }, remove: name => { this.className = this.className.split(' ').filter(value => value !== name).join(' '); } };
     this.events = {};
   }
   append(...nodes) { this.children.push(...nodes); }
@@ -29,7 +29,7 @@ function setup(timers = { setTimeout, clearTimeout }) {
   const send = (data) => window.message({ data });
   const all = (node = body) => [node, ...node.children.flatMap(all)];
   const byClass = (name) => all().find((node) => node.className.split(' ').includes(name));
-  return { send, byClass, all, messages };
+  return { send, byClass, all, messages, window, body };
 }
 
 test('initialization keeps controls in English regardless of locale or overrides', () => {
@@ -220,4 +220,154 @@ test('a state update does not overwrite search text that is still being typed', 
   input.events.input();
   send({ type: 'state', state: { filters: { text: '' } } });
   assert.equal(input.value, 'fix');
+});
+
+test('a 20-parent merge keeps compact lanes inside the message column', () => {
+  const { send, byClass } = setup();
+  const parents = Array.from({ length: 20 }, (_, i) => 'branch-' + i);
+  const subject = 'Merge ' + parents.join(', ');
+  send({ type: 'state', state: { commits: [
+    { hash: 'merge', parents, subject, author: 'Alice', date: '2026-01-02T10:00:00Z' },
+    { hash: parents[19], parents: [] }
+  ] } });
+  const row = byClass('commit-main');
+  assert.deepEqual(row.children.map(child => child.className), ['commit-content', 'commit-author', 'commit-date']);
+  const [graph, summary] = row.firstChild.children;
+  assert.equal(summary.firstChild.textContent, subject);
+  assert.equal(graph.attributes.viewBox, undefined);
+  assert.equal(graph.children.filter(child => child.tag === 'path').length, 20);
+  assert.equal(Number(graph.attributes.width), 20 * 11 + 5);
+});
+
+test('details and splitter follow selection, branch filters and Escape without losing the resized width', () => {
+  const { send, byClass, all, window } = setup();
+  const layout = byClass('layout');
+  const panel = byClass('details');
+  const splitter = all().find(node => node.attributes['aria-label'] === 'Resize details panel');
+  const hidden = expected => {
+    assert.equal(panel.hidden, expected);
+    assert.equal(splitter.hidden, expected);
+  };
+  const state = { commits: ['a', 'b'].map(hash => ({ hash, parents: [] })), refs: { local: ['main'] }, filters: { branch: '' } };
+  const click = (index, event = {}) => all().filter(node => node.classList.contains('commit-main'))[index].events.click(event);
+  hidden(true);
+  send({ type: 'state', state });
+  hidden(true);
+  click(0);
+  hidden(false);
+  layout.style['--details-width'] = '350px';
+  click(1, { ctrlKey: true });
+  hidden(false);
+  assert.ok(byClass('comparison'));
+  byClass('ref-name').events.click({});
+  hidden(true);
+  send({ type: 'details', details: { hash: 'a', message: 'late' } });
+  hidden(true);
+  assert.equal(panel.children.length, 0);
+  send({ type: 'state', state: { ...state, filters: { branch: 'main' } } });
+  click(1);
+  hidden(false);
+  assert.equal(layout.style['--details-width'], '350px');
+  assert.equal(byClass('comparison'), undefined);
+  window.keydown({ key: 'Escape', target: panel, preventDefault() {} });
+  hidden(true);
+  click(0);
+  send({ type: 'state', state });
+  hidden(true);
+  click(0);
+  click(0, { metaKey: true });
+  hidden(true);
+});
+
+test('filtering a comparison down to one commit requests its own details', () => {
+  const { send, all, byClass, messages } = setup();
+  const commits = ['a', 'b'].map(hash => ({ hash, parents: [] }));
+  send({ type: 'state', state: { commits } });
+  byClass('commit-main').events.click({});
+  all().filter(node => node.classList.contains('commit-main'))[1].events.click({ ctrlKey: true });
+  send({ type: 'state', state: { commits: commits.slice(1) } });
+  assert.deepEqual({ ...messages.at(-1) }, { type: 'select', hash: 'b' });
+  assert.equal(byClass('details').hidden, false);
+  send({ type: 'state', state: { commits: [] } });
+  assert.equal(byClass('details').hidden, true);
+});
+
+test('close button shares the subject header and dismisses single commits and comparisons', () => {
+  const { send, byClass, all } = setup();
+  send({ type: 'state', state: { commits: ['a', 'b'].map(hash => ({ hash, parents: [] })) } });
+  for (const compare of [false, true]) {
+    byClass('commit-main').events.click({});
+    assert.equal(byClass('details-heading').firstChild.textContent, 'Loading commit details…');
+    if (compare) all().filter(node => node.classList.contains('commit-main'))[1].events.click({ ctrlKey: true });
+    send({ type: 'details', details: { hash: 'a', message: 'Subject\nBody', files: [] } });
+    if (compare) assert.equal(byClass('comparison').firstChild.textContent, 'Clear comparison');
+    const heading = byClass('details-heading');
+    assert.equal(byClass('details').firstChild, heading);
+    assert.equal(heading.firstChild.tag, 'h2');
+    assert.equal(heading.firstChild.textContent, 'Subject');
+    const close = byClass('details-close');
+    assert.equal(close.title, 'Close commit details (Esc)');
+    assert.equal(close.attributes['aria-label'], 'Close commit details');
+    assert.ok(close.firstChild.classList.contains('codicon-close'));
+    assert.equal(byClass('details-heading').children.at(-1), close);
+    close.events.click();
+    assert.equal(byClass('details').hidden, true);
+    assert.equal(all().find(node => node.attributes['aria-label'] === 'Resize details panel').hidden, true);
+    assert.ok(!all().some(node => node.classList.contains('selected') || node.classList.contains('comparing')));
+  }
+});
+
+test('Escape respects editing and open controls, then dismisses from the webview body', () => {
+  const { send, byClass, window, body } = setup();
+  send({ type: 'state', state: { commits: [{ hash: 'a', parents: [] }] } });
+  byClass('commit-main').events.click({});
+  const escape = { key: 'Escape', target: body, preventDefault: () => assert.fail('Escape belongs to the active control') };
+  for (const target of [byClass('search-input'), new Node('textarea'), new Node('select'), { isContentEditable: true }]) {
+    window.keydown({ ...escape, target });
+  }
+  window.keydown({ ...escape, defaultPrevented: true });
+  body.querySelector = () => new Node('dialog');
+  window.keydown(escape);
+  assert.equal(byClass('details').hidden, false);
+  body.querySelector = () => null;
+  window.keydown({ ...escape, preventDefault() {} });
+  assert.equal(byClass('details').hidden, true);
+});
+
+test('double-click and inline checkout preserve the full sidebar name and ref kind', () => {
+  const pending = new Set();
+  const { send, all, messages } = setup({
+    setTimeout(fn) { pending.add(fn); return fn; },
+    clearTimeout(fn) { pending.delete(fn); }
+  });
+  const refs = { local: ['team/local'], remote: ['origin/team/topic'], tags: ['v1'] };
+  send({ type: 'state', state: { refs } });
+  const rows = all().filter(node => node.classList.contains('ref-row'));
+  assert.equal(rows.length, 3);
+  for (const row of rows) {
+    const { target, kind } = JSON.parse(row.attributes['data-vscode-context']);
+    assert.equal(target, refs[kind][0]);
+    const [name, checkout] = row.children;
+    messages.length = 0;
+    name.events.click({ detail: 1 });
+    name.events.click({ detail: 2 });
+    name.events.dblclick();
+    checkout.events.click();
+    for (const callback of pending) callback();
+    const expected = { type: 'action', action: 'checkout', target, kind };
+    assert.deepEqual(messages.map(message => ({ ...message })), [expected, expected]);
+  }
+});
+
+test('filtered pages reuse sidebar nodes and move the branch highlight', () => {
+  const { send, all } = setup();
+  const rows = () => all().filter(node => node.classList.contains('ref-row'));
+  send({ type: 'state', state: { refs: { local: ['main', 'topic'] }, filters: { branch: 'main' } } });
+  const [main, topic] = rows();
+  assert.ok(main.classList.contains('selected'));
+  send({ type: 'state', state: { filters: { branch: 'topic' }, commits: [] } });
+  assert.equal(rows()[0], main);
+  assert.equal(rows()[1], topic);
+  assert.ok(!main.classList.contains('selected'));
+  assert.ok(topic.classList.contains('selected'));
 });

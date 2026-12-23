@@ -8,6 +8,7 @@ IDEA Git Graph brings an IntelliJ IDEA-inspired Git log to Visual Studio Code. B
 - Git installed and available on your `PATH`.
 - The built-in VS Code Git extension enabled.
 - A trusted workspace containing a local Git repository.
+- Optional for PGP key management and verification, a local GnuPG (`gpg`) installation. The extension respects Git’s `gpg.openpgp.program` and `gpg.program` settings and checks the bundled Git for Windows executable if needed.
 
 Remote operations may require Git credentials or SSH authentication. Configure your Git author name and email before creating commits.
 
@@ -37,9 +38,21 @@ The graph has three main areas: branches and other refs on the left, the commit 
 
 The left pane groups local branches, remote branches, tags and stashes. Branch names containing `/` appear in expandable folders. Use the branch search field to find a ref; select a branch to filter the log. Toggle the star to mark a branch as a favorite; favorites are stored per repository.
 
-Use the log's text or hash search and the **Branch**, **User**, **Date** and **Paths** filters to narrow the history. Dates in the list are relative, with the exact timestamp available on hover. The author filter draws its choices from loaded commits. Commit rows are virtualized and history is loaded in pages.
+Use the log's text or hash search and the **Branch**, **User**, **Date** and **Paths** filters to narrow the history. Dates in the list are relative, with the exact timestamp available on hover. The author filter draws its choices from loaded commits. Commit rows are virtualized and history is loaded in pages. Changing a filter cancels the previous history query and reuses the loaded branches, tags and stashes.
 
-Select a commit to see its details and expand or collapse directories in the changed-files tree. Signature information is shown when available from Git; verification depends on the local Git and signing configuration.
+Select a commit to see its details and expand or collapse directories in the changed-files tree. Signature information is shown when available from Git; verification depends on the local Git and signing configuration. Unsigned commits show no signature row. **Unverified (missing key)** means it is signed but cannot be checked (for example, the public key or `gpg.ssh.allowedSignersFile` is missing); **Signed (untrusted key)** means the signature is valid but the key is not trusted.
+
+Tags that point directly at the selected commit are verified as well, after the details are shown, using `git verify-tag`. Each tag is listed below the commit signature as a good signature, signed (untrusted, expired or revoked key), unverified (missing public key or verification tool), or bad signature (lightweight and unsigned annotated tags are omitted), with the signer and key ID when Git provides them.
+
+Git Graph verifies signatures only when you select a commit. Loading history and switching branches do not probe GPG or scan the keyring. The **PGP Keys** button stays visible in trusted workspaces. Opening it or using a key action checks for the local `gpg` CLI. If GPG is unavailable, the extension explains the requirement and disables key actions in the graph. Reload the VS Code window after installing GPG.
+
+Opening or refreshing **PGP Keys** in Source Control loads only your local external public keys. Keys with local secret material are excluded from management.
+
+Under **Repository Keys**, choose **Scan Repository** to search the latest 2,000 commits across all refs and OpenPGP-signed tags. Choose **Stop Scan** to cancel and keep the results shown so far. Closing the tab also stops the scan. Use **Copy Key ID** for a local key or **Lookup & Import** to preview a missing key. Key changes refresh the local list and selected Git Graph signatures. Start a new scan to update repository results.
+
+Use the download button beside a missing key to preview its signer, fingerprint, dates and key type. The extension queries `keys.openpgp.org`, `keyserver.ubuntu.com` and `pgp.mit.edu` over HTTPS in order, then tries Web Key Directory if an email is available. It inspects the key in a temporary GnuPG home. Choose **Import** to add it to your keyring.
+
+For an untrusted key, select the shield, verify the fingerprint independently and choose **Continue** followed by **Trust Key**. Ultimate ownertrust also makes keys certified by that key valid. To remove an imported key from commit or tag details, select the key icon to check ownership. Only external keys show the trash button. Choose **Remove Key** to confirm.
 
 Right-click a commit and choose **Edit Commit Message...** to change its message. This rewrites the selected commit and any later commits; avoid rewriting shared history.
 
@@ -57,6 +70,28 @@ Select a range of loaded commits with Shift-click, or toggle individual commits 
 Cherry-pick requires an ancestor chain. Revert and drop require commits on the current HEAD history; squash additionally requires consecutive commits. These actions require a clean working tree and index, an attached branch and a non-shallow repository. Merge commits are not supported; squash, revert and drop also reject root commits and merges in the affected HEAD history.
 
 Squash and drop rewrite later commits too, so avoid using them on history shared with others. If cherry-pick, revert or rebase stops on a conflict, resolve it and continue or abort using Git; earlier operations may already have been applied.
+
+## Update Project
+
+Press **Ctrl+T** on Windows or Linux, or **Cmd+T** on macOS, to pull the checked-out branch from its upstream. You can also select **Update Project** in the Source Control title bar or run **IDEA Git Graph: Update Project** from the Command Palette. With multiple local repositories open, choose the one to update.
+
+The shortcut applies in trusted workspaces with an open Git repository. It can take precedence over **Go to Symbol in Workspace**. To change it, open **Keyboard Shortcuts** and search for `ideaGitGraph.updateProject`.
+
+Set `ideaGitGraph.updateProject.strategy` to choose how Git integrates changes:
+
+- `rebase` (default) runs `git pull --rebase --autostash` and replays local commits on top of upstream changes.
+- `merge` runs `git pull --no-rebase --autostash` and allows a merge commit when histories diverge.
+- `ff-only` runs `git pull --ff-only --autostash` and stops if the branch cannot fast-forward.
+
+Update Project stops before pulling if HEAD is detached or the branch has no upstream. After a conflict, resolve the files in Source Control and continue or abort the merge or rebase.
+
+### Automatic stashing
+
+Update Project and branch rebases from Git Graph and Explorer use Git’s native `--autostash` by default. Git temporarily saves tracked changes and reapplies them when the operation finishes. Untracked files stay in the working tree. Interactive history editing is unchanged.
+
+Set VS Code’s built-in `git.autoStash` to `false` to pass `--no-autostash` instead. This overrides Git’s own autostash defaults. If you have not explicitly configured the setting, the extension enables automatic stashing.
+
+If restoring changes causes conflicts **after** the pull or rebase completes, the extension warns you. Resolve the files in Source Control. Git keeps the autostash in `git stash list` for recovery. Check the restored changes before applying or dropping that entry.
 
 ## Stashing changes
 
@@ -76,7 +111,7 @@ Applying a stash may cause conflicts; resolve them before continuing. Pop and dr
 The **Source Control** title bar has two patch buttons. If multiple repositories are open, select the repository first. Both are also in the Command Palette.
 
 - **Apply Patch** applies a `.patch` or `.diff` file to the working tree with `git apply`. If it does not apply cleanly, nothing changes and you can retry with a 3-way merge (may leave conflicts, and stages the result) or with rejects (writes failed parts to `.rej` files). Commits in a mail-formatted patch are not recreated.
-- **Create Patch from Local Changes** saves all, staged or unstaged changes of tracked files. Stage new files to include them.
+- **Create Patch** saves all, staged or unstaged changes of tracked files. Stage new files to include them.
 
 In Git Graph, right-click one or more selected commits and choose **Create Patch...**. Merge commits are not supported.
 
@@ -126,6 +161,7 @@ Open **Settings** and search for `ideaGitGraph`, or add these settings to `setti
 
 ```json
 {
+  "ideaGitGraph.updateProject.strategy": "rebase",
   "ideaGitGraph.pageSize": 100,
   "ideaGitGraph.inlineBlame.enabled": false
 }
@@ -133,6 +169,7 @@ Open **Settings** and search for `ideaGitGraph`, or add these settings to `setti
 
 | Setting | Default | Description |
 | --- | --- | --- |
+| `ideaGitGraph.updateProject.strategy` | `rebase` | Pull strategy for [Update Project](#update-project). Options are `rebase`, `merge` and `ff-only`. |
 | `ideaGitGraph.pageSize` | `100` | Commits loaded per page; range `20`–`500`. |
 | `ideaGitGraph.inlineBlame.enabled` | `false` | Show blame after the active editor line. |
 

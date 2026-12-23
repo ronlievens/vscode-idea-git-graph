@@ -31,3 +31,27 @@ test('patch commands are source control title buttons with an icon and a localiz
     assert.ok(manifest.contributes.menus['scm/title'].some(entry => entry.command === id && entry.group.startsWith('navigation')));
   }
 });
+
+test('PGP Keys appears next to the Source Control patch buttons', () => {
+  const id = 'ideaGitGraph.openPgpKeys';
+  const command = manifest.contributes.commands.find(entry => entry.command === id);
+  assert.equal(labels[command.title.slice(1, -1)], 'PGP Keys');
+  assert.equal(command.icon, '$(key)');
+  const button = manifest.contributes.menus['scm/title'].find(entry => entry.command === id);
+  assert.ok(button.group.startsWith('navigation'));
+  assert.doesNotMatch(button.when, /ideaGitGraph\.gpgAvailable/);
+  assert.doesNotMatch(command.enablement, /gpgAvailable/);
+});
+
+test('command categories group short, localized titles in the palette', () => {
+  const commands = new Map();
+  for (const entry of manifest.contributes.commands) {
+    assert.equal(entry.category, 'IDEA Git Graph', entry.command);
+    const title = labels[entry.title.slice(1, -1)];
+    assert.ok(title, entry.command);
+    assert.doesNotMatch(title, /^(?:IDEA )?Git Graph: |from Local Changes|Manage External/);
+    commands.set(entry.command, title);
+  }
+  assert.deepEqual(manifest.contributes.menus['scm/title'].map(item => commands.get(item.command)),
+    ['Git Graph', 'Update Project', 'Stash Changes', 'Apply Patch', 'Create Patch', 'PGP Keys']);
+});

@@ -81,6 +81,8 @@ test('a conflicting patch changes nothing until a 3-way merge or rejects is chos
   assert.equal((await read('file')).toString(), 'ours\n');
   await assert.rejects(applyPatch(dir, file, 'reject'));
   assert.match((await read('file.rej')).toString(), /theirs/);
+  // --reject can rewrite the unchanged file. Refresh its index stat data before --3way.
+  git('update-index', '--refresh');
   await assert.rejects(applyPatch(dir, file, '3way'));
   assert.equal((await localChanges(dir)).conflicted, true);
   await assert.rejects(checkPatch(dir, await patchFile(t, 'not a patch')));
@@ -95,7 +97,7 @@ test('source control patch commands create, apply and report a clean tree', asyn
   let refreshed = 0;
   const native = { rootUri: { scheme: 'file', fsPath: dir }, status: async () => { refreshed++; } };
   const vscode = {
-    commands: { registerCommand: (id: string, fn: () => Promise<void>) => { commands.set(id, fn); return { dispose() {} }; } },
+    commands: { executeCommand: async () => {}, registerCommand: (id: string, fn: () => Promise<void>) => { commands.set(id, fn); return { dispose() {} }; } },
     workspace: { isTrusted: true, textDocuments: [], fs: { writeFile: async (uri: { fsPath: string }, data: Uint8Array) => writeFile(uri.fsPath, data) }, registerTextDocumentContentProvider: () => ({ dispose() {} }) },
     window: {
       showQuickPick: async (items: unknown[]) => items[0],

@@ -7,6 +7,8 @@ import { join } from 'node:path';
 
 test('graph context commands use the displayed comparison and dispose with the panel', async (testContext) => {
   const commands = new Map<string, (...args: any[]) => any>();
+  const contexts: unknown[][] = [];
+  const information: string[] = [];
   const disposers: (() => void)[] = [];
   const shown: any[] = [], errors: string[] = [], restored: string[][] = [], diffs: string[][] = [];
   const refCalls: any[][] = [], fileCalls: any[] = [], commitCalls: any[][] = [];
@@ -18,23 +20,37 @@ test('graph context commands use the displayed comparison and dispose with the p
   const saved: Uint8Array[] = [];
   let receive: (message: any) => Promise<void> = async () => {};
   const states: any[] = [];
+  let probes = 0, ringReads = 0, refsReads = 0, stashReads = 0, disabled = 0;
+  let staleSignal: AbortSignal | undefined;
+  const verified: string[] = [];
   const repository = { rootUri: { scheme: 'file', fsPath: '/repo' }, state: { onDidChange: () => ({ dispose() {} }), indexChanges: [], workingTreeChanges: [], untrackedChanges: [] }, status: async () => {} };
+  const checkouts: string[][] = [];
   class GitService {
+    async hasLocalBranch() { return false; }
+    async checkoutRef(...args: string[]) { checkouts.push(args); }
     repository = '/repo';
     constructor() { gitService = this; }
-    async commitDetails() { return { hash: 'resolved-hash', parents: ['parent'], diff: { files: [{ path: 'commit.txt', status: 'M' }] } }; }
+    async commitDetails(hash: string, verify: boolean) {
+      if (verify) verified.push(hash);
+      return { refs: [], signature: { status: 'G', key: '1234567890ABCDEF' }, hash: 'resolved-hash', parents: ['parent'], diff: { files: [{ path: 'commit.txt', status: 'M' }] } }; }
     async diff(hash: string, compare: string) { diffs.push([hash, compare]); return { files: [{ path: 'comparison.txt', status: 'M' }] }; }
     async restoreFile(...args: string[]) { restored.push(args); }
-    async log(options: any) { if (options.revision && !branchExists) throw new Error('fatal: Needed a single revision'); return []; }
-    async refs() { return branchExists ? [{ name: 'refs/remotes/origin/feature', hash: 'abc', head: false }] : []; }
+    async log(options: any) {
+      if (options.text === 'slow') {
+        staleSignal = options.signal;
+        await new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(new Error('aborted'))));
+      }
+      if (options.revision && !branchExists) throw new Error('fatal: Needed a single revision'); return []; }
+    async refs() { refsReads++; return branchExists ? [{ name: 'refs/remotes/origin/feature', hash: 'abc', head: false }] : []; }
     async status() { return []; }
-    async stashes() { return ['stash@{0}: On main: my saved changes']; }
+    async stashes() { stashReads++; return ['stash@{0}: On main: my saved changes']; }
   }
-  const panel = { webview: { asWebviewUri: (uri: any) => uri, cspSource: 'test', html: '', postMessage: async (message: any) => { if (message.type === 'state') states.push(message.state); }, onDidReceiveMessage: (fn: typeof receive) => { receive = fn; return { dispose() {} }; } }, onDidDispose: (fn: () => void) => disposers.push(fn), reveal() {} };
+  const panel = { webview: { asWebviewUri: (uri: any) => uri, cspSource: 'test', html: '', postMessage: async (message: any) => { if (message.type === 'state') states.push(message.state); if (message.type === 'gpgUnavailable') disabled++; }, onDidReceiveMessage: (fn: typeof receive) => { receive = fn; return { dispose() {} }; } }, onDidDispose: (fn: () => void) => disposers.push(fn), reveal() {} };
   const vscode = {
-    commands: { registerCommand: (id: string, fn: (...args: any[]) => any) => { assert.ok(!commands.has(id)); commands.set(id, fn); return { dispose: () => commands.delete(id) }; }, executeCommand: async () => {} },
+    commands: { registerCommand: (id: string, fn: (...args: any[]) => any) => { assert.ok(!commands.has(id)); commands.set(id, fn); return { dispose: () => commands.delete(id) }; }, executeCommand: async (...args: unknown[]) => { contexts.push(args); } },
     workspace: { isTrusted: true, fs: { writeFile: async (_uri: any, data: Uint8Array) => { saved.push(data); } }, registerTextDocumentContentProvider: () => ({ dispose() {} }), getConfiguration: () => ({ get: (_key: string, value: number) => value }) },
-    window: { createWebviewPanel: () => panel, showSaveDialog: async () => destination, showTextDocument: async (uri: any) => { shown.push(uri); }, showErrorMessage: async (message: string) => { errors.push(message); }, showInformationMessage: async () => undefined, showWarningMessage: async (_message: string, _options: any, action: string) => confirmed ? action : undefined },
+    ProgressLocation: { Window: 10 },
+    window: { withProgress: (_: unknown, task: () => unknown) => task(), createWebviewPanel: () => panel, showSaveDialog: async () => destination, showTextDocument: async (uri: any) => { shown.push(uri); }, showErrorMessage: async (message: string) => { errors.push(message); }, showInformationMessage: async (message: string) => { information.push(message); }, showWarningMessage: async (_message: string, _options: any, action: string) => confirmed ? action : undefined },
     Uri: { joinPath: (...args: any[]) => args.join('/'), file: (path: string) => path, from: (uri: any) => uri }, ViewColumn: { One: 1 }, env: { clipboard: { writeText: async (text: string) => { clipboard = text; } } },
   };
   const loader = Module as unknown as { _load: (...args: any[]) => any };
@@ -43,6 +59,7 @@ test('graph context commands use the displayed comparison and dispose with the p
   try {
     loader._load = function (id: string, ...args: any[]) {
       if (id === 'vscode') return vscode;
+      if (id === './keyImport') return { ...require('../src/keyImport'), gpgAvailable: async () => { probes++; return false; }, externalKey: async () => { ringReads++; } };
       if (id === './gitService') return { GitService };
       if (id === './gitApi') return { errorMessage: (error: Error) => error.message, getGitRepositories: async () => [repository], getGitRepository: async () => repository };
       if (id === './refActions') return { createRefActions: (_git: any, refresh: () => Promise<void>) => ({ run: async (...args: any[]) => { refCalls.push(args); if (args[0] === 'deleteRemoteBranch') { branchExists = false; await refresh(); } } }) };
@@ -57,12 +74,39 @@ test('graph context commands use the displayed comparison and dispose with the p
     activate = require('../src/extension').activate;
   } finally { loader._load = original; }
   activate!({ subscriptions: [], extensionUri: '/extension' } as any);
+  assert.equal(probes, 0);
+  assert.deepEqual(contexts, []);
   const manifest = require(`${process.cwd()}/package.json`);
   assert.ok(manifest.contributes.menus['scm/title'].some((entry: any) => entry.command === 'ideaGitGraph.stash' && entry.group.startsWith('navigation')));
   await commands.get('ideaGitGraph.stash')!();
   assert.deepEqual(refCalls, [['stash']]);
   refCalls.length = 0;
   await commands.get('ideaGitGraph.open')!();
+  await receive({ type: 'ready' });
+  assert.deepEqual(states.at(-1).refs.stashes, ['stash@{0}: On main: my saved changes']);
+  const slow = receive({ type: 'filter', filters: { text: 'slow' } });
+  await new Promise(resolve => setImmediate(resolve));
+  await receive({ type: 'filter', filters: { branch: 'origin/feature' } });
+  assert.equal(staleSignal?.aborted, true);
+  await slow;
+  assert.equal(states.length, 2);
+  assert.equal(states.at(-1).filters.branch, 'origin/feature');
+  assert.equal(states.at(-1).refs, undefined);
+  await receive({ type: 'loadMore' });
+  assert.equal(refsReads, 1);
+  assert.equal(stashReads, 1);
+  assert.deepEqual(verified, []);
+  await receive({ type: 'select', hash: 'selected' });
+  assert.deepEqual(verified, ['selected']);
+  assert.equal(probes, 0);
+  assert.equal(ringReads, 0);
+  await commands.get('ideaGitGraph.openPgpKeys')!();
+  assert.equal(probes, 1);
+  assert.deepEqual(information, ['GPG is not installed on this system; PGP key management is disabled.']);
+  await receive({ type: 'importPublicKey', keyId: '1234567890ABCDEF' });
+  assert.equal(disabled, 2);
+  assert.equal(ringReads, 0);
+  assert.deepEqual(errors, []);
   const menus = require(`${process.cwd()}/package.json`).contributes.menus['webview/context'] as { command: string }[];
   for (const { command } of menus) assert.ok(commands.has(command), `${command} is registered`);
   await commands.get('ideaGitGraph.file.compareLocal')!({ hash: 'selected', path: 'file.txt', compare: 'base' });
@@ -100,6 +144,12 @@ test('graph context commands use the displayed comparison and dispose with the p
   await revert(data);
   assert.deepEqual(restored, []);
   confirmed = true;
+  const checkout = commands.get('ideaGitGraph.context.checkout')!;
+  await checkout({ webviewSection: 'branch', kind: 'local', target: 'team/local', hash: 'c46be76' });
+  await checkout({ webviewSection: 'branch', kind: 'remote', target: 'origin/team/topic', hash: 'c46be76' });
+  await checkout({ webviewSection: 'tag', kind: 'tags', target: 'v1', hash: 'c46be76' });
+  await checkout({ webviewSection: 'branch', kind: 'local', hash: 'c46be76' });
+  assert.deepEqual(checkouts, [['refs/heads/team/local'], ['refs/remotes/origin/team/topic', 'team/topic'], ['refs/tags/v1']]);
   await revert(data);
   assert.deepEqual(restored, [['resolved-hash', 'comparison.txt']]);
   assert.deepEqual(diffs, [['selected', 'base'], ['selected', 'base'], ['selected', 'base']]);
@@ -110,7 +160,7 @@ test('graph context commands use the displayed comparison and dispose with the p
   await open({ hash: 'selected', path: 'commit.txt' });
   assert.equal(shown.length, 3);
   await receive({ type: 'filter', filters: { branch: 'origin/feature', text: 'search' } });
-  assert.deepEqual(states.at(-1).refs.stashes, ['stash@{0}: On main: my saved changes']);
+  assert.equal(states.at(-1).refs, undefined);
   await receive({ type: 'action', action: 'deleteRemoteBranch', target: 'origin/feature' });
   assert.equal(errors.length, 2);
   assert.equal(states[states.length - 1].filters.branch, '');

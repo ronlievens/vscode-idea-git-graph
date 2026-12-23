@@ -4,7 +4,9 @@ import { promisify } from 'node:util';
 import { isAbsolute, relative, sep } from 'node:path';
 import { stat } from 'node:fs/promises';
 import { errorMessage, GitRepository } from './gitApi';
+import { rebaseBranch } from './updateProject';
 import { GitService } from './gitService';
+import { checkoutRef } from './refCheckout';
 import { createRefActions } from './refActions';
 import { runCommitActionWorkflow } from './commitActions';
 import { openFileHistory } from './fileHistory';
@@ -125,7 +127,9 @@ export function registerExplorerActions(context: vscode.ExtensionContext): void 
             const ref = await pickRef();
             if (!ref) break;
             if (!await confirm(t('{0} {1}? This can change the working tree.', action, ref))) break;
-            await mutate(() => service.action(action === 'branches' ? 'checkout' : action, action === 'branches' && ref.startsWith('refs/heads/') ? ref.slice(11) : ref));
+            if (action === 'rebase') await mutate(() => rebaseBranch(vscode, service, repository.rootUri, ref));
+            else if (action === 'branches') await mutate(() => checkoutRef(vscode.window, service, ref));
+            else await mutate(() => service.action('merge', ref));
             break;
           }
         }

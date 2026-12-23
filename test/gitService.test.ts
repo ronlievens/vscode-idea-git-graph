@@ -84,7 +84,7 @@ test('repository operations, pagination, filters, comparisons and actions', asyn
   const first = (await service.log())[0];
   assert.deepEqual(first.parents, []);
   const details = await service.commitDetails(first.hash);
-  assert.deepEqual(details.signature, { status: 'N', signer: '', key: '' });
+  assert.deepEqual(details.signature, { status: '', signer: '', key: '' });
   assert.deepEqual(details.diff.files, [{ status: 'A', path: 'a file.txt' }]);
   assert.match(details.diff.patch, /\+one/);
   await writeFile(join(dir, 'a file.txt'), 'two\n');
@@ -441,4 +441,54 @@ test('action rejects invalid inputs and exposes Git failures', async t => {
     assert.ok(error.stderr);
     return true;
   });
+});
+test('reports a signed commit that Git cannot check as E, not N', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'git-signature-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const git = (args: string[], input?: string) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', input }).trim();
+  git(['init', '-q']);
+  git(['config', 'gpg.program', join(dir, 'missing-gpg')]);
+  const tree = git(['mktree'], '');
+  const hash = git(['hash-object', '-t', 'commit', '-w', '--stdin'],
+    `tree ${tree}\nauthor T <t@example.com> 0 +0000\ncommitter T <t@example.com> 0 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n fake\n -----END PGP SIGNATURE-----\n\nsigned\n`);
+  git(['update-ref', 'HEAD', hash]);
+  git(['config', 'log.showSignature', 'true']);
+  const service = new GitService(dir);
+  const calls: string[][] = [];
+  const runner = service as unknown as { run(args: string[], input?: string, signal?: AbortSignal, consume?: (chunk: string) => boolean): Promise<string> };
+  const run = runner.run.bind(service);
+  runner.run = (args, input, signal, consume) => {
+    calls.push(args);
+    return run(args, input, signal, consume);
+  };
+  assert.equal((await service.log({ all: true }))[0].hash, hash);
+  await service.refs();
+  assert.equal((await service.commitDetails(hash)).signature.status, '');
+  assert.ok(calls.filter(args => args[0] === 'log').every(args => args.includes('--no-show-signature')));
+  assert.doesNotMatch(calls.flat().join(' '), /%G[?KS]|contents:signature|verify-tag/);
+  assert.equal((await service.commitDetails(hash, true)).signature.status, 'E');
+  assert.equal(calls.filter(args => args.includes('-1') && args.join(' ').includes('%G?')).length, 1);
+});
+
+test('commit details include the committer separately from the author', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'git-committer-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const env = { ...process.env, GIT_AUTHOR_NAME: 'Ann', GIT_AUTHOR_EMAIL: 'ann@example.com', GIT_AUTHOR_DATE: '2026-01-02T10:00:00+01:00', GIT_COMMITTER_NAME: 'Bob', GIT_COMMITTER_EMAIL: 'bob@example.com', GIT_COMMITTER_DATE: '2026-01-03T10:00:00+01:00' };
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', env }).trim();
+  git('init', '-q');
+  git('config', 'commit.gpgsign', 'false');
+  git('commit', '-q', '--allow-empty', '-m', 'first');
+  const details = await new GitService(dir).commitDetails('HEAD');
+  assert.deepEqual(details.committer, { name: 'Bob', email: 'bob@example.com', date: '2026-01-03T10:00:00+01:00' });
+  assert.deepEqual(details.diff.files, []);
+});
+
+test('aborting a running log cancels the spawned Git process', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'git-log-abort-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-q'], { cwd: dir });
+  const controller = new AbortController();
+  const page = new GitService(dir).log({ all: true, signal: controller.signal });
+  controller.abort();
+  await assert.rejects(page, { name: 'AbortError' });
 });

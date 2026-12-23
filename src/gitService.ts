@@ -28,6 +28,7 @@ export interface Commit {
 }
 
 export interface LogOptions {
+  signal?: AbortSignal;
   limit?: number;
   skip?: number;
   revision?: string;
@@ -45,8 +46,21 @@ export interface Ref { name: string; hash: string; head: boolean; }
 export interface StatusEntry { index: string; workingTree: string; path: string; originalPath?: string; }
 export interface FileChange { status: string; path: string; originalPath?: string; }
 export interface DiffData { files: FileChange[]; patch: string; }
-/** Git's raw %G? status and %GS/%GK signer and key strings; unavailable values are empty strings. */
-export interface CommitDetails extends Commit { email: string; body: string; refs: Ref[]; diff: DiffData; signature: { status: string; signer: string; key: string }; }
+/** Git's %G? status (E instead of N for a signed commit Git could not check) and %GS/%GK signer and key strings; unavailable values are empty strings. */
+export interface CommitDetails extends Commit { email: string; committer: { name: string; email: string; date: string }; body: string; refs: Ref[]; diff: DiffData; signature: { status: string; signer: string; key: string }; }
+
+function autoStashFlag(enabled: boolean): string {
+  return enabled ? '--autostash' : '--no-autostash';
+}
+
+export function updateProjectArgs(strategy: string, autoStash = true): string[] {
+  switch (strategy) {
+    case 'rebase': return ['pull', '--rebase', autoStashFlag(autoStash)];
+    case 'merge': return ['pull', '--no-rebase', autoStashFlag(autoStash)];
+    case 'ff-only': return ['pull', '--ff-only', autoStashFlag(autoStash)];
+    default: throw new Error(t('Unknown Update Project strategy: {0}', strategy));
+  }
+}
 
 export class GitService {
   readonly repository: string;
@@ -55,21 +69,31 @@ export class GitService {
     this.repository = repository;
   }
 
-  private run(args: string[], input?: string): Promise<string> {
+  private run(args: string[], input?: string, signal?: AbortSignal, consume?: (chunk: string) => boolean): Promise<string> {
+    signal?.throwIfAborted();
     for (const arg of args) if (arg.includes('\0')) throw new Error(t('Git arguments cannot contain NUL'));
     return new Promise((resolve, reject) => {
       const child = spawn('git', args, {
         cwd: this.repository,
+        signal,
         shell: false,
         env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_LITERAL_PATHSPECS: '1' },
         stdio: ['pipe', 'pipe', 'pipe'],
       });
       const output: Buffer[] = [];
       const errors: Buffer[] = [];
-      child.stdout.on('data', chunk => output.push(chunk));
+      let complete = false;
+      if (consume) {
+        child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+          if (!complete && consume(chunk)) {
+            complete = true;
+            child.kill();
+          }
+        });
+      } else child.stdout.on('data', chunk => output.push(chunk));
       child.stderr.on('data', chunk => errors.push(chunk));
       child.on('error', reject);
-      child.on('close', code => code === 0
+      child.on('close', code => complete || code === 0
         ? resolve(Buffer.concat(output).toString('utf8'))
         : reject(new GitError(args, code, Buffer.concat(errors).toString('utf8'))));
       child.stdin.on('error', () => {});
@@ -110,19 +134,22 @@ export class GitService {
 
   /** Newest first. text searches commit messages and hash prefixes, case-insensitively. */
   async log(options: LogOptions = {}): Promise<Commit[]> {
+    options.signal?.throwIfAborted();
     const { limit = 100, skip = 0 } = options;
     if (!Number.isSafeInteger(limit) || limit < 1 || !Number.isSafeInteger(skip) || skip < 0) throw new Error(t('Invalid pagination'));
     if (options.revision && options.all) throw new Error(t('revision and all are mutually exclusive'));
     const hashSearch = !!options.text && !options.regex && /^[0-9a-f]+$/i.test(options.text);
-    const args = ['log', '-z', `--format=format:%H%x00%P%x00%an%x00%aI%x00%s${hashSearch ? '%x00%B' : ''}`];
+    const args = ['log', '--no-show-signature', '-z', `--format=tformat:%H%x00%P%x00%an%x00%aI%x00%s${hashSearch ? '%x00%B' : ''}`];
     if (!hashSearch) args.push(`--max-count=${limit}`, `--skip=${skip}`);
     if (options.text && !hashSearch) args.push(options.regex ? '--extended-regexp' : '--fixed-strings', ...(options.caseSensitive ? [] : ['--regexp-ignore-case']), `--grep=${options.text}`);
     if (options.author !== undefined) args.push(`--author=${options.author}`);
     if (options.since !== undefined) args.push(`--since=${options.since}`);
     if (options.until !== undefined) args.push(`--until=${options.until}`);
     if (options.all) args.push('--all');
-    else if (options.revision) args.push(await this.revision(options.revision));
-    else {
+    else if (options.revision) {
+      if (options.revision.startsWith('-') || options.revision.includes('\0')) throw new Error(t('Invalid revision'));
+      args.push('--end-of-options', `${options.revision}^{commit}`);
+    } else {
       try { args.push(await this.revision('HEAD')); }
       catch (error) {
         await this.unbornHead(error);
@@ -131,22 +158,28 @@ export class GitService {
     }
     args.push('--');
     if (options.path !== undefined) args.push(...this.paths([options.path]));
-    const result = await this.run(args);
-    if (!result) return [];
-    const fields = result.split('\0');
+    // Hex searches match either a hash prefix or message text. Git cannot limit
+    // these itself, so stream NUL-terminated records and stop at the page boundary.
     const commits: Commit[] = [];
     const query = options.caseSensitive ? options.text : options.text?.toLowerCase();
     let matched = 0;
-    for (let i = 0; i + 4 < fields.length; i += hashSearch ? 6 : 5) {
-      if (hashSearch) {
-        const hash = options.caseSensitive ? fields[i] : fields[i].toLowerCase();
-        const message = options.caseSensitive ? fields[i + 5] : fields[i + 5].toLowerCase();
-        if (!hash.startsWith(query!) && !message.includes(query!)) continue;
-        if (matched++ < skip) continue;
+    let pending = '';
+    const width = hashSearch ? 6 : 5;
+    await this.run(args, undefined, options.signal, chunk => {
+      const fields = (pending + chunk).split('\0');
+      let i = 0;
+      for (; i + width < fields.length; i += width) {
+        if (hashSearch) {
+          const message = options.caseSensitive ? fields[i + 5] : fields[i + 5].toLowerCase();
+          if (!fields[i].startsWith(query!) && !message.includes(query!)) continue;
+          if (matched++ < skip) continue;
+        }
+        commits.push({ hash: fields[i], parents: fields[i + 1] ? fields[i + 1].split(' ') : [], author: fields[i + 2], date: fields[i + 3], subject: fields[i + 4] });
+        if (hashSearch && commits.length === limit) return true;
       }
-      commits.push({ hash: fields[i], parents: fields[i + 1] ? fields[i + 1].split(' ') : [], author: fields[i + 2], date: fields[i + 3], subject: fields[i + 4] });
-      if (hashSearch && commits.length === limit) break;
-    }
+      pending = fields.slice(i).join('\0');
+      return false;
+    });
     return commits;
   }
 
@@ -197,19 +230,23 @@ export class GitService {
     return { files, patch };
   }
 
-  async commitDetails(revision: string): Promise<CommitDetails> {
+  async commitDetails(revision: string, verifySignature = false): Promise<CommitDetails> {
     const hash = await this.revision(revision);
+    // Git runs the configured verifier even for one %G placeholder.
+    const signatureFields = verifySignature ? '%G?%x00%GS%x00%GK' : '%x00%x00';
     const [raw, diff, containing] = await Promise.all([
-      this.run(['show', '-s', '--format=format:%H%x00%P%x00%an%x00%ae%x00%aI%x00%s%x00%b%x00%G?%x00%GS%x00%GK', hash, '--']),
+      this.run(['log', '-1', '--no-show-signature', `--format=format:%H%x00%P%x00%an%x00%ae%x00%aI%x00%s%x00%b%x00${signatureFields}%x00%cn%x00%ce%x00%cI`, hash, '--']),
       this.diff(hash),
       this.run(['for-each-ref', `--contains=${hash}`, '--format=%(refname)%00%(objectname)%00%(HEAD)%00%(*objectname)%00%(*objecttype)', 'refs/heads', 'refs/remotes', 'refs/tags']),
     ]);
-    const [id, parents, author, email, date, subject, body, status, signer, key] = raw.split('\0');
+    const [id, parents, author, email, date, subject, body, status, signer, key, committerName, committerEmail, committerDate] = raw.split('\0');
     const refs = await Promise.all(containing.split('\n').filter(Boolean).map(async line => {
       const [name, hash, head, peeledHash, peeledType] = line.split('\0');
       return { name, hash: await this.target(name, hash, peeledHash, peeledType), head: head === '*' };
     }));
-    return { hash: id, parents: parents ? parents.split(' ') : [], author, email, date, subject, body, refs, diff, signature: { status, signer, key } };
+    // Git also reports N when it cannot run the verification (no SSH allowedSignersFile, no gpg), so check the commit itself.
+    const unverified = verifySignature && status === 'N' && /^gpgsig(-sha256)? /m.test((await this.run(['cat-file', 'commit', hash])).split('\n\n', 1)[0]);
+    return { hash: id, parents: parents ? parents.split(' ') : [], author, email, date, committer: { name: committerName, email: committerEmail, date: committerDate }, subject, body, refs, diff, signature: { status: unverified ? 'E' : status, signer, key } };
   }
 
   /** UTF-8 content of a repository-relative path at a commit. */
@@ -233,9 +270,63 @@ export class GitService {
     await this.run(['checkout', await this.revision(revision), '--', path]);
   }
 
+  async trackingBranch(): Promise<{ branch: string; upstream: string }> {
+    const branch = (await this.run(['branch', '--show-current'])).trim();
+    if (!branch) return { branch, upstream: '' };
+    const ref = `refs/heads/${branch}`;
+    const refs = await this.run(['for-each-ref', '--format=%(refname)%09%(upstream)', ref]);
+    const match = refs.split('\n').find(line => line.startsWith(ref + '\t'));
+    return { branch, upstream: match?.split('\t')[1].trim() ?? '' };
+  }
+
+  // Git can exit successfully with unmerged index entries after applying its
+  // autostash. Check the index instead of matching translated Git diagnostics.
+  private async integrationResult(autoStash: boolean): Promise<'autostash-conflict' | void> {
+    if (autoStash && await this.run(['ls-files', '--unmerged'])) return 'autostash-conflict';
+  }
+
+  async pullUpstream(strategy: string, autoStash = true): Promise<'autostash-conflict' | void> {
+    await this.run(updateProjectArgs(strategy, autoStash));
+    return this.integrationResult(autoStash);
+  }
+
+  async rebaseBranch(target: string, autoStash = true): Promise<'autostash-conflict' | void> {
+    await this.run(['rebase', autoStashFlag(autoStash), await this.revision(target)]);
+    return this.integrationResult(autoStash);
+  }
+
   /** Human-readable `git stash list` lines, newest first. */
   async stashes(): Promise<string[]> {
-    return (await this.run(['stash', 'list'])).split('\n').filter(Boolean);
+    return (await this.run(['stash', 'list', '--no-show-signature'])).split('\n').filter(Boolean);
+  }
+
+  async hasLocalBranch(name: string): Promise<boolean> {
+    try {
+      await this.run(['show-ref', '--verify', '--quiet', 'refs/heads/' + name]);
+      return true;
+    } catch (error) {
+      if (error instanceof GitError && error.code === 1) return false;
+      throw error;
+    }
+  }
+
+  private async validateBranch(name: string): Promise<void> {
+    if (!name || name.startsWith('-') || name.includes('\0') || (await this.run(['check-ref-format', '--branch', name])).trim() !== name) throw new Error(t('Invalid branch'));
+  }
+
+  async checkoutRef(ref: string, localName?: string): Promise<void> {
+    const match = /^refs\/(heads|remotes|tags)\/(.+)$/.exec(ref);
+    if (!match || match[2].startsWith('-')) throw new Error(t('Invalid checkout ref'));
+    const [, kind, name] = match;
+    // Refuse stale sidebar entries rather than resolving a tag, commit or file of the same name.
+    await this.run(['show-ref', '--verify', ref]);
+    if (kind === 'remotes') {
+      localName ??= name.slice(name.indexOf('/') + 1);
+      await this.validateBranch(localName);
+      await this.run(['checkout', '-b', localName, '--track', name]);
+    } else {
+      await this.run(['checkout', kind === 'heads' ? name : ref]);
+    }
   }
 
   /** Destructive operations require confirmation by the caller before invoking this method.
@@ -244,9 +335,6 @@ export class GitService {
    * createBranch/createTag use target as the starting commit and extra as the new name.
    */
   async action(action: string, target: string, extra?: string): Promise<void> {
-    const branch = async (name: string) => {
-      if (!name || name.startsWith('-') || name.includes('\0') || (await this.run(['check-ref-format', '--branch', name])).trim() !== name) throw new Error(t('Invalid branch'));
-    };
     const tag = async (name: string) => {
       if (!name || name.startsWith('-') || name.includes('\0')) throw new Error(t('Invalid tag'));
       await this.run(['check-ref-format', `refs/tags/${name}`]);
@@ -254,14 +342,21 @@ export class GitService {
     switch (action) {
       case 'checkout': {
         if (!target || target.startsWith('-') || target.includes('\0')) throw new Error(t('Invalid target'));
-        const repository = await getGitRepository(this.repository);
-        if (repository) { await this.revision(target); await repository.checkout(target); return; }
-        const branches = await this.run(['for-each-ref', '--format=%(refname)', 'refs/heads']);
-        if (branches.split('\n').includes(`refs/heads/${target}`)) await this.run(['switch', '--', target]);
-        else await this.run(['switch', '--detach', await this.revision(target)]);
+        if (target.startsWith('refs/')) return this.checkoutRef(target, extra);
+        if (await this.hasLocalBranch(target)) return this.checkoutRef('refs/heads/' + target);
+        if (!/^[a-f0-9]{7,64}$/i.test(target)) {
+          const ref = (await this.run(['rev-parse', '--verify', '--symbolic-full-name', '--end-of-options', target])).trim();
+          return this.checkoutRef(ref, extra);
+        }
+        // Only explicit commit checkout from the log should resolve a detached revision.
+        await this.revision(target);
+        await this.run(['switch', '--detach', '--', target]);
         return;
       }
-      case 'merge': case 'rebase': case 'cherryPick': case 'revert': case 'reset': {
+      case 'rebase':
+        await this.rebaseBranch(target);
+        return;
+      case 'merge': case 'cherryPick': case 'revert': case 'reset': {
         const hash = await this.revision(target);
         if (action === 'reset') {
           if (!extra || !['soft', 'mixed', 'hard'].includes(extra)) throw new Error(t('Invalid reset mode'));
@@ -273,11 +368,27 @@ export class GitService {
         return;
       }
       case 'createBranch': {
-        await branch(extra || '');
-        const hash = await this.revision(target);
-        const repository = await getGitRepository(this.repository);
-        if (repository) await repository.createBranch(extra!, false, hash);
-        else await this.run(['branch', '--', extra!, hash]);
+        await this.validateBranch(extra || '');
+        // Check if target is a remote branch (origin/feature-x format)
+        if (target.startsWith('refs/remotes/') || target.includes('/')) {
+          // For remote branches, we should use the remote branch name directly and set up tracking
+          const repository = await getGitRepository(this.repository);
+          if (repository) {
+            // Use the VS Code Git API to create a tracked branch from remote
+            // We'll need to extract the local branch name from the remote branch reference
+            const remoteBranchName = target.startsWith('refs/remotes/') ? target.slice('refs/remotes/'.length) : target;
+            await repository.createBranch(extra!, true, target);
+          } else {
+            // Fallback for non-VS Code Git API - use git command with --track
+            await this.run(['branch', '--track', '--', extra!, target]);
+          }
+        } else {
+          // For regular commits, continue with existing logic
+          const hash = await this.revision(target);
+          const repository = await getGitRepository(this.repository);
+          if (repository) await repository.createBranch(extra!, false, hash);
+          else await this.run(['branch', '--', extra!, hash]);
+        }
         return;
       }
       case 'createTag': {
@@ -287,7 +398,7 @@ export class GitService {
         return;
       }
       case 'deleteBranch': {
-        await branch(target);
+        await this.validateBranch(target);
         await this.run(['branch', extra === 'force' ? '-D' : '-d', '--', target]);
         return;
       }

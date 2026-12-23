@@ -6,6 +6,8 @@
   const state = { commits: [], refs: {}, filters: {}, selected: null, compare: null, details: null, hasMore: false };
   let selectedHashes = [];
   let selectionAnchor = null;
+  const busyKeys = new Map();
+  const reviewedKeys = new Map();
   const locale = 'en';
   const t = (key, values = {}) => {
     return key.replace(/\{(\w+)\}/g, (match, name) => Object.prototype.hasOwnProperty.call(values, name) ? String(values[name]) : match);
@@ -120,7 +122,15 @@
     });
     return handle;
   }
-  layout.append(sidebar, splitter(sidebar, 'left', t('Resize branches panel')), center, splitter(detailsPanel, 'right', t('Resize details panel')), detailsPanel);
+  const detailsSplitter = splitter(detailsPanel, 'right', t('Resize details panel'));
+  layout.append(sidebar, splitter(sidebar, 'left', t('Resize branches panel')), center, detailsSplitter, detailsPanel);
+  window.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || !selectedHashes.length) return;
+    if (event.target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target.tagName)) return;
+    if (document.body.querySelector('dialog[open], [aria-modal="true"]:not([hidden]), [aria-haspopup][aria-expanded="true"], :popover-open')) return;
+    event.preventDefault();
+    clearSelection();
+  });
   app.append(error, layout);
   document.body.append(app);
 
@@ -198,8 +208,20 @@
     error.hidden = !message;
   }
 
+  let refClickTimer;
+  const refRows = new Map();
+  let highlightedRef;
+  function highlightRef() {
+    const next = filterInputs.branch.value;
+    if (highlightedRef === next) return;
+    for (const row of refRows.get(highlightedRef) || []) row.classList.remove('selected');
+    for (const row of refRows.get(next) || []) row.classList.add('selected');
+    highlightedRef = next;
+  }
   function renderRefs() {
     clear(refTree);
+    refRows.clear();
+    highlightedRef = undefined;
     const query = refSearch.value.trim().toLowerCase();
     const groups = [['local', 'Local'], ['remote', 'Remote'], ['tags', 'Tags'], ['stashes', 'Stashes']];
     for (const [key, label] of groups) {
@@ -214,7 +236,8 @@
         if (key === 'stashes') ref = /^(stash@\{\d+\})(?::|$)/.exec(ref)?.[1] || ref;
         const row = el('div', 'ref-row');
         const isHead = key === 'local' && Boolean(ref) && (ref === state.refs.head || ref === state.branch);
-        if (ref === filterInputs.branch.value) row.classList.add('selected');
+        if (!refRows.has(ref)) refRows.set(ref, []);
+        refRows.get(ref).push(row);
         if (isHead) row.classList.add('current-ref');
         context(row, { webviewSection: key === 'tags' ? 'tag' : key === 'stashes' ? 'stash' : 'branch', target: ref, kind: key, isHead });
         if (key === 'stashes') {
@@ -230,14 +253,29 @@
           parent.append(row);
           return;
         }
-        const pick = button('', t('Filter by {ref}', { ref }), () => {
+        const filter = () => {
+          clearSelection();
           filterInputs.branch.value = ref;
           updateFilterLabels();
           emitFilters();
-          renderRefs();
+          highlightRef();
+        };
+        const checkout = () => {
+          clearTimeout(refClickTimer);
+          send({ type: 'action', action: 'checkout', target: ref, kind: key });
+        };
+        const pick = button('', t('Filter by {ref}', { ref }), event => {
+          // Filtering rebuilds the tree, so keep the target alive for a second click.
+          clearTimeout(refClickTimer);
+          if (!event?.detail) filter();
+          else if (event.detail === 1) refClickTimer = setTimeout(filter, 350);
         }, 'ref-name');
+        pick.addEventListener('dblclick', checkout);
         pick.append(icon(key === 'tags' || isHead ? 'tag' : 'git-branch'), document.createTextNode(' ' + displayName));
-        row.append(pick);
+        const control = button('', t('Check out {ref}', { ref }), checkout, 'text-button ref-checkout');
+        control.setAttribute('aria-label', control.title);
+        control.append(icon('check'));
+        row.append(pick, control);
         parent.append(row);
       }
       if (key === 'local' || key === 'remote') {
@@ -273,8 +311,23 @@
       refTree.append(section);
     }
     if (state.dirty && !query) refTree.append(el('div', 'dirty', t('●  Uncommitted changes')));
+    highlightRef();
   }
 
+
+  function resetSelection() {
+    selectedHashes = [];
+    selectionAnchor = null;
+    state.selected = null;
+    state.compare = null;
+    state.details = null;
+  }
+
+  function clearSelection() {
+    resetSelection();
+    renderCommits();
+    renderDetails();
+  }
 
   function select(hash) {
     state.selected = hash;
@@ -292,6 +345,7 @@
 
   const svgNS = 'http://www.w3.org/2000/svg';
   const rowHeight = 32;
+  const laneSpacing = 11;
   const overscan = 10;
   let graphRows = [];
   let visibleStart = -1;
@@ -349,9 +403,10 @@
     for (let index = start; index < end; index++) {
       const commit = state.commits[index];
       const { lane, before, after, edges, incoming } = graphRows[index];
-      const width = Math.max(1, before.length, after.length) * 18 + 12;
-      const graph = svgNode('svg', { width, height: rowHeight, viewBox: `0 0 ${width} ${rowHeight}`, 'aria-hidden': 'true', class: 'graph' });
-      const x = (n) => 12 + n * 18;
+      const width = Math.max(1, before.length, after.length) * laneSpacing + 5;
+      // Without a viewBox the CSS width cap clips lanes without rescaling adjacent rows.
+      const graph = svgNode('svg', { width, height: rowHeight, 'aria-hidden': 'true', class: 'graph' });
+      const x = (n) => 8 + n * laneSpacing;
       before.forEach((hash, i) => {
         if (hash && i !== lane) graph.append(svgNode('path', { d: `M ${x(i)} 0 V 32`, stroke: colors[i % colors.length], fill: 'none' }));
       });
@@ -373,7 +428,7 @@
           select(commit.hash);
         } else if (event.ctrlKey || event.metaKey) {
           selectedHashes = selectedHashes.includes(commit.hash) ? selectedHashes.filter(hash => hash !== commit.hash) : [...selectedHashes, commit.hash];
-          if (!selectedHashes.length) selectedHashes = [commit.hash];
+          if (!selectedHashes.length) return clearSelection();
           selectionAnchor = commit.hash;
           const active = selectedHashes.includes(state.selected) ? state.selected : selectedHashes[0];
           state.compare = selectedHashes.length === 2 ? selectedHashes.find(hash => hash !== active) : null;
@@ -393,7 +448,12 @@
       if (state.compare === commit.hash) summary.append(el('span', 'compare-badge', t('COMPARE')));
       const date = el('span', 'commit-date', relativeDate(commit.date));
       date.title = displayDate(commit.date);
-      main.append(graph, summary, el('span', 'commit-author', commit.author), date);
+      const content = el('span', 'commit-content');
+      content.append(graph, summary);
+      const author = el('span', 'commit-author', commit.author);
+      author.title = commit.author;
+      title.title = title.textContent;
+      main.append(content, author, date);
       row.append(main);
       fragment.append(row);
     }
@@ -423,51 +483,143 @@
     if (target) target.focus();
   });
 
+  // Only signed commits and tags get a row; unsigned is the norm and not worth the space.
+  const signedCommit = (detail) => Boolean(detail.signature && detail.signature.status && detail.signature.status !== 'N');
+
+  // GPG keys can be fetched or trusted from here; SSH fingerprints and unknown keys cannot.
+  const isPgpKey = key => typeof key === 'string' && /^[0-9A-Fa-f]{8,40}$/.test(key);
+  function signatureNode(className, iconName, text, title, key, action, email, signature) {
+    const node = el('span', className);
+    if (title) node.title = title;
+    node.append(icon(iconName), el('span', '', text));
+    if (state.gpgUnavailable || signature?.protected || !isPgpKey(key)) return node;
+    const fingerprint = signature?.fingerprint || reviewedKeys.get(key);
+    if (fingerprint) {
+      const label = `Remove external public key ${key}`;
+      const remove = button('', label, () => send({ type: 'deletePublicKey', keyId: key, fingerprint }), 'key-action key-delete');
+      remove.setAttribute('aria-label', label);
+      remove.append(icon('trash'));
+      node.append(remove);
+    } else if (['G', 'U', 'valid', 'untrusted'].includes(signature?.status) && !signature.reason) {
+      // Only reveal deletion after an explicit request checks for local secret keys.
+      const label = t('Review public key {key} for removal', { key });
+      const review = button('', label, () => send({ type: 'reviewPublicKey', keyId: key }), 'text-button key-review');
+      review.setAttribute('aria-label', label);
+      review.append(icon('key'));
+      node.append(review);
+    }
+    if (!action) return node;
+    const busy = busyKeys.get(key);
+    const label = action === 'importPublicKey' ? t('Preview public key {key}', { key }) : t('Trust public key {key}', { key });
+    const control = button('', label, () => send({ type: action, keyId: key, ...(email ? { email } : {}) }), 'key-action');
+    control.setAttribute('aria-label', label);
+    control.disabled = Boolean(busy);
+    control.append(icon(busy ? 'loading' : action === 'importPublicKey' ? 'cloud-download' : 'shield'));
+    node.append(control);
+    if (busy) node.append(el('span', 'key-progress', t(busy === 'fetching' ? 'Fetching key {key}…' : 'Importing key {key}…', { key })));
+    return node;
+  }
+
+  const signatureStyles = {
+    'missing-key': ['signature-info', 'info'],
+    untrusted: ['signature-warning', 'warning'],
+    valid: ['signature-good', 'verified-filled'],
+    bad: ['signature-bad', 'error'],
+    unknown: ['signature-warning', 'question']
+  };
+
+  function renderTagSignatures(box, detail) {
+    clear(box);
+    let labelled = signedCommit(detail);
+    const row = (className, iconName, text, extra, key, action, email, signature) => {
+      const badge = signatureNode('signature-badge tag-signature ' + className, iconName, text, extra, key, action, email, signature);
+      box.append(el('span', 'meta-label', labelled ? '' : t('Signature')), badge);
+      labelled = true;
+    };
+    if (detail.tags === null) return row('signature-warning', 'question', t('Could not verify tag signatures'));
+    for (const tag of detail.tags || []) {
+      if (tag.status === 'unsigned') continue;
+      const { name, status, signer, key, reason } = tag;
+      const labels = {
+        valid: 'Good signature',
+        untrusted: reason === 'expired' ? 'Signed (expired)' : reason === 'revoked' ? 'Signed (revoked key)' : 'Signed (untrusted key)',
+        'missing-key': key ? 'Unverified (no public key {key})' : 'Unverified (cannot verify)',
+        bad: 'Bad signature'
+      };
+      const label = labels[status] || 'Unknown signature status';
+      const [className, iconName] = signatureStyles[reason === 'expired' || reason === 'revoked' ? 'bad' : status] || signatureStyles.unknown;
+      // The missing-key label already names the key.
+      const details = [signer && t('Signer: {signer}', { signer }), key && status !== 'missing-key' && t('Key: {key}', { key })].filter(Boolean);
+      const text = [t('Tag {name}: {status}', { name, status: t(label, { key }) }), ...details].join(' · ');
+      // An expired or revoked key is not something to trust.
+      const action = status === 'missing-key' ? 'importPublicKey' : status === 'untrusted' && !reason ? 'trustPublicKey' : undefined;
+      row(className, iconName, text, text, key, action, tag.email, tag);
+    }
+  }
+
   function renderDetails() {
     clear(detailsPanel);
-    if (state.compare) {
-      const heading = el('div', 'panel-heading details-heading');
-      heading.append(button(t('Clear comparison'), '', () => setCompare(null), 'text-button'));
-      detailsPanel.append(heading);
-    }
-    if (state.compare) detailsPanel.append(el('div', 'comparison', t('Comparing with {hash}', { hash: state.compare.slice(0, 12) })));
+    detailsPanel.hidden = detailsSplitter.hidden = selectedHashes.length === 0;
+    if (detailsPanel.hidden) return;
     const detail = state.details;
-    if (!detail) {
-      detailsPanel.append(el('div', 'empty', t(state.selected ? 'Loading commit details…' : 'Select a commit to view details')));
-      return;
+    const heading = el('header', 'details-heading');
+    const subject = detail ? (detail.message || t('(no message)')).split('\n')[0] : t('Loading commit details…');
+    const close = button('', t('Close commit details (Esc)'), clearSelection, 'details-close');
+    close.setAttribute('aria-label', t('Close commit details'));
+    close.append(icon('close'));
+    heading.append(el('h2', 'details-title', subject), close);
+    detailsPanel.append(heading);
+    if (state.compare) {
+      const comparison = el('div', 'comparison', t('Comparing with {hash}', { hash: state.compare.slice(0, 12) }));
+      comparison.append(button(t('Clear comparison'), '', () => setCompare(null), 'text-button'));
+      detailsPanel.append(comparison);
     }
+    if (!detail) return;
     const content = el('div', 'details-content');
-    content.append(el('h2', '', (detail.message || t('(no message)')).split('\n')[0]));
     content.append(el('div', 'detail-hash', detail.hash));
     const meta = el('div', 'metadata');
-    const author = [detail.author, detail.email && `<${detail.email}>`].filter(Boolean).join(' ');
-    if (author) meta.append(el('span', 'meta-label', t('Author')), el('span', 'meta-value', author));
-    if (detail.signature && typeof detail.signature === 'object') {
+    const field = (label, value) => {
+      if (value) meta.append(el('span', 'meta-label', t(label)), el('span', 'meta-value', value));
+    };
+    const person = (name, email) => [name, email && `<${email}>`].filter(Boolean).join(' ');
+    field('Author', person(detail.author, detail.email));
+    const committer = detail.committer;
+    if (committer) {
+      const otherDate = Date.parse(committer.date) !== Date.parse(detail.date);
+      if (committer.name !== detail.author || committer.email !== detail.email || otherDate) {
+        field('Committer', [person(committer.name, committer.email), otherDate && displayDate(committer.date)].filter(Boolean).join(' · '));
+      }
+    }
+    field('Date', displayDate(detail.date));
+    field('Refs', (Array.isArray(detail.refs) ? detail.refs : []).join(', '));
+    if (signedCommit(detail)) {
       const { status, signer, key } = detail.signature;
       const labels = {
-        G: 'Good signature', B: 'Bad signature', U: 'Good signature, unknown validity',
+        G: 'Good signature', B: 'Bad signature', U: 'Signed (untrusted key)',
         X: 'Good signature, expired', Y: 'Good signature, expired key',
-        R: 'Good signature, revoked key', E: 'Signature verification error', N: 'Not signed'
+        R: 'Good signature, revoked key', E: 'Unverified (missing key)'
       };
-      const good = status === 'G';
-      const label = t(labels[status] || 'Unknown signature status');
-      const signature = el('span', 'signature-badge ' + (good ? 'signature-good' : 'signature-warning'));
-      signature.append(icon(good ? 'verified-filled' : 'circle-filled'), document.createTextNode(label));
-      signature.title = [label, signer && t('Signer: {signer}', { signer }), key && t('Key: {key}', { key }), status && t('Git status: {status}', { status })].filter(Boolean).join('\n');
-      meta.append(el('span', 'meta-label'), signature);
+      const kind = { G: 'valid', U: 'untrusted', E: 'missing-key', B: 'bad', X: 'bad', Y: 'bad', R: 'bad' }[status];
+      const [className, iconName] = signatureStyles[kind] || signatureStyles.unknown;
+      const label = status === 'E' && isPgpKey(key) ? t('Unverified (no public key {key})', { key })
+        : t(labels[status] || 'Unknown signature status') + (['G', 'U'].includes(status) && isPgpKey(key) ? ' · ' + key : '');
+      const title = [label, signer && t('Signer: {signer}', { signer }), key && t('Key: {key}', { key }), t('Git status: {status}', { status })].filter(Boolean).join('\n');
+      const signature = signatureNode('signature-badge ' + className, iconName,
+        label, title, key, { E: 'importPublicKey', U: 'trustPublicKey' }[status], status === 'E' ? detail.committer && detail.committer.email : undefined, detail.signature);
+      meta.append(el('span', 'meta-label', t('Signature')), signature);
     }
-    for (const [label, value] of [['Date', displayDate(detail.date)], ['Refs', (Array.isArray(detail.refs) ? detail.refs : []).join(', ')]]) {
-      if (value) { meta.append(el('span', 'meta-label', t(label)), el('span', 'meta-value', value)); }
-    }
+    const tagBox = el('div', 'tag-signatures');
+    renderTagSignatures(tagBox, detail);
+    meta.append(tagBox);
     content.append(meta);
-    const body = (detail.message || '').split('\n').slice(1).join('\n').trim();
+    // Drop blank lines around the body, but keep the indentation of its first line.
+    const body = (detail.message || '').split('\n').slice(1).join('\n').replace(/^(?:[ \t\r]*\n)+/, '').trimEnd();
     if (body) content.append(el('pre', 'message-body', body));
     const files = Array.isArray(detail.files) ? detail.files : [];
     if (state.compare && files.length) {
-      content.append(button(t('Open multi-file diff'), t('Open all changed files in a multi-file diff'), () => send({ type: 'multiDiff', hash: detail.hash, compare: state.compare }), 'text-button multi-diff'));
+      content.append(button(t('Open multi-file diff'), t('Show all changes'), () => send({ type: 'multiDiff', hash: detail.hash, compare: state.compare }), 'text-button multi-diff'));
     }
-    content.append(el('div', 'files-heading', t('CHANGED FILES · {count}', { count: files.length })));
-    if (!files.length) content.append(el('div', 'empty', t('No changed files')));
+    if (files.length) content.append(el('div', 'files-heading', t('CHANGED FILES · {count}', { count: files.length })));
     const root = { children: new Map(), files: [], count: 0 };
     for (const file of files) {
       const parts = file.path.split('/');
@@ -526,15 +678,22 @@
     } else if (message.type === 'state' && message.state) {
       const incoming = message.state;
       state.commits = Array.isArray(incoming.commits) ? incoming.commits : [];
+      if (incoming.filters && (incoming.filters.branch || '') !== (state.filters.branch || '')) resetSelection();
       const loadedHashes = new Set(state.commits.map(commit => commit.hash));
       selectedHashes = selectedHashes.filter(hash => loadedHashes.has(hash));
-      if (!selectedHashes.includes(state.selected)) { state.selected = null; state.details = null; }
-      if (!selectedHashes.includes(state.compare)) state.compare = null;
+      if (!selectedHashes.length) resetSelection();
+      const active = selectedHashes.includes(state.selected) ? state.selected : selectedHashes[0];
+      const compare = selectedHashes.length === 2 ? selectedHashes.find(hash => hash !== active) : null;
+      const selectionChanged = active && (active !== state.selected || compare !== state.compare);
+      state.compare = compare;
+      if (!loadedHashes.has(selectionAnchor)) selectionAnchor = active || null;
       prepareGraph();
-      state.refs = incoming.refs && typeof incoming.refs === 'object' ? incoming.refs : {};
-      state.branch = incoming.branch || '';
-      state.headHash = incoming.headHash || '';
-      state.dirty = incoming.dirty;
+      if (incoming.refs) {
+        state.refs = incoming.refs;
+        state.branch = incoming.branch || '';
+        state.headHash = incoming.headHash || '';
+        state.dirty = incoming.dirty;
+      }
       state.hasMore = Boolean(incoming.hasMore);
       if (incoming.filters) {
         state.filters = incoming.filters;
@@ -543,7 +702,29 @@
         updateFilterLabels();
       }
       showError(incoming.error);
-      renderRefs(); renderCommits(); renderDetails();
+      if (incoming.refs) renderRefs();
+      else highlightRef();
+      if (selectionChanged) select(active);
+      else { renderCommits(); renderDetails(); }
+    } else if (message.type === 'gpgUnavailable') {
+      state.gpgUnavailable = true;
+      renderDetails();
+    } else if (message.type === 'externalKey') {
+      reviewedKeys.set(message.keyId, message.fingerprint);
+      renderDetails();
+    } else if (message.type === 'keyImport' || message.type === 'keyTrust' || message.type === 'keyChanged') {
+      if (message.state === 'done') reviewedKeys.clear();
+      if (message.state === 'fetching' || message.state === 'running') busyKeys.set(message.keyId, message.state);
+      else busyKeys.delete(message.keyId);
+      renderDetails();
+      // Ask for the details again, which re-runs commit and tag verification.
+      if (message.state === 'done' && state.selected) send({ type: 'select', hash: state.selected, ...(state.compare ? { compare: state.compare } : {}) });
+    } else if (message.type === 'tagSignatures' && state.details && message.hash === state.details.hash) {
+      state.details.verifyingTags = false;
+      state.details.tags = message.tags;
+      // Update only the tag rows, so the panel keeps its scroll position and focus.
+      const tagBox = detailsPanel.querySelector('.tag-signatures');
+      if (tagBox) renderTagSignatures(tagBox, state.details);
     } else if (message.type === 'details' && message.details && message.details.hash === state.selected) {
       state.details = message.details;
       renderDetails();

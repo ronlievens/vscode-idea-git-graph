@@ -20,7 +20,7 @@ export interface BranchComparison {
 export async function compareBranches(git: GitService, left: Ref, right: Ref): Promise<BranchComparison> {
   if (![left, right].every(ref => /^refs\/(heads|remotes)\//.test(ref.name) && /^[0-9a-f]{40,64}$/i.test(ref.hash))) throw new Error(t('Invalid branch'));
   const commits = async (include: string, exclude: string) => {
-    const { stdout } = await exec('git', ['log', '-z', '--format=format:%H%x00%P%x00%an%x00%aI%x00%s', `--max-count=${limit + 1}`, include, `^${exclude}`, '--'], {
+    const { stdout } = await exec('git', ['log', '--no-show-signature', '-z', '--format=format:%H%x00%P%x00%an%x00%aI%x00%s', `--max-count=${limit + 1}`, include, `^${exclude}`, '--'], {
       cwd: git.repository, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }, maxBuffer: 8 * 1024 * 1024,
     });
     if (!stdout) return [];
