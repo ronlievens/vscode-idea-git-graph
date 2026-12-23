@@ -67,5 +67,7 @@ export async function checkPatch(repository: string, file: string): Promise<void
 
 /** A plain apply changes nothing on failure; 3way and reject can leave a partial result. */
 export async function applyPatch(repository: string, file: string, mode: ApplyMode = 'plain'): Promise<void> {
+  // A rejected apply can rewrite unchanged files, leaving stale stat data for --3way.
+  if (mode === '3way') await run(repository, ['status', '--porcelain=v2', '-z', '-uno']);
   await run(repository, ['apply', ...(mode === 'plain' ? [] : [`--${mode}`]), '--', file]);
 }

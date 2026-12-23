@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { openConflicts, showNewConflicts } from './conflicts';
 import { GitService, Commit, Ref } from './gitService';
 import { errorMessage, getGitRepositories, getGitRepository, GitRepository } from './gitApi';
 import { CommitAction, runCommitActionWorkflow } from './commitActions';
@@ -72,6 +73,13 @@ async function applyPatchFile(repository: GitRepository): Promise<void> {
 }
 
 export function activate(context: vscode.ExtensionContext): void {
+  context.subscriptions.push(vscode.commands.registerCommand('ideaGitGraph.openConflictsDashboard', async () => {
+    if (!vscode.workspace.isTrusted) return;
+    try {
+      const repository = await pickRepository();
+      if (repository && !await openConflicts(context, repository)) await vscode.commands.executeCommand('workbench.view.scm');
+    } catch (error) { void vscode.window.showErrorMessage(errorMessage(error)); }
+  }));
   registerBranchCompare(context);
   registerExplorerActions(context);
   registerEditorBlame(context);
@@ -107,7 +115,7 @@ export function activate(context: vscode.ExtensionContext): void {
         if (!repository) return;
         try { await run(repository); }
         finally {
-          if (command === 'applyPatch') { await repository.status(); await refreshGraph?.(); }
+          if (command === 'applyPatch') { await repository.status(); await showNewConflicts(context, repository); await refreshGraph?.(); }
         }
       } catch (error) { void vscode.window.showErrorMessage(t('Git action failed: {0}', errorMessage(error))); }
     }));
@@ -177,7 +185,7 @@ export function activate(context: vscode.ExtensionContext): void {
           filters = { ...filters, branch: '' };
         }
       }
-      try { await (await getGitRepository(service.repository))?.status(); }
+      try { await selectedRepository.status(); await showNewConflicts(context, selectedRepository); }
       finally { await load(); }
     };
     refreshGraph = () => load();

@@ -55,13 +55,13 @@ export class GitService {
     this.repository = repository;
   }
 
-  private run(args: string[], input?: string): Promise<string> {
+  protected run(args: string[], input?: string, editor?: string): Promise<string> {
     for (const arg of args) if (arg.includes('\0')) throw new Error(t('Git arguments cannot contain NUL'));
     return new Promise((resolve, reject) => {
       const child = spawn('git', args, {
         cwd: this.repository,
         shell: false,
-        env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_LITERAL_PATHSPECS: '1' },
+        env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_LITERAL_PATHSPECS: '1', ...(editor && { GIT_EDITOR: editor }) },
         stdio: ['pipe', 'pipe', 'pipe'],
       });
       const output: Buffer[] = [];

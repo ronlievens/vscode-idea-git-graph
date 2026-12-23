@@ -24,6 +24,7 @@
   "main": "./out/src/extension.js",
   "contributes": {
     "commands": [
+      { "command": "ideaGitGraph.openConflictsDashboard", "title": "Git Graph: Open Conflicts Dashboard", "icon": "$(merge)", "enablement": "isWorkspaceTrusted" },
       {
         "command": "ideaGitGraph.open",
         "title": "%command.open%",
@@ -205,6 +206,16 @@
     "configuration": {
       "title": "%extension.displayName%",
       "properties": {
+        "ideaGitGraph.threeWayMerge.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Open the Git Graph conflicts dashboard and three-way merge editor for conflicts. Disable to use VS Code's built-in workflow."
+        },
+        "ideaGitGraph.threeWayMerge.autoApplyNonConflicting": {
+          "type": "boolean",
+          "default": false,
+          "description": "Apply non-conflicting and identical changes when opening the three-way merge editor."
+        },
         "ideaGitGraph.inlineBlame.enabled": {
           "type": "boolean",
           "default": false,
@@ -232,6 +243,7 @@
     "typescript": "^5.0.0"
   },
   "dependencies": {
-    "@vscode/codicons": "^0.0.46-24"
+    "@vscode/codicons": "^0.0.46-24",
+    "diff": "^8.0.4"
   }
 }

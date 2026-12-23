@@ -4,7 +4,7 @@ import { realpathSync } from 'node:fs';
 // Subset of extensions/git/src/api/git.d.ts (VS Code Git API version 1).
 export interface GitRepository {
   readonly rootUri: Uri;
-  readonly state: { readonly onDidChange: Event<void>; readonly HEAD?: { readonly name?: string; readonly commit?: string }; readonly indexChanges: readonly unknown[]; readonly workingTreeChanges: readonly unknown[]; readonly untrackedChanges: readonly unknown[] };
+  readonly state: { readonly onDidChange: Event<void>; readonly HEAD?: { readonly name?: string; readonly commit?: string }; readonly mergeChanges?: readonly unknown[]; readonly indexChanges: readonly unknown[]; readonly workingTreeChanges: readonly unknown[]; readonly untrackedChanges: readonly unknown[] };
   status(): Promise<void>;
   checkout(treeish: string): Promise<void>;
   fetch(): Promise<void>;

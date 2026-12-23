@@ -1,3 +1,4 @@
+import { showNewConflicts } from './conflicts';
 import * as vscode from 'vscode';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -59,7 +60,7 @@ export function registerExplorerActions(context: vscode.ExtensionContext): void 
         if (fileActions.includes(action) && (!selected || !path)) throw new Error(t('Select a file or folder within the repository.'));
         const service = new GitService(root);
         const run = async (args: string[]) => (await exec('git', args, { cwd: root, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_LITERAL_PATHSPECS: '1' }, maxBuffer: 10 * 1024 * 1024 })).stdout;
-        const refresh = () => repository.status();
+        const refresh = async () => { await repository.status(); await showNewConflicts(context, repository); };
         const mutate = async (operation: () => Promise<unknown>) => { try { await operation(); } finally { await refresh(); } };
         const revisionUri = (revision: string) => vscode.Uri.from({ scheme: 'idea-git-graph', path: `/${path}`, query: JSON.stringify({ repository: root, revision, path: path.split(sep).join('/') }) });
         const pickRef = async () => {
