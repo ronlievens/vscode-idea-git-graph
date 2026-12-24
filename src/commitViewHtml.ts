@@ -20,6 +20,8 @@ const commit = `
     <div id="commitActions">
       <button id="push" role="menuitem"><span class="codicon codicon-cloud-upload"></span>Commit &amp; Push</button>
       <button id="sync" role="menuitem"><span class="codicon codicon-sync"></span>Commit &amp; Sync</button>
+      <button id="createPatch" role="menuitem"><span class="codicon codicon-diff"></span>Create Patch</button>
+      <button id="stash" role="menuitem"><span class="codicon codicon-archive"></span>Stash Changes</button>
       <div role="separator"></div>
       <button role="menuitemcheckbox" aria-checked="false" data-key="amend">Amend</button>
       <button role="menuitemcheckbox" aria-checked="false" data-key="signoff">Sign-off</button>
@@ -53,7 +55,7 @@ const commit = `
 <div id="files"></div>`;
 
 export function commitViewHtml(view: Webview, icons: Uri) {
-  const { nonce, meta } = webviewSecurity(view, { icons: true, inlineStyle: true });
+  const { nonce, meta } = webviewSecurity(view, { images: true, icons: true, inlineStyle: true });
   return `<!DOCTYPE html>
 <html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -133,7 +135,7 @@ summary { cursor:pointer; padding-left:var(--gap); font-weight:600 }
 summary::-webkit-details-marker { display:none }
 details[open] > summary > .codicon-chevron-right { transform:rotate(90deg) }
 .folder > summary { font-weight:400 }
-.children { padding-left:var(--gutter) }
+.children { padding-left:var(--idea-tree-indent, 8px) }
 #files { margin:1px calc(-1 * var(--gutter)) 0 }
 .row { padding-left:var(--vscode-spacing-size80,.6rem) }
 :is(summary,.row):hover { background:var(--vscode-list-hoverBackground); color:var(--vscode-list-hoverForeground,var(--vscode-foreground)) }
@@ -143,6 +145,9 @@ details[open] > summary > .codicon-chevron-right { transform:rotate(90deg) }
 }
 summary:focus,.file:focus { outline:1px solid var(--vscode-list-focusAndSelectionOutline,var(--vscode-list-focusOutline,var(--vscode-focusBorder))); outline-offset:-1px }
 .file { flex:1; display:flex; align-self:stretch; align-items:center; gap:var(--gap); min-width:0; text-align:left }
+img.file-type { width:var(--icon-size); height:var(--icon-size) }
+.problem-error { color:var(--vscode-problemsErrorIcon-foreground) }
+.problem-warning { color:var(--vscode-problemsWarningIcon-foreground) }
 .file-type { flex:0 0 var(--icon-size); text-align:center; font-size:.85em; font-weight:700; color:var(--vscode-symbolIcon-fileForeground,var(--vscode-foreground)) }
 .file-type.codicon { font-size:1.08em; font-weight:normal }
 .file-type.blue { color:var(--vscode-charts-blue) }
@@ -185,6 +190,18 @@ function element(tag, cls, text) {
   if (text) node.textContent = text;
   return node;
 }
+let folderInfo = {};
+function themedIcon(url, fallback) {
+  if (!url) return fallback;
+  const image = element('img','file-type');
+  image.alt = '';
+  image.onerror = () => image.replaceWith(fallback);
+  image.src = url;
+  return image;
+}
+function badge(severity, text) {
+  return element('span',severity === 2 ? 'problem-error' : 'problem-warning',text);
+}
 function fileIcon(name) {
   const ext = name.toLowerCase().split('.').pop();
   let icon;
@@ -215,7 +232,8 @@ function section(parent, key, title, staged, directory, count) {
   const details = element('details',folder ? 'folder' : 'group');
   const summary = element('summary','heading');
   summary.append(element('span','codicon codicon-chevron-right'));
-  if (folder) summary.append(element('span','codicon codicon-folder'));
+  const info = folderInfo[staged + '/' + directory];
+  if (folder) summary.append(themedIcon(info?.icon,element('span','codicon codicon-folder')));
   summary.append(element('span','section-title',title));
   const actions = element('span','bulk');
   function action(kind, icon, label) {
@@ -237,6 +255,7 @@ function section(parent, key, title, staged, directory, count) {
     action('stage','plus',folder ? 'Stage Changes' : 'Stage All Changes');
   }
   summary.append(actions);
+  if (folder && info?.severity) summary.append(badge(info.severity,'●'));
   if (!folder) summary.append(element('span','count',String(count)));
   const children = element('div','children');
   details.open = !collapsed.has(key);
@@ -251,7 +270,7 @@ function fileRow(file, name, directory) {
   const label = element('button','file');
   label.title = (file.oldPath ? file.oldPath + ' → ' : '') + file.path;
   label.onclick = () => send('diff',target);
-  label.append(fileIcon(name), element('span','name',name));
+  label.append(themedIcon(file.icon,fileIcon(name)), element('span','name',name));
   if (directory) label.append(element('span','dir',directory));
   row.append(label);
   const actions = [['open','go-to-file','Open File']];
@@ -267,12 +286,14 @@ function fileRow(file, name, directory) {
   const code = file.status === '?' ? 'U' : file.status === 'U' ? '!' : file.status;
   const status = element('span','status ' + (code === '!' ? 'conflict' : code),code);
   status.title = ({A:'Added', M:'Modified', D:'Deleted', '?':'Untracked', R:'Renamed', U:'Unresolved'})[file.status];
+  if (file.problems) row.append(badge(file.severity,(file.problems > 9 ? '9+' : file.problems) + ','));
   row.append(status);
   return row;
 }
-function render(files, asTree = false) {
-  const same = tree === asTree && rows.length === files.length && files.every((file,i) =>
-    ['path','status','oldPath','staged'].every(key => file[key] === rows[i][key]));
+function render(files, asTree = false, folders = {}) {
+  const same = JSON.stringify(folderInfo) === JSON.stringify(folders) && tree === asTree && rows.length === files.length && files.every((file,i) =>
+    ['path','status','oldPath','staged','icon','severity','problems'].every(key => file[key] === rows[i][key]));
+  folderInfo = folders;
   rows = files;
   tree = asTree;
   if (!same) {
@@ -399,9 +420,12 @@ function branchAction(action) {
 }
 get('commit').onclick = () => primary === 'commit' ? commitFiles('commit') : branchAction(primary);
 for (const action of ['push','sync']) get(action).onclick = () => commitFiles(action);
+get("createPatch").onclick = () => { showMenu(false); send("createPatch"); };
+get("stash").onclick = () => { showMenu(false); send("stash"); };
 get('pushOnly').onclick = () => branchAction('push');
 get('pullOnly').onclick = () => branchAction('pull');
 window.addEventListener('message', ({data}) => {
+  if (data.type === 'treeIndent') return document.documentElement.style.setProperty('--idea-tree-indent', data.indent + 'px');
   isLoading = data.isLoading === true;
   get('progress').hidden = !isLoading;
   if (isLoading || root !== data.root || branch !== data.branch) showMenu(false);
@@ -418,7 +442,7 @@ window.addEventListener('message', ({data}) => {
     selector.replaceChildren(...data.repositories.map(v => new Option(v,v)));
   selector.value = root;
   if (data.message !== undefined && message.value !== data.message) message.value = data.message;
-  render(data.files,data.tree);
+  render(data.files,data.tree,data.folders);
   for (const field of document.querySelectorAll('button,input,select,textarea')) field.disabled = isLoading;
   for (const [key,value] of Object.entries(data.options)) {
     const field = get(key);

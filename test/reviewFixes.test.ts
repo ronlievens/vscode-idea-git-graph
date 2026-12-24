@@ -52,7 +52,7 @@ test('graph reload keeps loaded pages and patch export rejects merge commits', a
   const commands = new Map<string, unknown>();
   const vscode = {
     commands: { executeCommand: async () => {}, registerCommand: (id: string, fn: unknown) => { commands.set(id, fn); return { dispose() {} }; } },
-    workspace: { isTrusted: true, fs: { writeFile: async () => { written = true; } }, registerTextDocumentContentProvider: () => ({ dispose() {} }), getConfiguration: () => ({ get: () => 20 }) },
+    workspace: { onDidChangeConfiguration: () => ({ dispose() {} }), isTrusted: true, fs: { writeFile: async () => { written = true; } }, registerTextDocumentContentProvider: () => ({ dispose() {} }), getConfiguration: () => ({ get: () => 20 }) },
     window: { createWebviewPanel: () => ({ webview: { asWebviewUri: (uri: unknown) => uri, cspSource: 'test', html: '', postMessage: async (message: any) => { if (message.type === 'state') states.push(message.state); }, onDidReceiveMessage: (fn: typeof receive) => { receive = fn; return { dispose() {} }; } }, onDidDispose() {}, onDidChangeViewState() {}, reveal() {} }), showSaveDialog: async () => 'patch', showErrorMessage: async (message: string) => { errors.push(message); }, withProgress: async (_options: unknown, task: () => unknown) => task() },
     Uri: { joinPath: (...parts: string[]) => parts.join('/') }, ViewColumn: { One: 1 }, ProgressLocation: { Window: 10 },
   };

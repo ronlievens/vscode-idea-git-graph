@@ -11,6 +11,19 @@ export interface ChangeRow {
   staged: boolean;
 }
 
+export function compareChangePaths(a: ChangeRow, b: ChangeRow) {
+  const left = a.path.split('/');
+  const right = b.path.split('/');
+  for (let i = 0; i < Math.min(left.length, right.length); i++) {
+    const leftDir = i < left.length - 1;
+    const rightDir = i < right.length - 1;
+    if (leftDir !== rightDir) return leftDir ? -1 : 1;
+    const order = left[i].localeCompare(right[i], undefined, { sensitivity: 'base' });
+    if (order) return order;
+  }
+  return 0;
+}
+
 // The index and worktree columns describe independent diffs, even for the same path.
 export function changeRows(entries: StatusEntry[]): ChangeRow[] {
   const conflicts = new Set(conflictPaths(entries));

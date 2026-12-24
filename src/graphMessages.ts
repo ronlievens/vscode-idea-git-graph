@@ -35,7 +35,7 @@ export function parseGraphMessage(raw: unknown) {
   if (!isRecord(raw)) return;
   const { type, action, hash, compare, path, target, kind, keyId, fingerprint } = raw;
   switch (type) {
-    case 'ready': case 'refresh': case 'loadMore':
+    case 'ready': case 'refresh': case 'loadMore': case 'showReflog':
       return { type } as const;
     case 'filter': {
       const filters = parseFilters(raw.filters);

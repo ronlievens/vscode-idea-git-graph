@@ -53,7 +53,7 @@ export interface LogOptions {
   caseSensitive?: boolean;
 }
 
-export interface Ref { name: string; hash: string; head: boolean; }
+export interface Ref { hasUpstream?: boolean; name: string; hash: string; head: boolean; }
 export interface StatusEntry { index: string; workingTree: string; path: string; originalPath?: string; }
 export interface FileChange { status: string; path: string; originalPath?: string; }
 interface DiffOptions { signal?: AbortSignal; patch?: boolean; }
@@ -184,11 +184,12 @@ export class GitService {
 
   /** Local branches, remote branches and tags, ordered by target commit date. */
   async refs(signal?: AbortSignal): Promise<Ref[]> {
-    const raw = await this.run(['for-each-ref', '--format=%(refname)%00%(objectname)%00%(HEAD)%00%(committerdate:unix)%00%(*committerdate:unix)%00%(*objectname)%00%(symref)%00%(*objecttype)', 'refs/heads', 'refs/remotes', 'refs/tags'], undefined, signal);
+    const raw = await this.run(['for-each-ref', '--format=%(refname)%00%(objectname)%00%(HEAD)%00%(committerdate:unix)%00%(*committerdate:unix)%00%(*objectname)%00%(symref)%00%(*objecttype)%00%(upstream:remotename)', 'refs/heads', 'refs/remotes', 'refs/tags'], undefined, signal);
     const nested: Ref[] = [];
     const items = raw.split('\n').filter(Boolean).map(line => {
-      const [name, hash, head, date, peeledDate, peeledHash, symref, peeledType] = line.split('\0');
-      const ref = { name, hash: peeledHash || hash, head: head === '*' };
+      const [name, hash, head, date, peeledDate, peeledHash, symref, peeledType, remote] = line.split('\0');
+      const ref: Ref = { name, hash: peeledHash || hash, head: head === '*' };
+      if (remote && remote !== '.') ref.hasUpstream = true;
       if (peeledType === 'tag') nested.push(ref);
       return { ref, date: Number(peeledDate || date) || 0, symref };
     });
@@ -206,12 +207,18 @@ export class GitService {
   }
 
   async reflog() {
+    let raw: string;
     try {
-      return parseReflog(await this.run(['reflog', '--no-show-signature', '-n', '200', '--format=%H%x09%gd%x09%gs%x09%cr']));
+      raw = await this.run(['reflog', '--no-show-signature', '-n', '200', '--date=relative', '--format=%H%x00%gd%x00%an%x00%gs', 'HEAD']);
     } catch (error) {
       await this.unbornHead(error);
       return [];
     }
+    const entries = parseReflog(raw);
+    if (!entries.length) return [];
+    const tips = [...new Set(entries.map(entry => entry.hash))];
+    const lost = new Set((await this.run(['rev-list', ...tips, '--not', '--branches', '--remotes', '--tags', '--'])).split('\n'));
+    return entries.map(entry => ({ ...entry, unreachable: lost.has(entry.hash) }));
   }
 
   async checkoutRecovery(hash: string, branch?: string) {
@@ -552,19 +559,21 @@ export class GitService {
     await this.run(['push', '-u', '--', remote, ref]);
   }
 
-  async pushDestination(remote?: string) {
-    const branch = (await this.run(['symbolic-ref', '--quiet', 'HEAD'])).trim();
+  async pushDestination(remote?: string, local?: string) {
+    const branch = local ? 'refs/heads/' + local : (await this.run(['symbolic-ref', '--quiet', 'HEAD'])).trim();
     if (remote) return { remote, ref: branch };
     const rows = await this.run(['for-each-ref', '--format=%(refname)%00%(upstream:remotename)%00%(upstream:remoteref)', branch]);
     const [, name, ref] = rows.split('\n').find(row => row.startsWith(branch + '\0'))?.split('\0') ?? [];
     return name && ref ? { remote: name, ref } : undefined;
   }
 
-  async pushCommit(destination: { remote: string; ref: string }) {
+  async pushCommit(destination: { remote: string; ref: string }, forceWithLeaseFrom?: string) {
+    if (forceWithLeaseFrom !== undefined) await this.validateBranch(forceWithLeaseFrom);
     if (!isArgument(destination.remote) || !(await this.remoteNames()).includes(destination.remote)
       || !destination.ref.startsWith('refs/heads/')) throw new Error(t('Invalid push destination'));
     await this.run(['check-ref-format', destination.ref]);
-    await this.run(['push', '--', destination.remote, 'HEAD:' + destination.ref]);
+    const source = forceWithLeaseFrom ? 'refs/heads/' + forceWithLeaseFrom : 'HEAD';
+    await this.run(['push', ...(forceWithLeaseFrom ? ['--force-with-lease'] : []), '--', destination.remote, source + ':' + destination.ref]);
   }
 
   async trackingBranch(): Promise<{ branch: string; upstream: string }> {
@@ -587,8 +596,13 @@ export class GitService {
     return this.integrationResult(autoStash);
   }
 
+  private async integrationTarget(target: string) {
+    const hash = await this.revision(target);
+    return /^refs\/(heads|remotes)\//.test(target) ? target : hash;
+  }
+
   async rebaseBranch(target: string, autoStash = true): Promise<'autostash-conflict' | void> {
-    await this.run(['rebase', autoStashFlag(autoStash), await this.revision(target)]);
+    await this.run(['rebase', autoStashFlag(autoStash), await this.integrationTarget(target)]);
     return this.integrationResult(autoStash);
   }
 
@@ -653,7 +667,10 @@ export class GitService {
       case 'rebase':
         await this.rebaseBranch(target);
         return;
-      case 'merge': case 'cherryPick': case 'revert': case 'reset': {
+      case 'merge':
+        await this.run(['merge', await this.integrationTarget(target)]);
+        return;
+      case 'cherryPick': case 'revert': case 'reset': {
         const hash = await this.revision(target);
         if (action === 'reset') {
           if (!extra || !['soft', 'mixed', 'hard'].includes(extra)) throw new Error(t('Invalid reset mode'));

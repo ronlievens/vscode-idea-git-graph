@@ -2,7 +2,7 @@
   "name": "idea-git-graph",
   "displayName": "%extension.displayName%",
   "description": "%extension.description%",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "publisher": "ronlievens",
   "license": "MIT",
   "repository": {
@@ -45,7 +45,7 @@
       { "command": "ideaGitGraph.context.bisectBad", "category": "IDEA Git Graph", "title": "%command.bisectBad%", "enablement": "isWorkspaceTrusted" },
       { "command": "ideaGitGraph.context.bisectSkip", "category": "IDEA Git Graph", "title": "%command.bisectSkip%", "enablement": "isWorkspaceTrusted" },
       { "command": "ideaGitGraph.context.bisectReset", "category": "IDEA Git Graph", "title": "%command.bisectReset%", "enablement": "isWorkspaceTrusted" },
-      { "command": "ideaGitGraph.showReflog", "category": "IDEA Git Graph", "title": "%command.showReflog%", "enablement": "isWorkspaceTrusted" },
+      { "command": "ideaGitGraph.showReflog", "category": "IDEA Git Graph", "title": "%command.showReflog%", "icon": "$(history)", "enablement": "isWorkspaceTrusted" },
       { "command": "ideaGitGraph.addWorktree", "category": "IDEA Git Graph", "title": "%command.addWorktree%", "enablement": "isWorkspaceTrusted" },
       { "command": "ideaGitGraph.manageRemotes", "category": "IDEA Git Graph", "title": "%command.manageRemotes%", "enablement": "isWorkspaceTrusted" },
       { "command": "ideaGitGraph.context.compareCurrent", "category": "IDEA Git Graph", "title": "%command.compareCurrent%" },
@@ -69,6 +69,8 @@
       { "command": "ideaGitGraph.context.createBranch", "category": "IDEA Git Graph", "title": "%command.createBranch%" },
       { "command": "ideaGitGraph.context.deleteBranch", "category": "IDEA Git Graph", "title": "%command.deleteBranch%" },
       { "command": "ideaGitGraph.context.deleteRemoteBranch", "category": "IDEA Git Graph", "title": "%command.deleteRemoteBranch%" },
+      { "command": "ideaGitGraph.pushForce", "category": "IDEA Git Graph", "title": "%command.pushForce%", "enablement": "isWorkspaceTrusted" },
+      { "command": "ideaGitGraph.context.pushForce", "category": "IDEA Git Graph", "title": "%command.contextPushForce%" },
       { "command": "ideaGitGraph.context.push", "category": "IDEA Git Graph", "title": "%command.push%" },
       { "command": "ideaGitGraph.context.cherryPick", "category": "IDEA Git Graph", "title": "%command.cherryPick%" },
       { "command": "ideaGitGraph.context.revert", "category": "IDEA Git Graph", "title": "%command.revert%" },
@@ -143,10 +145,8 @@
         { "command": "ideaGitGraph.refreshChangesPlus", "when": "view == ideaGitGraph.changesPlusView", "group": "navigation@1" },
         { "command": "ideaGitGraph.open", "when": "view == ideaGitGraph.changesPlusView", "group": "navigation@2" },
         { "command": "ideaGitGraph.updateProject", "when": "view == ideaGitGraph.changesPlusView", "group": "navigation@3" },
-        { "command": "ideaGitGraph.stash", "when": "view == ideaGitGraph.changesPlusView", "group": "navigation@4" },
-        { "command": "ideaGitGraph.createPatch", "when": "view == ideaGitGraph.changesPlusView", "group": "navigation@5" },
-        { "command": "ideaGitGraph.applyPatch", "when": "view == ideaGitGraph.changesPlusView", "group": "navigation@6" },
-        { "command": "ideaGitGraph.openPgpKeys", "when": "view == ideaGitGraph.changesPlusView", "group": "navigation@7" },
+        { "command": "ideaGitGraph.applyPatch", "when": "view == ideaGitGraph.changesPlusView", "group": "navigation@4" },
+        { "command": "ideaGitGraph.openPgpKeys", "when": "view == ideaGitGraph.changesPlusView", "group": "navigation@5" },
         { "command": "ideaGitGraph.changesPlusTree", "when": "view == ideaGitGraph.changesPlusView && !ideaGitGraph.changesPlusTreeView", "group": "navigation" },
         { "command": "ideaGitGraph.changesPlusList", "when": "view == ideaGitGraph.changesPlusView && ideaGitGraph.changesPlusTreeView", "group": "navigation" }
       ],
@@ -183,16 +183,16 @@
         { "command": "ideaGitGraph.explorer.remotes", "group": "6_repository@1" },
         { "command": "ideaGitGraph.explorer.clone", "group": "6_repository@2" }
       ],
+      "commandPalette": [{ "command": "ideaGitGraph.context.pushForce", "when": "false" }],
       "scm/title": [
         {
           "command": "ideaGitGraph.open",
           "group": "navigation@1"
         },
-        { "command": "ideaGitGraph.updateProject", "group": "navigation@1.5", "when": "gitOpenRepositoryCount != 0 && isWorkspaceTrusted" },
-        { "command": "ideaGitGraph.stash", "group": "navigation@2" },
-        { "command": "ideaGitGraph.applyPatch", "group": "navigation@3" },
-        { "command": "ideaGitGraph.createPatch", "group": "navigation@4" },
-        { "command": "ideaGitGraph.openPgpKeys", "group": "navigation@5", "when": "isWorkspaceTrusted" }
+        { "command": "ideaGitGraph.updateProject", "group": "navigation@1.5", "when": "scmProvider != git && gitOpenRepositoryCount != 0 && isWorkspaceTrusted" },
+        { "command": "ideaGitGraph.stash", "group": "navigation@2", "when": "scmProvider != git" },
+        { "command": "ideaGitGraph.applyPatch", "group": "navigation@3", "when": "scmProvider != git" },
+        { "command": "ideaGitGraph.openPgpKeys", "group": "navigation@5", "when": "scmProvider != git && isWorkspaceTrusted" }
       ],
       "webview/context": [
         { "command": "ideaGitGraph.context.bisectStart", "when": "webviewId == ideaGitGraph && webviewSection == commit && !bisectActive" },
@@ -209,8 +209,11 @@
         { "command": "ideaGitGraph.context.deleteRemoteBranch", "when": "webviewId == ideaGitGraph && webviewSection == branch && kind == remote" },
         { "command": "ideaGitGraph.context.fetch", "when": "webviewId == ideaGitGraph && webviewSection == branch && kind == remote" },
         { "command": "ideaGitGraph.context.pull", "when": "webviewId == ideaGitGraph && webviewSection == branch && kind == remote" },
+        { "command": "ideaGitGraph.context.pushForce", "when": "webviewId == ideaGitGraph && webviewSection == branch && kind == local && hasUpstream && isWorkspaceTrusted" },
         { "command": "ideaGitGraph.context.push", "when": "webviewId == ideaGitGraph && webviewSection == branch && kind == remote" },
         { "command": "ideaGitGraph.context.checkout", "when": "webviewId == ideaGitGraph && webviewSection == commit" },
+        { "command": "ideaGitGraph.context.merge", "when": "webviewId == ideaGitGraph && webviewSection == commit && !isHead" },
+        { "command": "ideaGitGraph.context.rebase", "when": "webviewId == ideaGitGraph && webviewSection == commit && !isHead" },
         { "command": "ideaGitGraph.context.createBranch", "when": "webviewId == ideaGitGraph && webviewSection == commit" },
         { "command": "ideaGitGraph.context.createTag", "when": "webviewId == ideaGitGraph && webviewSection == commit" },
         { "command": "ideaGitGraph.context.cherryPick", "when": "webviewId == ideaGitGraph && webviewSection == commit" },

@@ -5,7 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { GitService } from '../src/gitService';
-import { checkoutRef, sidebarRef } from '../src/refCheckout';
+import { checkoutRef, commitCheckoutTarget, sidebarRef } from '../src/refCheckout';
 
 test('sidebar checkout uses named branches, explicit tracking and qualified tags', async t => {
   const cwd = await mkdtemp(join(tmpdir(), 'graph-checkout-'));
@@ -65,4 +65,28 @@ test('sidebar checkout uses named branches, explicit tracking and qualified tags
     ['checkout', '-b', 'alternate', '--track', 'refs/remotes/origin/team/topic']
   ]);
   assert.ok(!commands.flat().some(arg => /^[a-f0-9]{7,40}$/i.test(arg)));
+});
+
+test('commit checkout resolves unique tips and offers locals, remotes, then detached HEAD', async () => {
+  const hash = 'a'.repeat(40);
+  const local = 'refs/heads/topic', remote = 'refs/remotes/origin/topic';
+  const git = new GitService('.');
+  const refs = [{ name: 'refs/tags/v1', hash, head: false }, { name: local, hash: 'b'.repeat(40), head: false }];
+  git.refs = async () => refs;
+  const resolve = (index?: number) => commitCheckoutTarget({
+    showQuickPick: async (items: { target: string }[]) => {
+      assert.ok(index !== undefined);
+      return items[index];
+    }
+  } as unknown as typeof import('vscode').window, git, hash);
+  assert.equal(await resolve(), hash);
+  refs.push({ name: remote, hash, head: false });
+  assert.equal(await resolve(), remote);
+  refs.push({ name: local, hash, head: false });
+  assert.equal(await resolve(0), local);
+  assert.equal(await resolve(1), remote);
+  assert.equal(await resolve(2), hash);
+  assert.equal(await resolve(-1), undefined);
+  refs.splice(2, 1);
+  assert.equal(await resolve(), local);
 });

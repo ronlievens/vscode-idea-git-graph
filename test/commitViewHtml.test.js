@@ -101,6 +101,14 @@ test('Changes Plus selects Commit or Amend before Publish Branch and Sync Change
     assert.equal(nodes.more.hidden, false);
     assert.equal(nodes.more.disabled, false);
     assert.equal(nodes.commitActions.hidden, false);
+    nodes.more.click();
+    nodes.createPatch.click();
+    assert.equal(nodes.menu.hidden, true);
+    assert.deepEqual({...sent.at(-1)}, {type:"createPatch", root:"/repo"});
+    nodes.more.click();
+    nodes.stash.click();
+    assert.equal(nodes.menu.hidden, true);
+    assert.deepEqual({...sent.at(-1)}, {type:"stash", root:"/repo"});
   }
   update({options:{amend:true}});
   assert.equal(nodes.verb.textContent, 'Amend');
@@ -266,4 +274,20 @@ test('split menu shares Amend, keeps staged and unstaged actions separate and se
   assert.deepEqual(groupTitles([files[0]]), ['Staged Changes']);
   assert.deepEqual(groupTitles([files[1]]), ['Changes']);
   assert.deepEqual(groupTitles([]), []);
+});
+
+test('Changes Plus refreshes themed icons and problem badges without a Git change', () => {
+  const {nodes, receive} = webview();
+  const file = {path:'src/file.ts',status:'M',staged:false};
+  const data = {root:'/repo',repositories:['/repo'],tree:true,options:{},files:[file]};
+  receive({data});
+  receive({data:{...data, files:[{...file,icon:'file.svg',severity:2,problems:1}],
+    folders:{'false/src':{icon:'folder.svg',severity:2}}}});
+  const folder = nodes.files.children[0].children[0].children[1].children[0];
+  assert.equal(folder.children[0].children[1].src,'folder.svg');
+  assert.equal(folder.children[0].children.at(-1).textContent,'●');
+  const row = folder.children[1].children[0];
+  assert.equal(row.children[0].children[0].src,'file.svg');
+  assert.equal(row.children.at(-2).textContent,'1,');
+  assert.equal(row.children.at(-1).textContent,'M');
 });

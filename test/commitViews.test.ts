@@ -76,9 +76,10 @@ test('Changes Plus mirrors Git status, keeps cancelled drafts and checks only se
         this.value = edits[0];
       }
     },
-    Uri: {from:(uri:unknown) => uri, joinPath: (base: {fsPath:string}, ...parts:string[]) => uri(join(base.fsPath,...parts))},
+    Uri: {file:uri, from:(uri:unknown) => uri, joinPath: (base: {fsPath:string}, ...parts:string[]) => uri(join(base.fsPath,...parts))},
     ConfigurationTarget:{Workspace:2},
-    workspace: { isTrusted:true, fs: { async delete(file: {fsPath:string}, options: unknown) {
+    languages: { getDiagnostics: () => [], onDidChangeDiagnostics: () => disposable },
+    workspace: { onDidChangeConfiguration: () => disposable, isTrusted:true, fs: { async delete(file: {fsPath:string}, options: unknown) {
         assert.deepEqual(options, { recursive:false, useTrash:true });
         await rm(file.fsPath);
       } }, workspaceFolders:[{}], textDocuments:[],

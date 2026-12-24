@@ -123,6 +123,23 @@ test('explorer search filters branch and tag names without changing the commit f
   assert.equal(all().filter(node => node.classList.contains('ref-row')).length, 4);
 });
 
+test('a single worktree is shown directly below Stashes', () => {
+  const { send, all } = setup();
+  send({ type: 'state', state: { refs: { stashes: ['stash@{0}: WIP'], worktrees: [{ path: '/repo', branch: 'main' }], submodules: [{ path: 'lib', status: ' ', hash: 'abc' }] } } });
+  const headings = all().filter(node => node.classList.contains('group-heading')).map(node => node.children[0].textContent);
+  assert.equal(headings.indexOf('Worktrees'), headings.indexOf('Stashes') + 1);
+});
+
+test('empty optional sections disappear on refresh', () => {
+  const { send, all } = setup();
+  const update = refs => send({ type: 'state', state: { refs } });
+  const headings = () => all().filter(node => node.classList.contains('ref-group')).map(node => node.children[0].children[0].textContent);
+  update({ tags: ['v1'], stashes: ['stash@{0}'], worktrees: [{ path: '/other', branch: 'dev' }] });
+  assert.deepEqual(headings(), ['Local', 'Remote', 'Tags', 'Stashes', 'Worktrees']);
+  update({ tags: [], stashes: [], worktrees: [] });
+  assert.deepEqual(headings(), ['Local', 'Remote']);
+});
+
 test('stash creation is not shown in the branch panel', () => {
   const { send, all } = setup();
   send({ type: 'state', state: { refs: { local: [], remote: [], tags: [], stashes: [] }, dirty: true } });
@@ -385,4 +402,32 @@ test('bisect marks, context menus and focused result follow graph state', () => 
   send({type:'state', state:{commits:[{hash:'abc',parents:[]}], bisectActive:false}});
   assert.equal(byClass('bisect-bad'), undefined);
   assert.equal(JSON.parse(byClass('commit-row').attributes['data-vscode-context']).bisectActive, false);
+});
+
+test('segment colors follow merge edges and change at a shared base', () => {
+  const { send, all } = setup();
+  send({ type: 'state', state: { commits: [
+    { hash: 'merge', parents: ['a', 'b'] },
+    { hash: 'a', parents: ['base'] },
+    { hash: 'b', parents: ['base'], refs: ['refs/heads/topic'] },
+    { hash: 'base', parents: ['root'] },
+    { hash: 'root', parents: [] }
+  ] } });
+  const dots = all().filter(node => node.tag === 'circle').map(node => node.attributes.fill);
+  const edges = all().filter(node => node.tag === 'path');
+  assert.equal(edges[0].attributes.stroke, dots[1]);
+  assert.equal(edges[1].attributes.stroke, dots[2]);
+  assert.notEqual(dots[1], dots[2]);
+  assert.notEqual(dots[1], dots[3]);
+  assert.equal(dots[3], dots[4]);
+});
+
+test('one badge combines synced branches and retains tags in the tooltip', () => {
+  const { send, all, byClass } = setup();
+  const refs = ['refs/heads/feature/next', 'refs/remotes/origin/feature/next', 'refs/tags/v1'];
+  send({ type: 'state', state: { commits: [{ hash: 'tip', refs }] } });
+  assert.equal(all().filter(node => node.classList.contains('commit-refs')).length, 1);
+  assert.equal(byClass('ref-name-text').textContent, 'origin & feature/next');
+  assert.equal(byClass('commit-refs').title, refs.join('\n'));
+  assert.ok(byClass('codicon-tag'));
 });

@@ -9,8 +9,8 @@ import { parseReflog } from '../src/repositoryInfo';
 
 test('reflog keeps selectors, age and tabs inside subjects', () => {
   const hash = 'b'.repeat(40);
-  assert.deepEqual(parseReflog(hash + '\tHEAD@{1}\treset: moving\tto HEAD~\t1 day ago\ninvalid\n'),
-    [{hash, selector:'HEAD@{1}', subject:'reset: moving\tto HEAD~', age:'1 day ago'}]);
+  assert.deepEqual(parseReflog(hash + '\0HEAD@{1 day ago}\0Test\0reset: moving\tto HEAD~\ninvalid\n'),
+    [{hash, selector:'HEAD@{0}', author:'Test', action:'reset', subject:'reset: moving\tto HEAD~', age:'1 day ago'}]);
 });
 
 test('recover a reset commit detached and on a new branch by immutable hash', async ctx => {
@@ -24,6 +24,10 @@ test('recover a reset commit detached and on a new branch by immutable hash', as
   run('reset','--hard','HEAD~');
   const entry = (await git.reflog()).find(e => e.hash === lost)!;
   assert.equal(entry.subject,'commit: lost');
+  assert.equal(entry.unreachable, true);
+  assert.equal(entry.author, 'Test');
+  run('tag', '--no-sign', 'saved', lost);
+  assert.equal((await git.reflog()).find(e => e.hash === lost)?.unreachable, false);
   await git.checkoutRecovery(entry.hash);
   assert.equal(run('branch','--show-current'),'');
   await git.checkoutRecovery(entry.hash,'recovered');

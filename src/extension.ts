@@ -6,11 +6,12 @@ import { registerCommitViews } from './commitViews';
 import { showReflog } from './reflog';
 import { worktreeAction } from './worktrees';
 import { registerOperationIndicator } from './operationIndicator';
+import { syncTreeIndent } from './treeIndent';
 import * as vscode from 'vscode';
 import { GitService, Commit, Ref } from './gitService';
 import { errorMessage, getGitRepositories, getGitRepository, GitRepository } from './gitApi';
 import { runCommitActionWorkflow } from './commitActions';
-import { checkoutRef, sidebarRef } from './refCheckout';
+import { checkoutRef, commitCheckoutTarget, sidebarRef } from './refCheckout';
 import { createRefActions } from './refActions';
 import { createFileActions, FileAction } from './fileActions';
 import { registerExplorerActions } from './explorerActions';
@@ -23,7 +24,8 @@ import { tagSignatures } from './tagSignatures';
 import { externalKey, GpgMissingError, gpgAvailable, gpgMissingMessage, isKeyId } from './keyImport';
 import { createPgpKeysPanel } from './pgpKeysPanel';
 import { KeyMessage, deletePublicKey, manageExternalKeys, importKeyWorkflow, trustKeyWorkflow } from './keyWorkflows';
-import { sep } from 'node:path';
+import { realpath } from 'node:fs/promises';
+import { relative, sep } from 'node:path';
 import { revisionScheme, revisionUri } from './revisionUri';
 
 const patchFilters = { Patch: ['patch', 'diff'] };
@@ -85,6 +87,20 @@ async function applyPatchFile(repository: GitRepository): Promise<void> {
   void vscode.window.showInformationMessage(t('Patch applied.'));
 }
 
+async function openComparison(git: GitService, hash: string, base: string) {
+  const diff = await git.diff(hash, base, { patch: false });
+  if (!diff.files.length) {
+    void vscode.window.showInformationMessage(t('No differences between these revisions.'));
+    return;
+  }
+  const resources = diff.files.map(file => [
+    vscode.Uri.joinPath(vscode.Uri.file(git.repository), file.path),
+    revisionUri(vscode.Uri, git.repository, file.status.startsWith('A') ? '' : base, file.originalPath || file.path),
+    revisionUri(vscode.Uri, git.repository, file.status.startsWith('D') ? '' : hash, file.path)
+  ]);
+  await vscode.commands.executeCommand('vscode.changes', t('Changes ({0} ↔ {1})', base.slice(0, 7), hash.slice(0, 7)), resources);
+}
+
 export function activate(context: vscode.ExtensionContext): void {
   registerBranchCompare(context);
   registerEditorBlame(context);
@@ -113,16 +129,41 @@ export function activate(context: vscode.ExtensionContext): void {
   }
   registerCommitViews(context, refreshRepository);
   function repositoryCommand(id: string, run: (git: GitService, refresh: () => Promise<void>) => Promise<unknown>) {
-    context.subscriptions.push(vscode.commands.registerCommand('ideaGitGraph.' + id, async () => {
+    context.subscriptions.push(vscode.commands.registerCommand('ideaGitGraph.' + id, async (source?: vscode.SourceControl) => {
       try {
         if (!vscode.workspace.isTrusted) throw new Error(t('Workspace trust is required'));
-        const repo = service ? await getGitRepository(service.repository) : await pickRepository();
+        const root = source?.rootUri?.fsPath || service?.repository;
+        const repo = root ? await getGitRepository(root) : await pickRepository();
         if (!repo) return;
         await run(new GitService(repo.rootUri.fsPath), () => refreshRepository(repo));
       } catch (error) { void vscode.window.showErrorMessage(errorMessage(error)); }
     }));
   }
-  repositoryCommand('showReflog', showReflog);
+  async function pushForce(repo: GitRepository, selected?: string) {
+    const git = new GitService(repo.rootUri.fsPath);
+    const branch = selected ?? (await git.trackingBranch()).branch;
+    const dest = branch && await git.pushDestination(undefined, branch);
+    if (!dest || dest.remote === '.') throw new Error(t('Select a local branch with a remote upstream.'));
+    const target = dest.ref.slice('refs/heads/'.length);
+    const config = vscode.workspace.getConfiguration('git', repo.rootUri);
+    const protectedBranches = config.get<string[]>('branchProtection', []);
+    if (protectedBranches.includes(branch) || protectedBranches.includes(target)) throw new Error(t('Cannot force push a protected branch.'));
+    const button = t('Force Push');
+    if (config.get('confirmForcePush', true) && await vscode.window.showWarningMessage(
+      t('Force push {0} to {1}/{2}?', branch, dest.remote, target),
+      { modal: true, detail: t('This can remove commits from the remote branch.') }, button) !== button) return;
+    try {
+      await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: button }, () => git.pushCommit(dest, branch));
+    } finally { await refreshRepository(repo); }
+  }
+  context.subscriptions.push(vscode.commands.registerCommand('ideaGitGraph.pushForce', async (source?: vscode.SourceControl) => {
+    if (!vscode.workspace.isTrusted) return;
+    try {
+      const repo = source?.rootUri ? await getGitRepository(source.rootUri.fsPath) : await pickRepository();
+      if (repo) await pushForce(repo);
+    } catch (error) { void vscode.window.showErrorMessage(errorMessage(error)); }
+  }));
+  repositoryCommand('showReflog', (git, refresh) => showReflog(git, refresh, openComparison));
   repositoryCommand('addWorktree', worktreeAction);
   repositoryCommand('manageRemotes', (git, refresh) => createRefActions(git, refresh).run('remoteManage'));
   context.subscriptions.push({ dispose: () => panel?.dispose() });
@@ -169,10 +210,11 @@ export function activate(context: vscode.ExtensionContext): void {
       return new GitService(repo.rootUri.fsPath).content(data.revision, data.path);
     }
   });
-  context.subscriptions.push(vscode.commands.registerCommand('ideaGitGraph.stash', async () => {
+  context.subscriptions.push(vscode.commands.registerCommand('ideaGitGraph.stash', async (source?: vscode.SourceControl) => {
     if (!vscode.workspace.isTrusted) { void vscode.window.showWarningMessage(t('IDEA Git requires a trusted workspace.')); return; }
     try {
-      const repository = await pickRepository();
+      if (source && !source.rootUri) return;
+      const repository = source?.rootUri ? await getGitRepository(source.rootUri.fsPath) : await pickRepository();
       if (!repository) return;
       await createRefActions(new GitService(repository.rootUri.fsPath), () => { updateIndicator(repository); return repository.status(); }).run('stash');
     } catch (error) { void vscode.window.showErrorMessage(t('Cannot open Git repository: {0}', String(error))); }
@@ -192,10 +234,11 @@ export function activate(context: vscode.ExtensionContext): void {
     } catch (error) { void vscode.window.showErrorMessage(t('Cannot update project: {0}', errorMessage(error))); }
   }));
   for (const [command, run] of [['applyPatch', applyPatchFile], ['createPatch', createChangesPatch]] as const) {
-    context.subscriptions.push(vscode.commands.registerCommand(`ideaGitGraph.${command}`, async () => {
+    context.subscriptions.push(vscode.commands.registerCommand(`ideaGitGraph.${command}`, async (source?: vscode.SourceControl) => {
       if (!vscode.workspace.isTrusted) { void vscode.window.showWarningMessage(t('IDEA Git requires a trusted workspace.')); return; }
       try {
-        const repository = await pickRepository();
+        const repository = command === 'createPatch' && source?.rootUri
+          ? await getGitRepository(source.rootUri.fsPath) : await pickRepository();
         if (!repository) return;
         try { await run(repository); }
         finally {
@@ -251,12 +294,15 @@ export function activate(context: vscode.ExtensionContext): void {
       const submodules = (selectedRepository.state.submodules ?? []).map(({ path, name }) => ({ path, description: name, status: '' }));
       const head = allRefs.find(ref => ref.head);
       const byHash = new Map<string, string[]>();
-      const tree = { worktrees, submodules, head: head ? short(head.name) : '', local: [] as string[], remote: [] as string[], tags: [] as string[], stashes };
+      const root = worktrees.length ? await realpath(git.repository).catch(() => git.repository) : git.repository;
+      const visibleWorktrees = worktrees.filter(tree => relative(root, tree.path) !== '');
+      const tree = { worktrees: visibleWorktrees, submodules, head: head ? short(head.name) : '', local: [] as string[], tracked: [] as string[], remote: [] as string[], tags: [] as string[], stashes };
       for (const ref of allRefs) {
         const name = short(ref.name);
         const names = byHash.get(ref.hash) ?? [];
-        names.push(name);
+        names.push(ref.name);
         byHash.set(ref.hash, names);
+        if (ref.hasUpstream) tree.tracked.push(name);
         if (ref.name.startsWith('refs/heads/')) tree.local.push(name);
         else if (ref.name.startsWith('refs/remotes/')) tree.remote.push(name);
         else if (ref.name.startsWith('refs/tags/')) tree.tags.push(name);
@@ -363,6 +409,7 @@ export function activate(context: vscode.ExtensionContext): void {
       }, 200);
     });
     const panelDisposables: vscode.Disposable[] = [repositoryListener, viewListener];
+    syncTreeIndent(currentPanel.webview, panelDisposables);
     currentPanel.onDidDispose(() => {
       finishReveal(false);
       logRequest?.abort();
@@ -409,6 +456,7 @@ export function activate(context: vscode.ExtensionContext): void {
           if (message.type === 'ready') await send({ type: 'init' });
           await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: t('Loading Git history') }, () => load());
         }
+        else if (message.type === 'showReflog') await showReflog(git, refresh, openComparison);
         else if (message.type === 'worktree') {
           await worktreeAction(git, refresh, message.path);
         }
@@ -485,13 +533,7 @@ export function activate(context: vscode.ExtensionContext): void {
           await vscode.commands.executeCommand('vscode.diff', revisionUri(vscode.Uri, git.repository, file.status.startsWith('A') ? '' : base, file.originalPath || file.path), revisionUri(vscode.Uri, git.repository, file.status.startsWith('D') ? '' : detail.hash, file.path), `${file.path} (${base.slice(0, 7) || t('empty')} ↔ ${detail.hash.slice(0, 7)})`);
         } else if (message.type === 'multiDiff') {
           const { hash, compare: base } = message;
-          const diff = await git.diff(hash, base, { patch: false });
-          const resources = diff.files.map(file => [
-            vscode.Uri.joinPath(vscode.Uri.file(git.repository), file.path),
-            revisionUri(vscode.Uri, git.repository, file.status.startsWith('A') ? '' : base, file.originalPath || file.path),
-            revisionUri(vscode.Uri, git.repository, file.status.startsWith('D') ? '' : hash, file.path)
-          ]);
-          await vscode.commands.executeCommand('vscode.changes', t('Changes ({0} ↔ {1})', base.slice(0, 7), hash.slice(0, 7)), resources);
+          await openComparison(git, hash, base);
         } else if (message.type === 'multiAction') {
           if (message.action === 'copyRevisions') {
             await vscode.env.clipboard.writeText(message.hashes.join('\n'));
@@ -504,14 +546,23 @@ export function activate(context: vscode.ExtensionContext): void {
             finally { await refresh(); }
           }
         } else if (message.type === 'action') {
-          if (message.action === 'checkout' && message.kind !== undefined) {
-            const ref = sidebarRef(message.kind, message.target);
+          if (message.action === 'checkout') {
+            if (message.kind === undefined && !isHash(message.target)) return;
+            const target = message.kind === undefined
+              ? await commitCheckoutTarget(vscode.window, git, message.target)
+              : sidebarRef(message.kind, message.target);
+            if (!target) return;
             const proceed = t('Continue');
+            const name = target.replace(/^refs\/[^/]+\//, '');
             const prompt = message.kind === 'tags'
-              ? t('Check out tag {0}? This will detach HEAD.', message.target)
-              : t('Check out branch {0}?', message.target);
+              ? t('Check out tag {0}? This will detach HEAD.', name)
+              : target.startsWith('refs/') ? t('Check out branch {0}?', name)
+              : t('Check out commit {0}? This will detach HEAD.', target.slice(0, 8));
             if (await vscode.window.showWarningMessage(prompt, { modal: true }, proceed) !== proceed) return;
-            try { await checkoutRef(vscode.window, git, ref); }
+            try {
+              if (target.startsWith('refs/')) await checkoutRef(vscode.window, git, target);
+              else await git.action('checkout', target);
+            }
             finally { await refresh(); }
             return;
           }
@@ -533,7 +584,7 @@ export function activate(context: vscode.ExtensionContext): void {
           }
           if (message.action !== 'createBranch') {
             const proceed = t('Continue');
-            const confirm = await vscode.window.showWarningMessage(message.target ? t('Run {0} on {1}?', message.action, message.target) : t('Run {0}?', message.action), { modal: true }, proceed);
+            const confirm = await vscode.window.showWarningMessage(message.target ? t('Run {0} on {1}?', message.action, message.target.replace(/^refs\/(heads|remotes)\//, '')) : t('Run {0}?', message.action), { modal: true }, proceed);
             if (confirm !== proceed) return;
           }
           const run = (option = extra) => vscode.window.withProgress(
@@ -573,13 +624,22 @@ export function activate(context: vscode.ExtensionContext): void {
       });
       panelDisposables.push(disposable);
     }
+    const forceCommand = vscode.commands.registerCommand('ideaGitGraph.context.pushForce', async (data?: { kind?: string; target?: string }) => {
+      if (!vscode.workspace.isTrusted || data?.kind !== 'local' || !data.target) return;
+      try { await pushForce(selectedRepository, data.target); }
+      catch (error) { void vscode.window.showErrorMessage(errorMessage(error)); }
+    });
+    panelDisposables.push(forceCommand);
     const actions = ['compareCurrent', 'checkout', 'merge', 'rebase', 'createBranch', 'deleteBranch', ...commitActions, ...refActions];
     for (const action of actions) {
-      const disposable = vscode.commands.registerCommand(`ideaGitGraph.context.${action}`, (data: { target?: string; hash?: string; kind?: string; webviewSection?: string }) => {
+      const disposable = vscode.commands.registerCommand(`ideaGitGraph.context.${action}`, (data: { target?: string; hash?: string; branchName?: string; kind?: string; webviewSection?: string }) => {
         if (action === 'compareCurrent') return handleMessage({ type: action, target: data?.target, kind: data?.kind });
         if (action === 'amendHead') {
           if (!data?.hash) return;
           return handleMessage({ type: 'action', action, target: data.hash });
+        }
+        if ((action === 'merge' || action === 'rebase') && data?.webviewSection === 'commit') {
+          return handleMessage({ type: 'action', action, target: data.branchName ?? data.hash });
         }
         if (action === 'checkout' && data?.webviewSection !== 'commit') {
           if (!data?.target || !data.kind) return;

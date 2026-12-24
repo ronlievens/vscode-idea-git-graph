@@ -3,33 +3,60 @@ import { runCommitActionWorkflow } from './commitActions';
 import { GitService } from './gitService';
 import { t } from './l10n';
 
-export async function showReflog(git: GitService, refresh: () => Promise<void>) {
+export async function showReflog(git: GitService, refresh: () => Promise<void>,
+  compare: (git: GitService, hash: string, base: string) => Promise<void>) {
   const entries = await git.reflog();
   if (!entries.length) {
     void vscode.window.showInformationMessage(t('No reflog entries found.'));
     return;
   }
-  const pick = await vscode.window.showQuickPick(entries.map(entry => ({
-    label: entry.selector + '  ' + entry.subject,
-    description: entry.age,
-    detail: entry.hash,
-    hash: entry.hash
-  })), { title: t('Reflog · {0}', git.repository), matchOnDetail: true });
+  const diff = { iconPath: new vscode.ThemeIcon('diff'), tooltip: t('Compare with Current (HEAD)') };
+  const branch = { iconPath: new vscode.ThemeIcon('git-branch'), tooltip: t('Create Branch Here...') };
+  const buttons = [diff, branch];
+  const items = entries.map(entry => ({
+    label: '$(git-commit) ' + entry.selector + '  [' + entry.action + ']  ' + entry.subject.replace(/^[^:]+: /, ''),
+    description: [entry.hash.slice(0, 8), entry.age, entry.author].join(' · '),
+    detail: (entry.unreachable ? '$(warning) ' + t('Unreachable') + ' · ' : '') + entry.subject,
+    hash: entry.hash,
+    buttons
+  }));
+  type Item = typeof items[number];
+  const picker = vscode.window.createQuickPick<Item>();
+  picker.title = t('Reflog · {0}', git.repository);
+  picker.matchOnDetail = picker.matchOnDescription = true;
+  picker.items = items;
+  const pick = await new Promise<{ item: Item, action?: 'compare' | 'create' } | undefined>(resolve => {
+    picker.onDidAccept(() => {
+      const item = picker.selectedItems[0];
+      if (item) resolve({ item });
+    });
+    picker.onDidTriggerItemButton(({ item, button }) => resolve({ item, action: button === diff ? 'compare' : 'create' }));
+    picker.onDidHide(() => resolve(undefined));
+    picker.show();
+  });
+  picker.dispose();
   if (!pick) return;
-  const selected = await vscode.window.showQuickPick([
-    { label: t('Checkout Detached'), action: 'checkout' },
-    { label: t('Create Branch Here...'), action: 'create' },
+  const action = pick.action ?? (await vscode.window.showQuickPick([
+    { label: branch.tooltip, action: 'create' },
+    { label: t('Compare with Current'), action: 'compare' },
     { label: t('Cherry-Pick'), action: 'cherryPick' },
-    { label: t('Reset Current Branch Here...'), action: 'reset' }
-  ], { title: pick.label });
-  if (!selected) return;
-  const action = selected.action;
+    { label: t('Checkout Detached'), action: 'checkout' },
+    { label: t('Reset (Soft / Mixed / Hard)...'), action: 'reset' }
+  ], { title: pick.item.label }))?.action;
+  if (!action) return;
+  if (action === 'compare') return compare(git, pick.item.hash, await git.revision('HEAD'));
   const name = action === 'create' ? await vscode.window.showInputBox({ prompt: t('New branch name') }) : undefined;
   if (action === 'create' && !name) return;
+  if ((await git.status()).length) {
+    const proceed = t('Continue');
+    if (await vscode.window.showWarningMessage(
+      t('You have uncommitted changes. Commit or stash them first to avoid conflicts or data loss.'),
+      { modal: true }, proceed) !== proceed) return;
+  }
   // Use the captured hash even if the reflog shifts while the picker is open.
   try {
     if (action === 'reset' || action === 'cherryPick') {
-      await runCommitActionWorkflow(git.repository, action, pick.hash);
-    } else await git.checkoutRecovery(pick.hash, name);
+      await runCommitActionWorkflow(git.repository, action, pick.item.hash, ['soft', 'mixed', 'hard']);
+    } else await git.checkoutRecovery(pick.item.hash, name);
   } finally { await refresh(); }
 }

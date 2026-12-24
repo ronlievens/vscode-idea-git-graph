@@ -239,7 +239,8 @@ export async function commitMessages(repository: string, hashes: string[]): Prom
 }
 
 /** Host entry point. Returns false when a prompt is cancelled. */
-export async function runCommitActionWorkflow(repository: string, type: CommitAction['type'], target: string | string[]): Promise<boolean> {
+export async function runCommitActionWorkflow(repository: string, type: CommitAction['type'], target: string | string[],
+  resetModes = ['soft', 'mixed', 'hard', 'keep']): Promise<boolean> {
   const vscode = require('vscode') as typeof import('vscode');
   const pick = async (choices: readonly string[], placeHolder: string) => vscode.window.showQuickPick([...choices], { placeHolder });
   let action: CommitAction;
@@ -273,7 +274,7 @@ export async function runCommitActionWorkflow(repository: string, type: CommitAc
     }
     action = { type, upstream, steps };
   } else if (type === 'reset') {
-    const mode = await pick(['soft', 'mixed', 'hard', 'keep'], t('Reset mode'));
+    const mode = await pick(resetModes, t('Reset mode'));
     if (!mode) return false;
     action = { type, target, mode: mode as 'soft' | 'mixed' | 'hard' | 'keep' };
   } else if (type === 'fixup' || type === 'squash') {

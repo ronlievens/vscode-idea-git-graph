@@ -1,240 +1,268 @@
-# IDEA Git Graph
+# IDEA Git Graph for VS Code
 
-IDEA Git Graph brings an IntelliJ IDEA-inspired Git log to Visual Studio Code. Browse branches and commits, inspect changes, compare revisions, and run common Git actions without leaving the editor.
+Follow a change from a line of code to the commit that introduced it, compare branches, and prepare your next commit without leaving VS Code. IDEA Git Graph brings IntelliJ IDEA–style Git workflows to the editor with native VS Code theme colors, fonts, and icons.
 
-## Requirements
+- **Git Graph** puts branches, commit history, and changed files side by side.
+- **Changes Plus** brings staging, commit checks, signing, and publishing into Source Control.
+- **History and recovery tools** let you rewrite local commits, find regressions, and recover a lost branch tip.
+- **The three-way merge tool** lets you resolve conflicts and stage the result one file at a time.
 
-- Visual Studio Code 1.85 or later.
-- Git installed and available on your `PATH`.
-- The built-in VS Code Git extension enabled.
-- A trusted workspace containing a local Git repository.
-- Optional for PGP key management and verification, a local GnuPG (`gpg`) installation. The extension respects Git’s `gpg.openpgp.program` and `gpg.program` settings and checks the bundled Git for Windows executable if needed.
-
-Remote operations may require Git credentials or SSH authentication. Configure your Git author name and email before creating commits.
-
-## Git operation indicator
-
-A warning appears at the bottom left of the VS Code status bar during a rebase, cherry-pick, merge, or revert. It shows the rebase step when available. Unresolved conflicts turn the indicator red. If there is no operation marker, for example after applying a stash, it shows the conflict count. The indicator disappears when the operation ends and all conflicts are resolved. Ordinary staged and unstaged changes leave it hidden.
-
-Click the indicator and choose **Conflicts Dashboard** to see unresolved files and track files resolved during this session. Choose **Open in 3-Way Merge Tool** to jump directly to a conflict.
-
-### Resolving conflicts
-
-The editor reads the Git index. **Yours** is stage 2, **Theirs** is stage 3, and **Result** starts with the stage 1 base plus identical changes. Add/add conflicts start with an empty base. During a rebase, Git treats the branch being rebased onto as ours and the replayed commit as theirs.
-
-- Use **Apply All Non-Conflicting** or **Left** and **Right** to accept independent changes. Press **F7** or **Shift+F7** to jump between conflicts.
-- Choose **>>** or **<<** to accept a side. **×** keeps the current result for that hunk, dismissing both alternatives in a conflict. Use **↶** to restore a hunk or edit the center pane directly. Undo and redo are available in the toolbar.
-- Review the result before choosing **Apply & Stage**. This replaces the working file and stages it. The editor warns about remaining decisions or conflict markers. It starts from the index, so preserve any manual working-file edits you want to keep before opening it.
-- After staging, choose **Continue** to resume the operation. **Skip** drops the current step during rebase, cherry-pick or revert. **Abort** cancels the operation. Skip and Abort ask for confirmation.
-
-## Installation
-
-To install a packaged `.vsix`, open the Extensions view, select **...** > **Install from VSIX...**, and choose the package. Alternatively:
-
-```sh
-code --install-extension path/to/idea-git-graph-1.0.0.vsix
-```
-
-See [Development](#development) to build and run the extension from source.
+[Get started](#getting-started) · [Graph](#commit-graph-and-navigation) · [Branches](#branches-tags-and-worktrees) · [Committing](#changes-plus-and-committing) · [Recovery](#history-editing-and-recovery) · [Diffs and patches](#diffs-file-history-and-patches) · [Merge](#resolve-conflicts-with-the-three-way-merge-tool) · [Signing](#signing-and-verification) · [Commands](#commands-and-keyboard-shortcuts) · [Settings](#extension-settings)
 
 ## Getting started
 
-1. Open a trusted folder containing a Git repository.
-2. Open **Source Control** and select the **Git Graph** icon in its title bar, or run **Git Graph** from the Command Palette.
-3. Select a commit to inspect its message, author, signature status and changed files.
-4. Select a changed file to open its diff in VS Code. Right-click a branch, commit, tag, stash or file for available actions.
-5. Use **Load more commits** to fetch another page. Refresh Source Control after external changes if the graph needs updating.
+1. Use VS Code 1.85 or later with the built-in **Git** extension enabled and Git on your `PATH`.
+2. In **Extensions**, search for `@id:ronlievens.idea-git-graph` and select **Install**. If you have a packaged extension, choose **Extensions → … → Install from VSIX…** and select the `.vsix` file.
+3. Open a local Git repository. Grant workspace trust if you trust its contents.
+4. Open **Source Control** and click **Git Graph** in the toolbar, or run **IDEA Git Graph: Git Graph** from the Command Palette. Choose a repository if prompted.
+5. Select a commit, then click a changed file to open its diff.
 
-The graph has three main areas: branches and other refs on the left, the commit graph in the middle, and commit details and changed files on the right. The interface follows the active VS Code theme.
+**Optional sidebar setup.** To use Changes Plus exclusively, right-click a view heading in Source Control and uncheck **Changes**. Leave **Changes Plus** checked and keep the built-in Git extension enabled. Use the same menu to restore the view.
 
-![Git Graph alongside the VS Code Source Control view](images/git-graph.png)
+![Git Graph overview](assets/screenshots/git-graph-overview.png)
 
-## Browsing branches and commits
+*The graph is filtered to master while linux-7.3.y remains checked out. The right pane shows the selected merge commit.*
 
-The left pane groups local branches, remote branches, tags and stashes. Branch names containing `/` appear in expandable folders. Use the branch search field to find a ref; select a branch to filter the log. Toggle the star to mark a branch as a favorite; favorites are stored per repository.
+## Commit graph and navigation
 
-Use the log's text or hash search and the **Branch**, **User**, **Date** and **Paths** filters to narrow the history. Dates in the list are relative, with the exact timestamp available on hover. The author filter draws its choices from loaded commits. Commit rows are virtualized and history is loaded in pages. Changing a filter cancels the previous history query and reuses the loaded branches, tags and stashes.
+### Find a commit
 
-Select a commit to see its details and expand or collapse directories in the changed-files tree. Signature information is shown when available from Git; verification depends on the local Git and signing configuration. Unsigned commits show no signature row. **Unverified (missing key)** means it is signed but cannot be checked (for example, the public key or `gpg.ssh.allowedSignersFile` is missing); **Signed (untrusted key)** means the signature is valid but the key is not trusted.
+| Control | How to use it |
+| --- | --- |
+| **Branch or tag** | Narrow the sidebar. Click a branch or tag once to filter the log to its history. Double-clicking checks it out. |
+| **Text or hash** | Search commit messages or enter a hash prefix. Enable **Cc** for case-sensitive messages or `.*` for an extended regular expression. Turn off regex for hash lookup. |
+| **Branch** | Pick a reference or choose **All branches** to clear the filter. |
+| **User** | Choose an author from the loaded commits. Clear with **All users**. |
+| **Date** | Choose a starting point or **Any time**. |
+| **Paths** | Enter a repository-relative path such as `src/parser.ts`. Submit an empty value to clear it. |
 
-Tags that point directly at the selected commit are verified as well, after the details are shown, using `git verify-tag`. Each tag is listed below the commit signature as a good signature, signed (untrusted, expired or revoked key), unverified (missing public key or verification tool), or bad signature (lightweight and unsigned annotated tags are omitted), with the signer and key ID when Git provides them.
+Combine filters to narrow the results. Choose **Load more commits** at the bottom for older history. Drag the pane dividers to give long messages or filenames more space.
 
-Git Graph verifies signatures only when you select a commit. Loading history and switching branches do not probe GPG or scan the keyring. The **PGP Keys** button stays visible in trusted workspaces. Opening it or using a key action checks for the local `gpg` CLI. If GPG is unavailable, the extension explains the requirement and disables key actions in the graph. Reload the VS Code window after installing GPG.
+### Read the graph
 
-Opening or refreshing **PGP Keys** in Source Control loads only your local external public keys. Keys with local secret material are excluded from management.
+- Follow the colored lines through forks and merges. Colors come from the theme's chart palette and can change along a branch. Follow the connecting lines to identify parents.
+- A badge such as `origin & main` means the same-named remote and local branches point to this commit. A `+N` counts additional names. A tag icon beside a branch indicates tags on the same commit. Hover over the badge for the full list.
+- Click a row to inspect the message, author, revision, signature information when available, and changed files. Expand folders to browse the file tree.
+- **Ctrl-click** (**Cmd-click** on macOS) toggles individual commits. **Shift-click** selects a range. With exactly two selected, look for **COMPARE**, then open a file or choose **Open multi-file diff**. Press **Esc** outside a text field to clear the selection.
 
-Under **Repository Keys**, choose **Scan Repository** to search the latest 2,000 commits across all refs and OpenPGP-signed tags. Choose **Stop Scan** to cancel and keep the results shown so far. Closing the tab also stops the scan. Keys found in your local keyring show the signer, fingerprint and created/expiry dates, with **Copy Fingerprint**: your own keys (those with local secret material) are marked **Your Key**, and imported keys show their trust status. Missing keys offer **Lookup & Import** to preview them. Every row has **Copy Key ID**. Key changes refresh the local list and selected Git Graph signatures. Start a new scan to update repository results.
+## Branches, tags, and worktrees
 
-Use the download button beside a missing key to preview its signer, fingerprint, dates and key type. The extension queries `keys.openpgp.org`, `keyserver.ubuntu.com` and `pgp.mit.edu` over HTTPS in order, then tries Web Key Directory if an email is available. It inspects the key in a temporary GnuPG home. Choose **Import** to add it to your keyring.
+### Switch branches and compare tips
 
-For an untrusted key, select the shield, verify the fingerprint independently and choose **Continue** followed by **Trust Key**. Ultimate ownertrust also makes keys certified by that key valid. To remove an imported key from commit or tag details, select the key icon to check ownership. Only external keys show the trash button. Choose **Remove Key** to confirm.
+1. Double-click a branch in the sidebar or use its checkout button. Check the target in the confirmation.
+2. For a remote branch, Git Graph creates a tracking branch when its local name is free. If the name exists, switch to that local branch or supply a new tracking name.
+3. To start from a commit, right-click it and choose **Checkout...**. A single branch tip is selected automatically. With several tips, choose a branch or detached HEAD. A commit without a branch tip and a tag checkout both detach HEAD. Create a branch before building on that revision.
 
-Right-click a commit and choose **Edit Commit Message...** to change its message. The dialog starts with the full current message, selected; press Ctrl+Enter (Cmd+Enter on macOS) to accept or Escape to cancel. This rewrites the selected commit and any later commits; avoid rewriting shared history.
+Right-click a branch for **Compare with Current**. To compare any two tips, run **Compare Branches...**, choose left and right branches, then pick **Files** for a diff or inspect commits unique to either side (up to 500 per side).
 
-### Multiple commit selection
+### Create, integrate, and publish
 
-Select a range of loaded commits with Shift-click, or toggle individual commits with Ctrl-click (Cmd-click on macOS). Selecting two commits also opens their comparison. Right-click a selection of at least two commits for these actions:
+| Goal | Action |
+| --- | --- |
+| Start a branch | Right-click the starting commit or branch, choose **Create Branch...**, and enter a name. Check which branch is active before committing. |
+| Merge | Check out the destination, right-click the source, then choose **Merge into Current...**. |
+| Rebase | Check out your topic branch, right-click its new base, then choose **Rebase Current onto Here...**. This rewrites the topic branch's commits. |
+| Update from upstream | Run **Update Project** on a branch with an upstream. The default strategy is rebase. Choose merge or fast-forward only in [settings](#extension-settings). |
+| Manage remotes | Run **Manage Remotes** to add or remove a remote, fetch all and prune, or push or pull a named branch. Right-click a remote branch for targeted fetch, pull, push, or deletion. |
+| Mark a release | Right-click a commit, choose **Create Tag...**, and enter a name. Right-click the tag to push it, delete it locally, or delete it on a remote. |
+| Remove a branch | Right-click the local or remote branch and choose the matching delete action. **Force Delete** can lose commits unique to an unmerged local branch. |
 
-- **Squash Selected Commits...** combines consecutive commits into one. The message dialog starts with their full messages, oldest first, separated by blank lines.
-- **Cherry-Pick Selected Commits...** applies the commits to the current branch, oldest first.
-- **Copy Revision Number** copies the selected commit hashes to the clipboard.
-- **Create Patch...** saves the selected commits as a patch file.
-- **Revert Commits...** creates reverse commits, newest first.
-- **Drop Commits...** removes the selected commits by rewriting history; unselected commits are retained.
+Update Project and branch rebase use Git autostash by default. Set VS Code's `git.autoStash` explicitly to `false` to disable it. If restoring your edits causes conflicts, Git keeps the stash. Resolve the files and check **Stashes** before applying anything again.
 
-Cherry-pick requires an ancestor chain. Revert and drop require commits on the current HEAD history; squash additionally requires consecutive commits. These actions require a clean working tree and index, an attached branch and a non-shallow repository. Merge commits are not supported; squash, revert and drop also reject root commits and merges in the affected HEAD history.
+### Work in two branches at once
 
-Squash and drop rewrite later commits too, so avoid using them on history shared with others. If cherry-pick, revert or rebase stops on a conflict, resolve it and continue or abort using Git; earlier operations may already have been applied.
+1. Run **Add Worktree...**. Pick a local branch unused by other worktrees or **Create new branch from HEAD…**.
+2. Enter an absolute path for the new folder.
+3. In the graph's **Worktrees** section, click the other worktree and choose **Open in New Window**. The current folder is omitted.
+4. Use **Lock** to protect a linked worktree or **Unlock** to release it. To remove an unused, unlocked linked folder, choose **Remove Worktree** and confirm. Save or commit its work first.
 
-## Remotes, submodules and worktrees
+For repositories with **Submodules**, use **Sync** to synchronize configuration, **Update** to update the checkout, or the open-folder button to work in a separate window.
 
-Run **IDEA Git Graph: Manage Remotes** in the Command Palette. Select **Add remote** or choose a listed remote to edit its URL, rename it or remove it. Removing a remote also removes its remote-tracking refs.
+## Changes Plus and committing
 
-When the repository contains submodules, the sidebar shows **Submodules**. **Update** initializes the selected submodule and checks out its recorded revision recursively. **Sync** copies the configured URL from `.gitmodules`. The arrow opens the folder in a new window.
+1. Open **Source Control → Changes Plus**. Select the repository if several are open. Use **View as Tree** or **View as List** in the view toolbar.
+2. Click a file to review its diff. Use **+** to stage or **−** to unstage a file, folder, or group. **Open Changes** on a group opens its diffs together.
+3. Review **Staged Changes**. A partially staged file appears in both groups. Only its staged edits go into the commit. If nothing is staged, **Stage All and Commit** includes untracked files too.
+4. Enter a message or use **Commit History** to reuse a recent one. Open the gear for **Commit Options**.
+5. Choose **Commit** or press **Ctrl+Enter** (**Cmd+Enter** on macOS) in the message field.
 
-Use **+** beside the branch search field or run **IDEA Git Graph: Add Worktree...**. Choose an available local branch or create one from HEAD, then enter an absolute folder path. When there are multiple checkouts, select a **Worktrees** row to open it in a new window or lock or unlock a linked worktree. Removal asks for confirmation and uses Git's normal safeguards. The main and current worktrees cannot be removed here.
+![Changes Plus commit menu](assets/screenshots/changes-plus.png)
 
-## Recovering commits with the reflog
+*Open the arrow beside Commit to create a patch, stash changes, or toggle signing.*
 
-Run **IDEA Git Graph: Show Reflog** to search the latest 200 local HEAD movements. Pick an entry to check it out detached, create a branch there, cherry-pick the commit or reset the current branch. **Create Branch Here...** preserves the selected commit under a new name. Reset asks for a mode and modal confirmation. A hard reset can discard tracked changes.
+### Choose what happens at commit time
 
-## Update Project
+- **Commit Options** lets you override the author with `Name <email>`, amend the last commit, add a sign-off, or sign with Git. **Commit Checks** offers formatting, organizing imports, and checking added lines for TODO or FIXME. **After Commit** can push to upstream or a chosen remote.
+- Open the arrow beside **Commit** for **Commit & Push**, **Commit & Sync**, **Create Patch**, or **Stash Changes**. The menu also toggles **Amend**, **Sign-off**, and **GPG/SSH Sign**. If a push or sync fails after a successful commit, retry the network operation.
+- On a clean branch without an upstream, choose **Publish Branch**. When ahead or behind, **Sync Changes** shows outgoing and incoming counts. Its arrow offers **Push** and **Pull** separately.
 
-Press **Ctrl+T** on Windows or Linux, or **Cmd+T** on macOS, to pull the checked-out branch from its upstream. You can also select **Update Project** in the Source Control title bar or run **IDEA Git Graph: Update Project** from the Command Palette. With multiple local repositories open, choose the one to update.
+**Force push after a rewrite.** Run **Push (Force)** for the current branch or right-click a local branch with an upstream and choose **Push (Force)...**. This separate action uses `--force-with-lease`, checks local and target names against `git.branchProtection`, and honors `git.confirmForcePush`. Verify the destination carefully. Replacing remote history can remove other people's commits.
 
-The shortcut applies in trusted workspaces with an open Git repository. It can take precedence over **Go to Symbol in Workspace**. To change it, open **Keyboard Shortcuts** and search for `ideaGitGraph.updateProject`.
+### Save work in a stash
 
-Set `ideaGitGraph.updateProject.strategy` to choose how Git integrates changes:
+Choose **Stash Changes** and optionally enter a message. In the graph, expand **Stashes** and find the entry by its message.
 
-- `rebase` (default) runs `git pull --rebase --autostash` and replays local commits on top of upstream changes.
-- `merge` runs `git pull --no-rebase --autostash` and allows a merge commit when histories diverge.
-- `ff-only` runs `git pull --ff-only --autostash` and stops if the branch cannot fast-forward.
+- **Apply** restores changes and keeps the entry. **Pop** removes it after successful application.
+- **Create Branch from Stash...** checks out a new branch at the stash's original base, applies the changes, and drops the entry on success.
+- **Drop** deletes the entry without applying it.
 
-Update Project stops before pulling if HEAD is detached or the branch has no upstream. After a conflict, resolve the files in Source Control and continue or abort the merge or rebase.
+## History editing and recovery
 
-### Automatic stashing
+Before rewriting shared history, coordinate with collaborators. Create a backup branch at the current tip so you can return to it.
 
-Update Project and branch rebases from Git Graph and Explorer use Git’s native `--autostash` by default. Git temporarily saves tracked changes and reapplies them when the operation finishes. Untracked files stay in the working tree. Interactive history editing is unchanged.
+### Choose a commit action
 
-Set VS Code’s built-in `git.autoStash` to `false` to pass `--no-autostash` instead. This overrides Git’s own autostash defaults. If you have not explicitly configured the setting, the extension enables automatic stashing.
+Right-click a commit or a selection in the graph.
 
-If restoring changes causes conflicts **after** the pull or rebase completes, the extension warns you. Resolve the files in Source Control. Git keeps the autostash in `git stash list` for recovery. Check the restored changes before applying or dropping that entry.
+| Goal | Action and result |
+| --- | --- |
+| Bring a change onto this branch | **Cherry-Pick Commit...** applies the selected commit here. A multi-selection must form one ancestor chain and is applied oldest first. |
+| Reverse published work | **Revert Commit...** records an inverse change in a new commit. |
+| Correct the latest commit | Stage edits and choose **Amend HEAD with Staged Changes...**. **Undo Commit...** moves a single-parent HEAD back one commit and leaves changes staged. |
+| Correct an earlier commit | Use **Edit Commit Message...** or stage corrections and choose **Fixup Commit...** or **Squash Commit...**. Create a follow-up commit only or run autosquash immediately. |
+| Combine existing commits | Select consecutive commits, choose **Squash Selected Commits...**, and enter the combined message. |
+| Remove unwanted commits | Choose **Drop Commit...** or **Drop Commits...** to rewrite the branch without them. |
+| Move the branch tip | **Reset to Commit...** offers reset modes. Soft keeps changes staged, mixed resets the index, and hard also replaces tracked working files. |
 
-## Stashing changes
+For multi-commit cherry-pick, revert, squash, or drop, use a full clone with a clean working tree, an attached branch, and no operation in progress. For revert, squash, and drop, select commits on the current first-parent history. The range through HEAD must exclude merges and the selection must exclude the root.
 
-1. In the **Source Control** title bar, select the **Stash Changes** archive icon next to **Git Graph**. If multiple repositories are open, select the repository.
-2. Enter an optional message and press Enter. Tracked staged and unstaged changes are saved; untracked files are not included.
-3. Open Git Graph and expand **Stashes** in the left pane. Entries use the same names as `git stash list`, for example `stash@{0}: On main: my changes`.
-4. Use the buttons or right-click a stash to choose an action:
-   - **Apply Stash** restores changes and keeps the stash.
-   - **Pop Stash** restores changes and removes the stash if successful.
-   - **Drop Stash** permanently deletes the stash without restoring its changes.
-   - **Create Branch from Stash** creates and checks out a branch, applies the stash and removes it if successful.
+### Interactive rebase
 
-Applying a stash may cause conflicts; resolve them before continuing. Pop and drop require confirmation.
+1. Right-click the commit **before** the first commit you want to change. Choose **Interactively Rebase from Commit...**. The selected base stays unchanged. Use a linear range through HEAD.
+2. Answer the prompt for each subsequent commit, oldest first. Use `pick` to keep it, `reword` to replace its message, `edit` to pause, or `drop` to remove it. Use `fixup` or `squash` to fold it into a preceding kept commit. Fixup discards the folded message.
+3. Review the proposed sequence and confirm. Run separate passes if you need both `reword` and either `squash` or `edit`.
+4. At an edit stop, make and stage corrections, run `git commit --amend`, then `git rebase --continue`. For conflicts, use the [merge tool](#resolve-conflicts-with-the-three-way-merge-tool).
 
-## Patches
+### Recover a lost commit with the reflog
 
-The **Source Control** title bar has two patch buttons. If multiple repositories are open, select the repository first. Both are also in the Command Palette.
+1. Click the history icon beside the graph filters or run **Show Reflog**. The Quick Pick shows up to 200 recent local HEAD movements.
+2. Search by action, message, author, or short hash. Look for **Unreachable** entries after a reset or rebase.
+3. Use the row's diff button to **Compare with Current (HEAD)**. Reopen the picker and choose **Create Branch Here...** to check out a recovery branch at that revision.
+4. Alternatively, press **Enter** on an entry for cherry-pick, detached checkout, or soft, mixed, and hard reset. Save local work before switching or resetting.
 
-- **Apply Patch** applies a `.patch` or `.diff` file to the working tree with `git apply`. If it does not apply cleanly, nothing changes and you can retry with a 3-way merge (may leave conflicts, and stages the result) or with rejects (writes failed parts to `.rej` files). Commits in a mail-formatted patch are not recreated.
-- **Create Patch** saves all, staged or unstaged changes of tracked files. Stage new files to include them.
+### Find a regression
 
-In Git Graph, right-click one or more selected commits and choose **Create Patch...**. Merge commits are not supported.
+Right-click a known bad commit and choose **Start Bisect (Mark Bad)**. Pick a known good commit or tag. Test each checkout and use the status bar to mark it good, bad, or skipped. **Bisect: Run Command...** accepts a program and arguments without a shell (exit 0 for good, 125 to skip). Choose **Bisect: Reset (Stop)** to return to the original checkout.
 
-## Comparing changes
+## Diffs, file history, and patches
 
-### Compare commits
+### Trace a file or selection
 
-1. Select the first commit in the log.
-2. Hold **Ctrl** (Windows/Linux) or **Cmd** (macOS) and select the second commit.
-3. Select a changed file to open its native diff, or use **Open multi-file diff** to inspect all changed files.
+In Explorer, right-click a file and open **Git → Show History**. Select a revision to compare **Before** and **After**. File history follows renames and lists up to 500 commits. For a smaller scope, select lines in the editor, right-click, and choose **Show History for Selection**.
 
-The file context menu also offers actions such as opening a revision, comparing it with the local file, copying a path, creating a patch and restoring a file from a revision. Availability and safety checks depend on the selection.
+![File history with a side-by-side diff](images/file-history.png)
 
-### Compare branches
+*Selecting a commit shows the file before and after that change.*
 
-Right-click a local or remote-tracking branch and choose **Compare with Current** to open a unified diff of its changes since the common ancestor with HEAD (`git diff HEAD...branch`).
+Use **Git → Annotate with Blame** for line attribution or enable inline blame in settings for the active line. The Explorer submenu also compares a file with a revision, branch, or tag.
 
-Run **Git Graph: Compare Branches...** from the Command Palette and choose two local or remote-tracking branches. Select the unique commits on either side or the changed files between their branch tips. Selecting a file opens a native diff. The comparison uses the branch tips captured when it starts; fetch remote-tracking branches first if needed.
+![Explorer Git submenu](images/git-context-menu.png)
 
-## File history and blame
+*The Git submenu groups file history, comparisons, and repository actions in Explorer.*
 
-Right-click a file in the VS Code Explorer and choose **Git** > **Show History**. The `History: <filename>` tab lists commits on the left and displays a side-by-side diff for the selected commit on the right. The file context menu in commit details also provides **History up to Here**. History follows Git-detected renames and shows the path used at each commit.
+In a commit's changed-files tree, right-click a file to compare it with local work, view changes against a parent, or open **History up to Here**. Check the destination before restoring content.
 
-Select lines in a local editor, right-click and choose **Show History for Selection**. The side-by-side view shows the patches Git traced for that line range with `git log -L`. Line numbers are interpreted against HEAD, so uncommitted changes can shift the range.
+- **Get from Revision** replaces the working copy of an existing tracked file. **Restore File from Revision...** replaces both the staged and working copies.
+- **Cherry-Pick Selected Changes** and **Revert Selected Changes...** apply the file change forward or backward to the index and working tree. Review the staged result before committing.
 
-![File history with a commit list and side-by-side diff](images/file-history.png)
+### Create and apply a patch
 
-Select a commit on the left to inspect its changes on the right. The diff headings identify the parent revision (**Before**) and selected revision (**After**); line numbers refer to their respective versions.
+| Source | How to export |
+| --- | --- |
+| Local work | Choose **Create Patch** in Changes Plus or the Command Palette. Pick **All changes**, **Staged changes**, or **Unstaged changes**. Resolve conflicts first. Stage new files to include them. |
+| Commits | Select one or more non-merge commits and right-click **Create Patch...**. The file contains mail-formatted patches, oldest first. |
+| One file | Right-click the changed file in commit details and choose **Create Patch...**. |
 
-Inline blame is disabled by default. Enable `ideaGitGraph.inlineBlame.enabled` in Settings to show the author, commit information and timestamp for the active editor line; uncommitted changes are identified separately.
+Save the patch, then open the destination repository. Save outstanding editor changes and run **Apply Patch**. Select the patch file. This applies changes with `git apply`. Review and commit the result yourself.
 
-## Git actions
+If the initial attempt fails cleanly, nothing has changed. **Try 3-Way Merge** can leave staged changes or conflicts. **Apply with Rejects** applies matching hunks and writes rejected ones to `.rej` files. Inspect those files and finish the edits manually.
 
-Right-click an item in the graph to access its native context menu. Depending on the selection, actions include:
+## Resolve conflicts with the three-way merge tool
 
-- **Branches:** checkout, create, delete, merge and rebase; remote branches also offer fetch, pull and push.
-- **Commits:** create a branch or tag, cherry-pick, revert, reset, undo HEAD, drop, fixup, squash and interactive rebase.
-- **Tags:** checkout, create a branch, delete locally or on a remote, and push.
-- **Stashes:** apply, pop, drop or create a branch from a stash.
-- **Files:** open or compare revisions, restore a revision, export a patch and inspect history.
+1. Click the Git operation indicator in the status bar. Choose **Conflicts Dashboard** for the file list or **Open in 3-Way Merge Tool** for a conflicted file.
+2. Review **Yours** on the left and **Theirs** on the right. During a rebase, Yours is the branch being built and Theirs is the commit being replayed.
+3. Choose **Apply All Non-Conflicting**. Move between conflicts with **F7** and **Shift+F7**. Accept a side with the arrows or edit **Result** in the middle. Use **Undo** and **Redo** to revise your choices.
+4. Check the result for leftover markers and choose **Apply & Stage**. Repeat for each file.
+5. Return to the operation indicator to continue the merge, rebase, cherry-pick, or revert. **Abort** cancels the operation. **Skip Commit** omits the current commit where supported.
 
-The **Git** submenu in the VS Code Explorer and supported Java Projects items provides additional file and repository actions, including stash and remote management. Some actions require confirmation or a clean working tree. Fixup and squash commits use staged changes. Fetch, pull and push from a remote-branch context do not automatically select the clicked tracking branch; check the prompts before proceeding.
+![Three-way merge tool](assets/screenshots/three-way-merge.png)
 
-![Git submenu in the Explorer next to the Git Graph](images/git-context-menu.png)
+*The editable result sits between the two versions, with controls for each conflicting change.*
 
-> **Warning:** Reset, rebase, drop, restore and rollback can rewrite history or overwrite changes. Review the target and confirmation dialogs, and back up work before proceeding. If a Git operation stops on conflicts, resolve them and continue or abort it using Git.
+## Signing and verification
 
-## Settings
+1. Configure your signing key in Git. For OpenPGP, install GnuPG and set Git's `user.signingkey` to the fingerprint of your signing key. Git Graph recognizes `gpg.openpgp.program` and `gpg.program` for key management.
+2. In Changes Plus, enable **GPG/SSH Sign** to ask Git to sign the commit using its configured format. **Sign-off** adds a `Signed-off-by` trailer and provides no cryptographic signature.
+3. Select a commit to inspect its signature and signatures on associated signed tags. For missing OpenPGP keys, open **PGP Keys → Repository Keys → Scan Repository**. The scan covers up to 2,000 recent commits across refs and OpenPGP-signed tags.
+4. Choose **Lookup & Import** to preview a missing public key. Verify its full fingerprint independently before trusting it. Import and trust are separate decisions.
+5. Use **External PGP Keys...** to copy a fingerprint, revoke trust, or delete an external public key. **Trust Key** grants ultimate ownertrust in your local GnuPG keyring and can affect validation of other keys certified by that key.
 
-Open **Settings** and search for `ideaGitGraph`, or add these settings to `settings.json`:
+![PGP Keys showing imported public keys and repository scan results](assets/screenshots/pgp-keys.png)
 
-```json
-{
-  "ideaGitGraph.updateProject.strategy": "rebase",
-  "ideaGitGraph.pageSize": 100,
-  "ideaGitGraph.inlineBlame.enabled": false
-}
-```
+*Check trust status and copy fingerprints under Imported External PGP Keys. Use Lookup & Import for missing keys under Repository Keys.*
+
+## Commands and keyboard shortcuts
+
+Search for **IDEA Git Graph** in the Command Palette. For actions that need a selection, use the menu shown below. The extension registers one global keybinding, active in trusted workspaces with an open Git repository.
+
+| Command | Command ID | Windows / Linux | macOS |
+| --- | --- | --- | --- |
+| Git Graph | `ideaGitGraph.open` | — | — |
+| Update Project | `ideaGitGraph.updateProject` | Ctrl+T | Cmd+T |
+| Compare Branches... | `ideaGitGraph.compareBranches` | — | — |
+| Manage Remotes | `ideaGitGraph.manageRemotes` | — | — |
+| Add Worktree... | `ideaGitGraph.addWorktree` | — | — |
+| Stash Changes | `ideaGitGraph.stash` | — | — |
+| Push (Force) | `ideaGitGraph.pushForce` | — | — |
+| Create Patch | `ideaGitGraph.createPatch` | — | — |
+| Apply Patch | `ideaGitGraph.applyPatch` | — | — |
+| Show Reflog | `ideaGitGraph.showReflog` | — | — |
+| PGP Keys | `ideaGitGraph.openPgpKeys` | — | — |
+| External PGP Keys... | `ideaGitGraph.manageExternalPgpKeys` | — | — |
+
+### View and context commands
+
+Availability depends on the selected item and repository state. These commands have no extension-defined global shortcuts.
+
+| Where | Commands |
+| --- | --- |
+| Changes Plus toolbar | View as Tree · View as List · Refresh |
+| Editor selection | Show History for Selection |
+| Graph branch or commit | Checkout... · Merge into Current... · Rebase Current onto Here... · Create Branch... |
+| Graph branches | Compare with Current · Delete Branch... · Delete Remote Branch... · Push (Force)... · Push Branch · Fetch Remote · Pull Remote |
+| Commit and tag menus | Create Tag... · Delete Tag... · Push Tag... · Delete Tag on Remote... |
+| Graph stashes | Apply Stash · Pop Stash... · Drop Stash... · Create Branch from Stash... |
+| Command Palette with graph open | Stash Changes · Manage Remotes... |
+| Commit | Cherry-Pick Commit... · Revert Commit... · Reset to Commit... · Interactively Rebase from Commit... · Edit Commit Message... · Fixup Commit... · Squash Commit... |
+| HEAD and history | Amend HEAD with Staged Changes... · Undo Commit... · Drop Commit... |
+| Commit selection | Squash Selected Commits... · Cherry-Pick Selected Commits... · Copy Revision Number · Create Patch... · Revert Commits... · Drop Commits... |
+| Bisect | Start Bisect (Mark Bad) · Bisect: Mark Good · Bisect: Mark Bad · Bisect: Skip · Bisect: Reset |
+| Changed file | Open Changes · Open Revision · Copy Path · Show Diff in New Tab · Compare with Local · Compare Before with Local · Edit Source |
+| File actions and history | Restore File from Revision... · Cherry-Pick Selected Changes · Revert Selected Changes... · Create Patch... · Get from Revision · History up to Here · Show Changes to Parents |
+| Explorer → Git (files) | Commit... · Add · Annotate with Blame · Show Diff · Compare with Revision... · Compare with Branch or Tag... · Show History · Show Current Revision · Rollback... |
+| Explorer → Git (branches) | Push... · Pull... · Fetch · Merge... · Rebase... · Branches... · New Branch... · New Tag... · Reset... |
+| Explorer → Git (repository) | Stash Changes · Unstash Changes... · Manage Remotes... · Clone... |
+
+### Shortcuts inside views
+
+| Focus | Keys | Action |
+| --- | --- | --- |
+| Commit list | ↑ / ↓, then Enter | Move focus, then select the commit. |
+| Graph | Ctrl-click / Cmd-click, Shift-click, Esc | Toggle a commit, select a range, or clear the selection. |
+| Changes Plus message | Ctrl+Enter / Cmd+Enter | Commit or amend while that action is active. |
+| File history row | Enter or Space | Show the selected revision. |
+| Three-way merge | F7 / Shift+F7 | Next or previous conflict. |
+
+## Extension settings
+
+In Settings, search for `@ext:ronlievens.idea-git-graph` or use these keys in `settings.json`.
 
 | Setting | Default | Description |
 | --- | --- | --- |
-| `ideaGitGraph.updateProject.strategy` | `rebase` | Pull strategy for [Update Project](#update-project). Options are `rebase`, `merge` and `ff-only`. |
-| `ideaGitGraph.pageSize` | `100` | Commits loaded per page; range `20`–`500`. |
-| `ideaGitGraph.inlineBlame.enabled` | `false` | Show blame after the active editor line. |
+| `ideaGitGraph.updateProject.strategy` | `rebase` | Choose how Update Project integrates upstream changes. `rebase` replays local commits, `merge` allows a merge commit, and `ff-only` requires a fast-forward. |
+| `ideaGitGraph.inlineBlame.enabled` | `false` | Show Git blame information after the active editor line. |
+| `ideaGitGraph.pageSize` | `100` | Number of commits loaded per page. Range 20–500. |
 
-## Known limitations
-
-- The 3-way merge editor supports regular UTF-8 text files. Resolve binary, symlink and submodule conflicts with Git.
-- File and selection history show up to 500 commits. Rename tracking depends on Git similarity detection. Merge comparisons use the first parent. History diffs do not provide word-level or binary diff support.
-- Branch comparison is limited to 500 unique commits per side, without pagination or commit details. The separate **Compare with Current** action shows a combined patch.
-- File actions operate on one selected file. Cherry-picking or reverting selected changes supports regular modified files from single-parent commits, requires a clean repository and does not create a commit. Restoring a revision also requires a clean repository. Patch export does not support root commits.
-- Interactive rebase does not support merge commits or reordering. `reword` cannot be combined with `squash` or `edit` in one rebase. After an `edit` stop, use `git commit --amend` and `git rebase --continue`. Dropping a root commit is not supported.
-- Regex and exclude filters, and commit highlighting are not implemented. Hexadecimal searches can be slow in large repositories. Revision content is read as UTF-8 and is unsuitable for binary diffs.
-- Context menus and Git integrations have automated coverage but have not all been verified interactively in a VS Code Extension Development Host. IDEA Git Graph is not a complete replacement for IntelliJ IDEA or Git Graph.
-
-## Troubleshooting
-
-- **Graph is empty or unavailable:** open a local Git repository, trust the workspace, ensure Git is on `PATH`, and enable the built-in Git extension. An empty repository has no commits to display.
-- **Changes are missing:** refresh Source Control or reload the graph; load more commits or clear filters if necessary.
-- **An action fails:** read the VS Code error message and inspect the repository state with `git status`. Resolve conflicts before continuing or aborting the operation.
-- **Remote operation fails:** check the remote URL, network connectivity and Git authentication. Remote-tracking refs do not update until fetched.
-- **Blame is missing:** verify the setting is enabled and the file belongs to a repository with committed history.
-
-## Development
-
-From the project directory:
-
-```sh
-npm install
-npm run compile
-npm test
-code --extensionDevelopmentPath="$(pwd)"
-```
-
-Open a Git repository in the Extension Development Host. Use `npm run watch` during development and reload the host after changes.
-
-## License
-
-MIT. See [LICENSE](LICENSE).
+<!-- MANUAL SCREENSHOTS TODO:
+- [ ] assets/screenshots/three-way-merge.png — 1600 × 900 (16:9). Show Yours, Result, Theirs, an unresolved hunk, and Apply & Stage.
+-->

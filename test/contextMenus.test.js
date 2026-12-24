@@ -23,12 +23,16 @@ test('create patch is offered for a single commit', () => {
   assert.ok(manifest.contributes.menus['webview/context'].some(entry => entry.command === 'ideaGitGraph.context.createPatch' && entry.when.endsWith('webviewSection == commit')));
 });
 
-test('patch commands are source control title buttons with an icon and a localized title', () => {
+test('patch commands have localized titles, icons and distinct SCM menus', () => {
   for (const id of ['ideaGitGraph.applyPatch', 'ideaGitGraph.createPatch']) {
     const command = manifest.contributes.commands.find(entry => entry.command === id);
     assert.match(command.icon, /^\$\(.+\)$/);
     assert.ok(labels[command.title.slice(1, -1)]);
-    assert.ok(manifest.contributes.menus['scm/title'].some(entry => entry.command === id && entry.group.startsWith('navigation')));
+  }
+  const menus = manifest.contributes.menus;
+  assert.ok(menus['scm/title'].some(entry => entry.command === 'ideaGitGraph.applyPatch' && entry.group.startsWith('navigation')));
+  for (const menu of ['scm/inputBox', 'scm/title', 'view/title']) {
+    assert.ok(!menus[menu]?.some(item => item.command === 'ideaGitGraph.createPatch'));
   }
 });
 
@@ -53,7 +57,16 @@ test('command categories group short, localized titles in the palette', () => {
     commands.set(entry.command, title);
   }
   assert.deepEqual(manifest.contributes.menus['scm/title'].map(item => commands.get(item.command)),
-    ['Git Graph', 'Update Project', 'Stash Changes', 'Apply Patch', 'Create Patch', 'PGP Keys']);
+    ['Git Graph', 'Update Project', 'Stash Changes', 'Apply Patch', 'PGP Keys']);
+});
+
+test('built-in Git menus expose only the Git Graph button', () => {
+  const menus = manifest.contributes.menus;
+  const locations = ['scm/title', 'scm/inputBox', 'scm/sourceControl', 'scm/resourceGroup/context', 'scm/resourceState/context'];
+  const visible = locations.flatMap(location => (menus[location] ?? [])
+    .filter(item => !item.when?.split(' && ').includes('scmProvider != git'))
+    .map(item => [location, item]));
+  assert.deepEqual(visible, [['scm/title', { command: 'ideaGitGraph.open', group: 'navigation@1' }]]);
 });
 
 test('amend with staged changes is offered only on the HEAD commit', () => {
@@ -67,7 +80,7 @@ test('amend with staged changes is offered only on the HEAD commit', () => {
 test('Changes Plus exposes repository icons in the native title toolbar', () => {
   const toolbar = manifest.contributes.menus['view/title'].filter(item =>
     item.when === 'view == ideaGitGraph.changesPlusView' && item.group.startsWith('navigation@'));
-  for (const [i,action] of ['refreshChangesPlus','open','updateProject','stash','createPatch','applyPatch','openPgpKeys'].entries()) {
+  for (const [i,action] of ['refreshChangesPlus','open','updateProject','applyPatch','openPgpKeys'].entries()) {
     const id = 'ideaGitGraph.' + action;
     assert.equal(toolbar[i].command,id);
     assert.equal(toolbar[i].group,'navigation@' + (i+1));
@@ -78,7 +91,7 @@ test('Changes Plus exposes repository icons in the native title toolbar', () => 
 test('Changes Plus exposes a single direct mode toggle and no overflow or Commit shortcut', () => {
   const view = 'view == ideaGitGraph.changesPlusView';
   const menu = manifest.contributes.menus['view/title'].filter(item => item.when.startsWith(view));
-  assert.equal(menu.length, 9);
+  assert.equal(menu.length, 7);
   assert.ok(menu.every(item => item.group.startsWith('navigation')));
   for (const [mode, prefix, icon] of [['Tree', '!', '$(list-tree)'], ['List', '', '$(list-flat)']]) {
     const command = 'ideaGitGraph.changesPlus' + mode;
@@ -96,5 +109,13 @@ test('commit menu offers only Start before bisect and only mark, skip and reset 
     const condition = action === 'Start' ? '!bisectActive' : 'bisectActive';
     assert.equal(actions.find(item => item.command === prefix + action)?.when,
       'webviewId == ideaGitGraph && webviewSection == commit && ' + condition);
+  }
+});
+
+test('merge and rebase are available on non-HEAD commit rows', () => {
+  for (const action of ['merge', 'rebase']) {
+    assert.ok(manifest.contributes.menus['webview/context'].some(entry =>
+      entry.command === 'ideaGitGraph.context.' + action &&
+      entry.when === 'webviewId == ideaGitGraph && webviewSection == commit && !isHead'));
   }
 });

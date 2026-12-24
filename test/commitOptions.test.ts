@@ -89,5 +89,14 @@ test('literal staging paths, history, author, amend and upstream pushes use a re
   await git.stageChanges(['unrelated'], true);
   await git.commitIndex('second', defaults);
   await git.pushCommit(destination!);
+  assert.ok((await git.refs()).find(ref => ref.name === 'refs/heads/main')?.hasUpstream);
+  run('checkout','-qb','other');
+  const selected = await git.pushDestination(undefined, 'main');
+  assert.deepEqual(selected, destination);
+  run('branch','-f','main','HEAD~1');
+  await git.pushCommit(selected!, 'main');
+  assert.equal(run('--git-dir',bare,'rev-parse','refs/heads/review'),run('rev-parse','main'));
+  run('--git-dir',bare,'update-ref','refs/heads/review',run('rev-parse','HEAD'));
+  await assert.rejects(git.pushCommit(selected!, 'main'), /stale info|rejected/i);
   assert.equal(run('--git-dir',bare,'rev-parse','refs/heads/review'),run('rev-parse','HEAD'));
 });

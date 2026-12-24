@@ -37,3 +37,19 @@ export async function checkoutRef(window: typeof vscode.window, git: GitService,
   });
   if (name) await git.checkoutRef(ref, name);
 }
+
+export async function commitCheckoutTarget(window: typeof vscode.window, git: GitService, hash: string) {
+  const branches = (await git.refs())
+    .filter(ref => ref.hash === hash && /^refs\/(heads|remotes)\//.test(ref.name))
+    .map(ref => ref.name).sort();
+  if (branches.length < 2) return branches[0] ?? hash;
+
+  const items = branches.map(target => ({
+    label: target.replace(/^refs\/[^/]+\//, ''),
+    description: target.startsWith('refs/heads/') ? t('Local') : t('Remote'),
+    target
+  }));
+  return (await window.showQuickPick([
+    ...items, { label: t('Detached HEAD ({0})', hash.slice(0, 8)), target: hash }
+  ]))?.target;
+}

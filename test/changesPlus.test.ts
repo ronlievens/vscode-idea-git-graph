@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, readFile, mkdtemp, rm, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { changeRows, changePaths } from '../src/changesPlus';
+import { changeRows, changePaths, compareChangePaths } from '../src/changesPlus';
 import { bulkArguments, GitService } from '../src/gitService';
 import { addedTodos, defaults } from '../src/commitOptions';
 
@@ -160,4 +160,11 @@ test('bulk operations respect folder boundaries and preserve the index on discar
   assert.deepEqual(await git.stagedFiles(), []);
   await git.bulkChanges('discard', '');
   assert.equal(run('status','--porcelain'), '');
+});
+
+test('Changes Plus orders folders first at every depth', () => {
+  const paths = ['package.json', 'test/Z.js', 'test/contextMenus.test.js', 'test/util/z.js', 'Alpha/a.js'];
+  const rows = paths.map(path => ({ path, staged: false, status: 'M' as const }));
+  assert.deepEqual(rows.sort(compareChangePaths).map(row => row.path),
+    ['Alpha/a.js', 'test/util/z.js', 'test/contextMenus.test.js', 'test/Z.js', 'package.json']);
 });

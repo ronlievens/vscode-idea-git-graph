@@ -1,11 +1,14 @@
+import { join } from 'node:path';
+import { changeIcons } from './changeIcons';
 import { revisionUri } from './revisionUri';
+import { syncTreeIndent } from './treeIndent';
 import * as vscode from 'vscode';
 import { checkCommit } from './commitChecks';
 import { CommitDraft, CommitOptions } from './commitOptions';
 import { changesPlusView, commitViewHtml } from './commitViewHtml';
 import { errorMessage, getGitApi, GitRepository } from './gitApi';
 import { BulkAction, GitService } from './gitService';
-import { ChangeRow, changeRows, changePaths, repositoryRows } from './changesPlus';
+import { ChangeRow, compareChangePaths, changeRows, changePaths, repositoryRows } from './changesPlus';
 import { pullWithSettings } from './updateProject';
 import { isRecord, isRepositoryPath } from './validation';
 import { lstat } from 'node:fs/promises';
@@ -74,14 +77,41 @@ export function registerCommitViews(context: vscode.ExtensionContext, refresh: (
     return draft;
   }
 
+  let theme: Awaited<ReturnType<typeof changeIcons>>;
+  let themeVersion = 0;
+  function displayRows() {
+    return tree ? [...rows].sort(compareChangePaths) : rows;
+  }
+
   function publish(includeMessage = false) {
     const root = active?.rootUri.fsPath ?? '';
     const draft = active && draftFor(root);
     const head = active?.state.HEAD;
+    const folders = new Map<string, { icon?: string; severity: number }>();
+    const files = displayRows().map(row => {
+      const parts = row.path.split('/');
+      const icon = theme?.icon(parts.pop()!);
+      const diagnostics = active?.rootUri.scheme === 'file'
+        ? vscode.languages.getDiagnostics(vscode.Uri.file(join(root, row.path))) : [];
+      let errors = 0, warnings = 0;
+      for (const diagnostic of diagnostics) {
+        if (diagnostic.severity === vscode.DiagnosticSeverity.Error) errors++;
+        if (diagnostic.severity === vscode.DiagnosticSeverity.Warning) warnings++;
+      }
+      const severity = errors ? 2 : warnings ? 1 : 0;
+      let key = String(row.staged);
+      if (tree) for (const part of parts) {
+        key += '/' + part;
+        const folder = folders.get(key) ?? { icon: theme?.icon(part, true), severity: 0 };
+        folder.severity = Math.max(folder.severity, severity);
+        folders.set(key, folder);
+      }
+      return { ...row, icon, severity, problems: errors + warnings };
+    });
     const state = {
       root, isLoading, tree, branch: head?.name, upstream: !!head?.upstream, ahead: head?.ahead ?? 0, behind: head?.behind ?? 0,
       repositories: repositories.map(repo => repo.rootUri.fsPath),
-      options: draft?.options, files: rows,
+      options: draft?.options, files, folders: Object.fromEntries(folders),
       message: includeMessage ? draft?.message : undefined
     };
     void view?.webview.postMessage(state);
@@ -120,6 +150,8 @@ export function registerCommitViews(context: vscode.ExtensionContext, refresh: (
     listener?.dispose();
     listener = history = timer = undefined;
     listeners.splice(0).forEach(item => item.dispose());
+    themeVersion++;
+    theme = undefined;
     active = view = started = undefined;
     repositories = [];
     rows = [];
@@ -371,6 +403,10 @@ export function registerCommitViews(context: vscode.ExtensionContext, refresh: (
     }
     const repo = active;
     if (!repo || isLoading || msg.root !== repo.rootUri.fsPath) return;
+    if (msg.type === 'createPatch' || msg.type === 'stash') {
+      await vscode.commands.executeCommand(`ideaGitGraph.${msg.type}`, { rootUri: repo.rootUri });
+      return;
+    }
     if (msg.type === 'repository') {
       const selected = repositories.find(item => item.rootUri.fsPath === msg.path);
       if (selected) await select(selected);
@@ -413,7 +449,7 @@ export function registerCommitViews(context: vscode.ExtensionContext, refresh: (
     } else if (msg.type === 'commit' && typeof msg.message === 'string') {
       if (msg.message.includes('\0') || (msg.sync !== undefined && typeof msg.sync !== 'boolean') ||
           (msg.push !== undefined && typeof msg.push !== 'boolean') || (msg.sync && msg.push)) return;
-      const staged = rows.filter(row => row.staged);
+      const staged = displayRows().filter(row => row.staged);
       const paths = msg.paths;
       if (!Array.isArray(paths) || paths.length !== staged.length ||
           staged.some((row, i) => row.path !== paths[i])) throw new Error('The selection changed. Review the files and retry.');
@@ -443,6 +479,24 @@ export function registerCommitViews(context: vscode.ExtensionContext, refresh: (
       view = current;
       const icons = vscode.Uri.joinPath(context.extensionUri, 'node_modules', '@vscode', 'codicons', 'dist');
       current.webview.options = { enableScripts: true, localResourceRoots: [icons] };
+      async function loadTheme() {
+        const version = ++themeVersion;
+        const next = await changeIcons(current.webview).catch(() => undefined);
+        if (version !== themeVersion) return;
+        theme = next;
+        current.webview.options = { enableScripts: true, localResourceRoots: next ? [icons, next.root] : [icons] };
+        publish();
+      }
+      syncTreeIndent(current.webview, listeners);
+      void loadTheme();
+      listeners.push(vscode.workspace.onDidChangeConfiguration(event => {
+        if (event.affectsConfiguration('workbench.iconTheme')) void loadTheme();
+      }), vscode.languages.onDidChangeDiagnostics(event => {
+        if (!active) return;
+        const paths = new Set(event.uris.map(uri => uri.fsPath));
+        const root = active.rootUri.fsPath;
+        if (rows.some(row => paths.has(join(root, row.path)))) publish();
+      }));
       listeners.push(current.webview.onDidReceiveMessage(msg => receive(msg).catch(report)),
         current.onDidDispose(() => { if (view === current) detach(); }));
       current.webview.html = commitViewHtml(current.webview, vscode.Uri.joinPath(icons, 'codicon.css'));

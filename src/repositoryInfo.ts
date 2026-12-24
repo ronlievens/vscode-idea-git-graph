@@ -51,10 +51,13 @@ export function parseWorktrees(raw: string): Worktree[] {
 }
 
 export function parseReflog(raw: string) {
-  return raw.split('\n').flatMap(line => {
-    const fields = line.split('\t');
-    if (fields.length < 4 || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(fields[0])) return [];
-    const [hash, selector] = fields;
-    return [{ hash, selector, subject: fields.slice(2, -1).join('\t'), age: fields[fields.length - 1] }];
+  // --date=relative puts the event age in %gd in place of its index.
+  return raw.split('\n').flatMap((line, index) => {
+    const [hash, ref, author, subject] = line.split('\0');
+    const age = /^HEAD@\{(.+)\}$/.exec(ref)?.[1];
+    if (!age || subject === undefined || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(hash)) return [];
+    const verb = subject.split(':', 1)[0];
+    const action = verb === 'commit (amend)' ? 'amend' : verb.split(/[ (]/)[0];
+    return [{ hash, selector: 'HEAD@{' + index + '}', subject, age, author, action }];
   });
 }

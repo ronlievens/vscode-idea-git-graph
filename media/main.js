@@ -197,6 +197,10 @@
       filters.append(wrapper);
     }
   }
+  const reflog = button('', t('Show Reflog'), () => send({ type: 'showReflog' }), 'text-button');
+  reflog.setAttribute('aria-label', reflog.title);
+  reflog.append(icon('history'));
+  filters.prepend(reflog);
   updateFilterLabels();
   const commitList = el('div', 'commit-list');
   commitList.setAttribute('role', 'list');
@@ -227,10 +231,11 @@
     for (const [key, label] of groups) {
       const allValues = Array.isArray(state.refs[key]) ? state.refs[key] : [];
       const values = query ? allValues.filter((ref) => key !== 'stashes' && ref.toLowerCase().includes(query)) : allValues;
-      if (query && !values.length) continue;
+      if (!values.length && (query || key === 'tags' || key === 'stashes')) continue;
       const section = group('refs:' + key, t(label), '');
       section.classList.add('ref-group');
       if (query) section.open = true;
+      const tracked = new Set(state.refs.tracked);
       function renderRef(ref, parent, displayName = ref) {
         const stashLabel = key === 'stashes' ? ref : '';
         if (key === 'stashes') ref = /^(stash@\{\d+\})(?::|$)/.exec(ref)?.[1] || ref;
@@ -239,7 +244,7 @@
         if (!refRows.has(ref)) refRows.set(ref, []);
         refRows.get(ref).push(row);
         if (isHead) row.classList.add('current-ref');
-        context(row, { webviewSection: key === 'tags' ? 'tag' : key === 'stashes' ? 'stash' : 'branch', target: ref, kind: key, isHead });
+        context(row, { webviewSection: key === 'tags' ? 'tag' : key === 'stashes' ? 'stash' : 'branch', target: ref, kind: key, isHead, hasUpstream: key === 'local' && tracked.has(ref) });
         if (key === 'stashes') {
           const name = el('span', 'stash-name', stashLabel);
           name.title = stashLabel;
@@ -310,15 +315,23 @@
       }
       refTree.append(section);
     }
+    // Appended right after the ref groups so it stays directly below Stashes.
     const trees = state.refs.worktrees || [];
-    if (trees.length > 1) {
-      const section = group('refs:worktrees', t('Worktrees'), trees.length);
-      for (const tree of trees) {
-        const name = tree.branch || (tree.bare ? 'bare' : (tree.head || '').slice(0, 8));
-        if (!(name + ' ' + tree.path).toLowerCase().includes(query)) continue;
+    const worktreeName = tree => tree.branch || (tree.bare ? 'bare' : (tree.head || '').slice(0, 8));
+    const matches = trees.filter(tree => (worktreeName(tree) + ' ' + tree.path).toLowerCase().includes(query));
+    if (matches.length) {
+      const section = group('refs:worktrees', t('Worktrees'), '');
+      section.classList.add('ref-group');
+      if (query) section.open = true;
+      for (const tree of matches) {
+        const name = worktreeName(tree);
         const row = el('div', 'ref-row');
-        const label = (tree.locked !== undefined ? '🔒 ' : '') + name + ' · ' + tree.path;
-        row.append(button(label, label, () => send({ type: 'worktree', path: tree.path }), 'text-button stash-name'));
+        const label = name + ' · ' + tree.path;
+        const pick = button('', label, () => send({ type: 'worktree', path: tree.path }), 'ref-name worktree-name');
+        pick.append(icon('folder'));
+        if (tree.locked !== undefined) pick.append(icon('lock'));
+        pick.append(el('span', '', name), el('span', 'worktree-path', '· ' + tree.path));
+        row.append(pick);
         section.append(row);
       }
       refTree.append(section);
@@ -385,14 +398,48 @@
     for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, String(value));
     return node;
   }
+  const colors = ['var(--vscode-charts-blue)', 'var(--vscode-charts-purple)', 'var(--vscode-charts-yellow)', 'var(--vscode-charts-green)', 'var(--vscode-charts-orange)', 'var(--vscode-charts-red)'];
+  function refBadge(refs) {
+    const locals = [], remotes = [], tags = [];
+    for (const ref of refs) {
+      const group = ref.startsWith('refs/tags/') ? tags : ref.startsWith('refs/remotes/') ? remotes : locals;
+      group.push(ref.replace(/^refs\/(heads|remotes|tags)\//, ''));
+    }
+    const badge = el('span', 'ref-badge commit-refs');
+    badge.title = refs.join('\n');
+    if (locals.length || remotes.length) {
+      const first = locals.includes(state.refs.head) ? state.refs.head : locals[0] || remotes[0];
+      const extra = locals.length + remotes.length - 1;
+      const synced = locals.length === 1 && remotes.length === 1 && remotes[0].slice(remotes[0].indexOf('/') + 1) === first;
+      const label = synced ? remotes[0].split('/')[0] + ' & ' + first : first + (extra ? ' +' + extra : '');
+      badge.append(icon('git-branch'), el('span', 'ref-name-text', label));
+    }
+    if (tags.length) {
+      badge.append(icon('tag'));
+      if (!locals.length && !remotes.length) badge.append(el('span', 'ref-name-text', tags[0] + (tags.length > 1 ? ' +' + (tags.length - 1) : '')));
+    }
+    return badge;
+  }
   function prepareGraph() {
+    // Pending parent hashes carry their chain colour independently of lane reuse.
+    const pending = new Map();
+    let next = 0;
+    const fresh = (avoid) => {
+      let color = colors[next++ % colors.length];
+      if (color === avoid) color = colors[next++ % colors.length];
+      return color;
+    };
     const lanes = [];
     graphRows = state.commits.map((commit) => {
       const parents = Array.isArray(commit.parents) ? commit.parents : [];
       let lane = lanes.indexOf(commit.hash);
       const incoming = lane >= 0;
       if (lane < 0) { lane = lanes.indexOf(null); if (lane < 0) lane = lanes.length; lanes[lane] = commit.hash; }
-      const before = lanes.slice();
+      const before = lanes.map(hash => pending.get(hash)?.color);
+      const segment = pending.get(commit.hash);
+      const branch = Array.isArray(commit.refs) && commit.refs.some(ref => /^refs\/(heads|remotes)\//.test(ref));
+      const color = !segment || segment.shared || (branch && !segment.split) ? fresh(before[lane]) : before[lane];
+      pending.delete(commit.hash);
       lanes[lane] = null;
       const edges = [];
       parents.forEach((parent, index) => {
@@ -401,11 +448,15 @@
           target = index === 0 && lanes[lane] === null ? lane : lanes.indexOf(null);
           if (target < 0) target = lanes.length;
           lanes[target] = parent;
+          const split = parents.length > 1;
+          pending.set(parent, { color: split ? fresh(color) : color, split });
+        } else {
+          pending.get(parent).shared = true;
         }
-        edges.push(target);
+        edges.push({ target, stroke: pending.get(parent).color });
       });
       while (lanes.length && lanes[lanes.length - 1] === null) lanes.pop();
-      return { lane, before, after: lanes.slice(), edges, incoming };
+      return { lane, color, before, widthAfter: lanes.length, edges, incoming };
     });
   }
   function renderCommits() {
@@ -428,27 +479,28 @@
     const top = el('div', 'virtual-spacer');
     top.style.height = `${start * rowHeight}px`;
     fragment.append(top);
-    const colors = ['var(--vscode-charts-blue)', 'var(--vscode-charts-purple)', 'var(--vscode-charts-yellow)', 'var(--vscode-charts-green)', 'var(--vscode-charts-orange)', 'var(--vscode-charts-red)'];
     for (let index = start; index < end; index++) {
       const commit = state.commits[index];
-      const { lane, before, after, edges, incoming } = graphRows[index];
-      const width = Math.max(1, before.length, after.length) * laneSpacing + 5;
+      const { lane, color, before, widthAfter, edges, incoming } = graphRows[index];
+      const width = Math.max(1, before.length, widthAfter) * laneSpacing + 5;
       // Without a viewBox the CSS width cap clips lanes without rescaling adjacent rows.
       const graph = svgNode('svg', { width, height: rowHeight, 'aria-hidden': 'true', class: 'graph' });
       const x = (n) => 8 + n * laneSpacing;
-      before.forEach((hash, i) => {
-        if (hash && i !== lane) graph.append(svgNode('path', { d: `M ${x(i)} 0 V 32`, stroke: colors[i % colors.length], fill: 'none' }));
+      before.forEach((stroke, i) => {
+        if (stroke && i !== lane) graph.append(svgNode('path', { d: `M ${x(i)} 0 V 32`, stroke, fill: 'none' }));
       });
-      if (incoming) graph.append(svgNode('path', { d: `M ${x(lane)} 0 V 16`, stroke: colors[lane % colors.length], fill: 'none' }));
-      edges.forEach((target) => graph.append(svgNode('path', { d: `M ${x(lane)} 16 C ${x(lane)} 24 ${x(target)} 24 ${x(target)} 32`, stroke: colors[target % colors.length], fill: 'none' })));
-      graph.append(svgNode('circle', { cx: x(lane), cy: 16, r: 4, fill: colors[lane % colors.length] }));
+      if (incoming) graph.append(svgNode('path', { d: `M ${x(lane)} 0 V 16`, stroke: before[lane], fill: 'none' }));
+      edges.forEach(({ target, stroke }) => graph.append(svgNode('path', { d: `M ${x(lane)} 16 C ${x(lane)} 24 ${x(target)} 24 ${x(target)} 32`, stroke, fill: 'none' })));
+      graph.append(svgNode('circle', { cx: x(lane), cy: 16, r: 4, fill: color }));
       const row = el('div', 'commit-row' + (selectedHashes.includes(commit.hash) ? ' selected' : '') + (state.compare === commit.hash ? ' comparing' : ''));
       row.setAttribute('role', 'listitem');
       row.setAttribute('aria-setsize', String(state.commits.length));
       row.setAttribute('aria-posinset', String(index + 1));
       const isHead = Boolean(state.headHash) && commit.hash === state.headHash;
       const multi = selectedHashes.length > 1 && selectedHashes.includes(commit.hash);
-      context(row, { webviewSection: multi ? 'commitSelection' : 'commit', target: commit.hash, hash: commit.hash, isHead, bisectActive: !!state.bisectActive, ...(multi ? { hashes: selectedHashes } : {}) });
+      const branchName = commit.refs?.find(ref => ref.startsWith('refs/heads/'))
+        ?? commit.refs?.find(ref => ref.startsWith('refs/remotes/'));
+      context(row, { webviewSection: multi ? 'commitSelection' : 'commit', target: commit.hash, hash: commit.hash, branchName, isHead, bisectActive: !!state.bisectActive, ...(multi ? { hashes: selectedHashes } : {}) });
       const main = button('', t('Select {hash}', { hash: commit.hash }), (event) => {
         if (event.shiftKey && selectionAnchor && state.commits.some(item => item.hash === selectionAnchor)) {
           const anchor = state.commits.findIndex(item => item.hash === selectionAnchor);
@@ -478,8 +530,8 @@
         summary.append(badge);
       }
       summary.append(title);
-      for (const ref of Array.isArray(commit.refs) ? commit.refs : []) summary.append(el('span', 'ref-badge', ref));
       if (state.compare === commit.hash) summary.append(el('span', 'compare-badge', t('COMPARE')));
+      if (Array.isArray(commit.refs) && commit.refs.length) summary.append(refBadge(commit.refs));
       const date = el('span', 'commit-date', relativeDate(commit.date));
       date.title = displayDate(commit.date);
       const content = el('span', 'commit-content');
@@ -698,6 +750,7 @@
   window.addEventListener('message', (event) => {
     const message = event.data;
     if (!message || typeof message !== 'object') return;
+    if (message.type === 'treeIndent') return document.documentElement.style.setProperty('--idea-tree-indent', message.indent + 'px');
     if (message.type === 'init') {
       for (const [key, placeholder] of filterDefinitions) {
         filterInputs[key].placeholder = t(placeholder);
