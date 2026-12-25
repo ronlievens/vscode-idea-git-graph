@@ -185,8 +185,19 @@ test('tag refs resolve annotated and nested tags to their targets', async t => {
   await writeFile(join(dir, 'blob'), 'data');
   const blob = git('hash-object', '-w', 'blob');
   git('tag', '-a', 'blob-tag', '-m', 'blob', blob);
+  git('tag', '-a', 'v2.6.11', '-m', 'tree', 'HEAD^{tree}');
+  git('tag', 'light-tree', 'HEAD^{tree}');
+  git('-c', 'advice.nestedTag=false', 'tag', '-a', 'nested-tree', '-m', 'nested', 'v2.6.11');
   const service = new GitService(dir);
   const refs = await service.refs();
+  for (const name of ['v2.6.11', 'light-tree', 'nested-tree', 'blob-tag']) {
+    const revision = 'refs/tags/' + name;
+    assert.equal(refs.find(ref => ref.name === revision)?.nonCommitType, name === 'blob-tag' ? 'blob' : 'tree');
+    assert.deepEqual(await service.log({ revision }), []);
+  }
+  assert.equal((await service.log({ all: true })).length, 2);
+  assert.equal((await service.log({ revision: 'nested' }))[0].hash, first);
+  await assert.rejects(service.revision('v2.6.11'), /tree object/);
   for (const name of ['light', 'annotated', 'nested']) {
     assert.equal(refs.find(ref => ref.name === `refs/tags/${name}`)?.hash, first);
     assert.equal((await service.commitDetails(first)).refs.find(ref => ref.name === `refs/tags/${name}`)?.hash, first);
@@ -194,7 +205,7 @@ test('tag refs resolve annotated and nested tags to their targets', async t => {
   assert.equal(refs.find(ref => ref.name === 'refs/tags/later')?.hash, second);
   assert.equal(refs.find(ref => ref.name === 'refs/tags/blob-tag')?.hash, blob);
   assert.equal((await service.commitDetails(second)).refs.some(ref => ref.name === 'refs/tags/annotated'), false);
-  assert.equal((await service.commitDetails(first)).refs.find(ref => ref.name === 'refs/tags/later')?.hash, second);
+  assert.equal((await service.commitDetails(first)).refs.some(ref => ref.name === 'refs/tags/later'), false);
 });
 
 test('search, content, metadata and safely dispatched actions', async t => {
@@ -272,6 +283,29 @@ test('detached HEAD and invalid HEAD are not treated as an empty repository', as
   await assert.rejects(service.log(), GitError);
   await service.stage(['staged']);
   await assert.rejects(service.unstage(['staged']), GitError);
+});
+
+test('sparse searches bound both Git calls and resume past an empty window', async () => {
+  const service = new GitService('.');
+  const hashes = Array.from({ length: 4097 }, (_, i) => i.toString(16).padStart(40, '0'));
+  let offset = 0;
+  let calls = 0;
+  Object.assign(service, { run: async (args: string[], input?: string) => {
+    calls++;
+    assert.ok(args.some(arg => arg.startsWith('--max-count=')));
+    if (!input) {
+      assert.ok(args.includes('--skip=' + offset));
+      return hashes.slice(offset).join('\n');
+    }
+    assert.ok(args.includes('--no-walk=unsorted'));
+    assert.equal(input.trim().split('\n').length, offset ? 1 : 4096);
+    return '';
+  } });
+  const options = { all: true, text: 'abcd', onNextWindow: (next: number) => { offset = next; } };
+  assert.deepEqual(await service.log(options), []);
+  assert.equal(offset, 4096);
+  await service.log({ ...options, scanOffset: offset });
+  assert.equal(calls, 4);
 });
 
 test('hex search combines message and hash matches before pagination', async t => {
@@ -465,10 +499,12 @@ test('reports a signed commit that Git cannot check as E, not N', async t => {
   assert.equal((await service.log({ all: true }))[0].hash, hash);
   await service.refs();
   assert.equal((await service.commitDetails(hash)).signature.status, '');
+  assert.ok(!calls.some(args => args[0] === 'rev-list' && args.includes('--parents')));
   assert.ok(calls.filter(args => args[0] === 'log').every(args => args.includes('--no-show-signature')));
+  assert.equal(calls.filter(args => args[0] === 'for-each-ref').length, 1);
   assert.doesNotMatch(calls.flat().join(' '), /%G[?KS]|contents:signature|verify-tag/);
   assert.equal((await service.commitDetails(hash, true)).signature.status, 'E');
-  assert.equal(calls.filter(args => args.includes('-1') && args.join(' ').includes('%G?')).length, 1);
+  assert.equal(calls.filter(args => args.includes('-s') && args.join(' ').includes('%G?')).length, 1);
 });
 
 test('commit details include the committer separately from the author', async t => {

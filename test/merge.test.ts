@@ -44,6 +44,11 @@ test('AA reads real index blobs without a base, including literal pathspec chara
   assert.equal(mergeStages(base,left,left)[0].kind, 'both');
   run(['update-index','--index-info'], entry(1, 'ancestor\n'));
   assert.equal((await git.mergeStages(path)).base, 'ancestor\n');
+  run(['update-index','--index-info'], entry(1, 'ø\n') + entry(2, '') + entry(3, '終'));
+  const stages = await git.mergeStages(path);
+  assert.deepEqual([stages.base, stages.left, stages.right], ['ø\n', '', '終']);
+  run(['update-index','--index-info'], entry(2, 'a\0b'));
+  await assert.rejects(git.mergeStages(path), /UTF-8/);
 });
 
 test('named undo and redo handle boundaries and discard divergent future edits', () => {

@@ -1,6 +1,6 @@
 import type * as vscode from 'vscode';
 import type { GitService, HistoryCommit } from './gitService';
-import { webviewSecurity } from './webviewSecurity';
+import { webviewSecurity, webviewSender } from './webviewSecurity';
 import { posix } from 'node:path';
 import { isRecord, isRepositoryPath } from './validation';
 import { t } from './l10n';
@@ -21,7 +21,7 @@ export function openFileHistory(git: GitService, path: string, revision?: string
     request?.abort();
     request = new AbortController();
     const { signal } = request;
-    const send = (payload: object) => { if (!signal.aborted) void panel.webview.postMessage(payload); };
+    const send = webviewSender(panel.webview, () => !signal.aborted);
     try {
       if (entry) {
         const { hash, path, previousPath } = entry;
@@ -68,10 +68,17 @@ export function openFileHistory(git: GitService, path: string, revision?: string
   .line-number { min-width: 4em; padding: 0 1em; text-align: right; color: var(--vscode-editorLineNumber-foreground); user-select: none; }
   .line-text { padding-right: 10px; } .no-newline { color: var(--vscode-descriptionForeground); padding-left: 1em; }
   .added { background: var(--vscode-diffEditor-insertedLineBackground); } .removed { background: var(--vscode-diffEditor-removedLineBackground); } .muted { color: var(--vscode-descriptionForeground); } #status { padding: 10px; }
-</style></head><body><div class="layout"><div class="history"><table><tbody id="commits"></tbody></table><div id="status">Loading…</div></div><section id="diff" class="diff" aria-label="File changes"><div class="diff-line muted">Select a commit</div></section></div>
+</style></head><body><div class="layout"><div class="history"><table><tbody id="commits"></tbody></table><div id="status"></div></div><section id="diff" class="diff" aria-label="File changes"><div class="diff-line muted"></div></section></div>
 <script nonce="${nonce}">
   const vscode = acquireVsCodeApi();
   const list = document.getElementById('commits'), status = document.getElementById('status'), diff = document.getElementById('diff');
+  const labels = ${JSON.stringify({
+    loading: t('Loading…'), select: t('Select a commit'), empty: t('No history found'),
+    limit: t('Showing the first 500 commits'), unchanged: t('No changes to display'),
+    binary: t('No textual changes to display')
+  }).replace(/</g, '\\u003c')};
+  status.textContent = labels.loading;
+  if (diff.firstElementChild) diff.firstElementChild.textContent = labels.select;
   let selected = '', historyCommits = [];
   function relativeDate(value, locale) {
     const time = new Date(value).getTime();
@@ -83,7 +90,7 @@ export function openFileHistory(git: GitService, path: string, revision?: string
   }
   function renderDiff(patch, commit) {
     diff.replaceChildren();
-    if (!patch) { diff.textContent = 'No changes to display'; return; }
+    if (!patch) { diff.textContent = labels.unchanged; return; }
     if (/^(Binary files .* differ|GIT binary patch)$/m.test(patch)) { diff.textContent = 'Binary files differ'; return; }
     const grid = document.createElement('div'); grid.className = 'diff-grid';
     function element(tag, className, text) {
@@ -134,17 +141,17 @@ export function openFileHistory(git: GitService, path: string, revision?: string
       }
     });
     flush();
-    if (hasHunk || commit.previousPath) diff.appendChild(grid); else diff.textContent = 'No textual changes to display';
+    if (hasHunk || commit.previousPath) diff.appendChild(grid); else diff.textContent = labels.binary;
   }
   function select(hash, row) {
     selected = hash; document.querySelectorAll('tr.selected').forEach(item => item.classList.remove('selected')); row.classList.add('selected');
-    diff.textContent = 'Loading…'; vscode.postMessage({ type: 'select', hash });
+    diff.textContent = labels.loading; vscode.postMessage({ type: 'select', hash });
   }
   window.addEventListener('message', event => {
     const message = event.data;
     if (message.type === 'commits') {
-      selected = ''; historyCommits = message.commits; list.replaceChildren(); status.textContent = message.commits.length ? (message.commits.length === 500 ? 'Showing the first 500 commits' : '') : 'No history found';
-      if (!message.commits.length) diff.textContent = 'No changes to display';
+      selected = ''; historyCommits = message.commits; list.replaceChildren(); status.textContent = message.commits.length ? (message.commits.length === 500 ? labels.limit : '') : labels.empty;
+      if (!message.commits.length) diff.textContent = labels.unchanged;
       message.commits.forEach(commit => {
         const row = document.createElement('tr'); row.tabIndex = 0;
         [commit.author, relativeDate(commit.date, message.locale), commit.subject + (commit.path ? ' · ' + commit.path : '')].forEach((value, index) => {

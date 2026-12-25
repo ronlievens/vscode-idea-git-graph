@@ -1,5 +1,5 @@
 import type * as vscode from 'vscode';
-import { withKeyHome, fetchPublicKey, GpgMissingError, importFetchedKey, KeyInfo, externalKey, readKeyring, gpgMissingMessage, changeExternalKey, isKeyId } from './keyImport';
+import { withKeyHome, fetchPublicKey, loadPublicKey, KeyLookupError, GpgMissingError, importFetchedKey, KeyInfo, externalKey, readKeyring, gpgMissingMessage, changeExternalKey, isKeyId } from './keyImport';
 import { t } from './l10n';
 
 type Api = Pick<typeof vscode, 'window' | 'ProgressLocation'>;
@@ -32,21 +32,33 @@ function failure(action: string, keyId: string, error: unknown): Error {
   return new Error(t('Could not {0} public key {1}: {2}', action, keyId, error instanceof Error ? error.message : String(error)));
 }
 
-export async function importKeyWorkflow(api: Api, repository: string, keyId: string, email: string | undefined, send: Send): Promise<void> {
+export async function importKeyWorkflow(api: Api & Pick<typeof vscode, 'workspace'>, repository: string, keyId: string, email: string | undefined, send: Send): Promise<void> {
   if (!isKeyId(keyId)) throw new Error('Invalid key ID');
   let imported = false;
   const report = (state: KeyMessage['state']) => send({ type: 'keyImport', keyId, state });
   try {
     await report('fetching');
-    await withKeyHome(repository, async (program, directory) => {
-      const key = await api.window.withProgress(
-        { location: api.ProgressLocation.Notification, title: t('Looking up key {0}…', keyId) },
-        () => fetchPublicKey(program, directory, keyId, email));
+    const preview = (file?: Uint8Array) => withKeyHome(repository, async (program, directory) => {
+      const key = file
+        ? await loadPublicKey(program, directory, keyId, file)
+        : await api.window.withProgress(
+          { location: api.ProgressLocation.Notification, title: t('Looking up key {0}…', keyId) },
+          () => fetchPublicKey(program, directory, keyId, email));
       if (!await ask(api, 'showInformationMessage', 'Public key found', `${describe(key)}\n\nImport this public key into your local GPG keyring?`, 'Import')) return;
       await report('running');
       await importFetchedKey(program, repository, directory, key);
       imported = true;
     });
+    try {
+      await preview();
+    } catch (error) {
+      if (!(error instanceof KeyLookupError)) throw error;
+      const detail = 'Ask the signer for an ASCII-armored public key (.asc) that includes a user ID. Verify the full fingerprint with the signer before importing.';
+      if (!await ask(api, 'showWarningMessage', t('No usable public key found online for {0}', keyId), detail, 'Choose File…')) return;
+      const files = await api.window.showOpenDialog({ canSelectMany: false, filters: { 'Public key': ['asc', 'pgp', 'txt'] } });
+      if (!files?.length) return;
+      await preview(await api.workspace.fs.readFile(files[0]));
+    }
     if (!imported) return;
     void api.window.showInformationMessage(t('Imported public key {0}. It is not trusted yet.', keyId));
   } catch (error) {

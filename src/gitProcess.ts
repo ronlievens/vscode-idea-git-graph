@@ -70,3 +70,7 @@ export async function runGit(repository: string, args: string[], options?: GitOp
   if (result.code !== 0) throw new GitError(args, result.code, result.stderr);
   return result.stdout;
 }
+
+export async function gitText(repository: string, args: string[], options?: GitOptions) {
+  return (await runGit(repository, args, options)).toString('utf8');
+}

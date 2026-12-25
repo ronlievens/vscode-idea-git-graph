@@ -228,12 +228,18 @@ async function download(url: string): Promise<string> {
     if (size > 8 * 1024 * 1024) throw new Error('Public key response too large');
     chunks.push(Buffer.from(chunk));
   }
-  const armor = Buffer.concat(chunks).toString('utf8').trim();
+  return publicKeyArmor(Buffer.concat(chunks));
+}
+
+function publicKeyArmor(data: Uint8Array): string {
+  const armor = Buffer.from(data).toString('utf8').trim();
   if (!/^-----BEGIN PGP PUBLIC KEY BLOCK-----\r?\n[\s\S]+\n-----END PGP PUBLIC KEY BLOCK-----$/.test(armor)) {
     throw new Error('No armored public key');
   }
   return armor;
 }
+
+export class KeyLookupError extends Error {}
 
 export async function lookupPublicKey(value: string, inspect: (armor: string, id: string) => Promise<KeyInfo | undefined>, wkd?: (id: string) => Promise<KeyInfo | undefined>): Promise<KeyInfo> {
   const id = normalizeKeyId(value);
@@ -260,23 +266,36 @@ export async function lookupPublicKey(value: string, inspect: (armor: string, id
     if (info?.userIds.length) return info;
     failures.push('WKD: no matching key with user IDs');
   }
-  throw new Error(failures.join(' | '));
+  throw new KeyLookupError(failures.join(' | '));
 }
 
 // Relative paths also work with Git for Windows' bundled GPG.
+async function inspectPublicKey(program: string, directory: string, armor: string, id: string) {
+  await writeFile(join(directory, 'candidate.asc'), armor + '\n', { mode: 0o600 });
+  const result = await gpg(program, ['--homedir', '.', '--import', '--', 'candidate.asc'], directory);
+  if (result.code !== 0) throw new Error(result.stderr.trim() || 'GPG import failed');
+  return findKey(program, directory, id, ['--homedir', '.']);
+}
+
 export async function fetchPublicKey(program: string, directory: string, keyId: string, email?: string): Promise<KeyInfo> {
   const home = ['--homedir', '.'];
-  const candidate = join(directory, 'candidate.asc');
-  const info = await lookupPublicKey(keyId, async (armor, id) => {
-    await writeFile(candidate, armor + '\n', { mode: 0o600 });
-    const result = await gpg(program, [...home, '--import', '--', 'candidate.asc'], directory);
-    if (result.code !== 0) throw new Error(result.stderr.trim() || 'GPG import failed');
-    return findKey(program, directory, id, home);
-  }, isEmail(email) ? async id => {
-    await gpg(program, [...home, '--auto-key-locate', 'clear,wkd', '--locate-keys', '--', email], directory);
-    return findKey(program, directory, id, home);
-  } : undefined);
+  const info = await lookupPublicKey(keyId, (armor, id) => inspectPublicKey(program, directory, armor, id),
+    isEmail(email) ? async id => {
+      await gpg(program, [...home, '--auto-key-locate', 'clear,wkd', '--locate-keys', '--', email], directory);
+      return findKey(program, directory, id, home);
+    } : undefined);
+  return preparePublicKey(program, directory, info);
+}
 
+export async function loadPublicKey(program: string, directory: string, keyId: string, data: Uint8Array): Promise<KeyInfo> {
+  const info = await inspectPublicKey(program, directory, publicKeyArmor(data), normalizeKeyId(keyId));
+  if (!info?.userIds.length) throw new Error(`The file must contain public key ${keyId} with a user ID.`);
+  return preparePublicKey(program, directory, info);
+}
+
+async function preparePublicKey(program: string, directory: string, info: KeyInfo): Promise<KeyInfo> {
+  const candidate = join(directory, 'candidate.asc');
+  const home = ['--homedir', '.'];
   // A response may contain extra keys. Only carry the previewed public key across.
   const exported = await gpg(program, [...home, '--armor', '--export', '--', info.fingerprint], directory);
   if (exported.code !== 0 || !exported.stdout) throw new Error(exported.stderr.trim() || 'GPG export failed');

@@ -3,9 +3,23 @@ import { runCommitActionWorkflow } from './commitActions';
 import { GitService } from './gitService';
 import { t } from './l10n';
 
+const requests = new Map<string, AbortController>();
+
 export async function showReflog(git: GitService, refresh: () => Promise<void>,
   compare: (git: GitService, hash: string, base: string) => Promise<void>) {
-  const entries = await git.reflog();
+  requests.get(git.repository)?.abort();
+  const request = new AbortController();
+  requests.set(git.repository, request);
+  let entries;
+  try {
+    entries = await git.reflog(request.signal);
+    if (request.signal.aborted) return;
+  } catch (error) {
+    if (request.signal.aborted) return;
+    throw error;
+  } finally {
+    if (requests.get(git.repository) === request) requests.delete(git.repository);
+  }
   if (!entries.length) {
     void vscode.window.showInformationMessage(t('No reflog entries found.'));
     return;

@@ -29,6 +29,7 @@ test('Changes Plus derives colors and text sizes from the webview theme', () => 
 function webview() {
   class Node {
     children = [];
+    hidden = false;
     attributes = {};
     value = '';
     append(...items) { this.children.push(...items); }
@@ -39,7 +40,7 @@ function webview() {
     click() { if (!this.disabled) this.onclick(); }
     querySelectorAll(selector) {
       if (selector === '[data-key]') return [toggle];
-      return [nodes.push, nodes.sync, toggle, nodes.pushOnly, nodes.pullOnly].filter(item => !item.disabled);
+      return [nodes.push, nodes.sync, toggle, nodes.pushOnly, nodes.pullOnly, nodes.createPatch, nodes.stash].filter(item => !item.disabled);
     }
     querySelector(selector) { return this.querySelectorAll(selector)[0]; }
   }
@@ -120,7 +121,14 @@ test('Changes Plus selects Commit or Amend before Publish Branch and Sync Change
   nodes.amend.oninput();
   assert.equal(nodes.verb.textContent, 'Publish Branch');
   assert.equal(nodes.primaryIcon.className, 'codicon codicon-cloud-upload');
-  assert.equal(nodes.more.hidden, true);
+  assert.equal(nodes.more.hidden, false);
+  assert.equal(nodes.more.disabled, false);
+  for (const type of ['createPatch', 'stash']) {
+    nodes.more.click();
+    assert.equal(nodes.menu.hidden, false);
+    nodes[type].click();
+    assert.deepEqual({...sent.at(-1)}, {type, root:'/repo'});
+  }
   assert.equal(nodes.commit.disabled, false);
   nodes.commit.click();
   assert.deepEqual({...sent.at(-1)}, {type:'publish', root:'/repo', branch:'main'});
@@ -159,22 +167,22 @@ test('Sync Changes updates counters on a clean tree and offers standalone Push a
   assert.equal(sent.length, before);
 });
 
-test('a clean up-to-date branch disables both halves of Commit even with a draft', () => {
+test('a clean up-to-date branch keeps the secondary menu available even with a draft', () => {
   const {nodes, update} = webview();
   update({upstream:true, ahead:0, behind:0});
   assert.equal(nodes.verb.textContent, 'Commit');
   assert.equal(nodes.commit.disabled, true);
-  assert.equal(nodes.more.disabled, true);
+  assert.equal(nodes.more.disabled, false);
   nodes.more.click();
-  assert.equal(nodes.menu.hidden, true);
+  assert.equal(nodes.menu.hidden, false);
   nodes.message.value = 'draft';
   nodes.message.oninput();
   assert.equal(nodes.commit.disabled, true);
-  assert.equal(nodes.more.disabled, true);
+  assert.equal(nodes.more.disabled, false);
   update({branch:undefined, message:''});
   assert.equal(nodes.verb.textContent, 'Commit');
   assert.equal(nodes.commit.disabled, true);
-  assert.equal(nodes.more.disabled, true);
+  assert.equal(nodes.more.disabled, false);
 });
 
 test('clearing a draft keeps commit actions enabled until changes disappear or the view is busy', () => {
@@ -196,7 +204,7 @@ test('clearing a draft keeps commit actions enabled until changes disappear or t
     assert.equal(nodes.menu.hidden, false);
     update(state);
     assert.equal(nodes.commit.disabled, true);
-    assert.equal(nodes.more.disabled, true);
+    assert.equal(nodes.more.disabled, !!state.isLoading);
     assert.equal(nodes.menu.hidden, true);
     assert.equal(nodes.more.attributes['aria-expanded'], 'false');
   }

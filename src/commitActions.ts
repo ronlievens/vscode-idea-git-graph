@@ -1,4 +1,4 @@
-import { runGit } from './gitProcess';
+import { gitText } from './gitProcess';
 import { isHash } from './validation';
 import { access, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -25,13 +25,13 @@ export type CommitAction =
 export async function executeCommitAction(repository: string, action: CommitAction, confirm: (message: string) => Promise<boolean>): Promise<boolean> {
   if (!repository || repository.includes('\0')) throw new Error(t('Invalid repository path'));
   const git = new GitService(repository);
-  const run = async (args: string[], env?: NodeJS.ProcessEnv) => (await runGit(repository, args, { env })).toString('utf8');
+  const run = (args: string[], env?: NodeJS.ProcessEnv) => gitText(repository, args, { env });
   const revision = (value: string) => git.revision(value);
   async function resolveSelection(hashes: string[]) {
     if (!Array.isArray(hashes) || hashes.length < 2) throw new Error(t('Select at least two commits'));
     if (!hashes.every(isHash)) throw new Error(t('Expected full commit hashes'));
-    const selected = (await runGit(repository, ['cat-file', '--batch-check=%(objectname) %(objecttype)'],
-      { input: hashes.join('\n') + '\n' })).toString().trim().split('\n').map(line => {
+    const selected = (await gitText(repository, ['cat-file', '--batch-check=%(objectname) %(objecttype)'],
+      { input: hashes.join('\n') + '\n' })).trim().split('\n').map(line => {
         const [hash, type] = line.split(' ');
         if (!isHash(hash) || type !== 'commit') throw new Error(t('Invalid revision'));
         return hash;
@@ -228,14 +228,12 @@ export async function executeCommitAction(repository: string, action: CommitActi
 export async function commitMessages(repository: string, hashes: string[]): Promise<string> {
   if (!hashes.every(isHash)) throw new Error(t('Expected full commit hashes'));
   const selection = new Set(hashes);
-  const ordered = (await runGit(repository, ['rev-list', '--reverse', '--topo-order', ...hashes])).toString().trim().split('\n')
+  const ordered = (await gitText(repository, ['rev-list', '--reverse', '--topo-order', ...hashes])).trim().split('\n')
     .filter(hash => selection.has(hash));
-  const messages: string[] = [];
-  for (const hash of ordered) {
-    const message = (await runGit(repository, ['log', '-1', '--no-show-signature', '--encoding=UTF-8', '--format=%B', hash, '--'])).toString();
-    messages.push(message.replace(/[\r\n]+$/, ''));
-  }
-  return messages.filter(Boolean).join('\n\n');
+  if (!ordered.length) return '';
+  const messages = await gitText(repository, ['log', '--no-walk=unsorted', '--no-show-signature',
+    '--encoding=UTF-8', '-z', '--format=%B', ...ordered, '--']);
+  return messages.split('\0').map(message => message.replace(/[\r\n]+$/, '')).filter(Boolean).join('\n\n');
 }
 
 /** Host entry point. Returns false when a prompt is cancelled. */
@@ -263,7 +261,7 @@ export async function runCommitActionWorkflow(repository: string, type: CommitAc
     const git = new GitService(repository);
     const upstream = await git.revision(target);
     const head = await git.revision('HEAD');
-    const raw = (await runGit(repository, ['rev-list', '--reverse', '--topo-order', `${upstream}..${head}`])).toString().trim();
+    const raw = (await gitText(repository, ['rev-list', '--reverse', '--topo-order', `${upstream}..${head}`])).trim();
     const steps: RebaseStep[] = [];
     for (const commit of raw ? raw.split('\n') : []) {
       const choice = await pick(['pick', 'fixup', 'squash', 'drop', 'reword', 'edit'], t('Action for commit {0}', commit));

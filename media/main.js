@@ -56,6 +56,27 @@
   };
   const context = (node, values) => node.setAttribute('data-vscode-context', JSON.stringify(values));
   const collapsed = new Set();
+  function pathTree(items, branches = false) {
+    const folder = (name, path) => ({ name, path, children: new Map(), entries: [], count: 0 });
+    const root = folder('', '');
+    for (const item of items) {
+      const parts = (branches ? item : item.path).split('/');
+      const name = parts.pop();
+      let node = root;
+      for (const part of parts) {
+        if (!node.children.has(part)) {
+          const child = folder(part, node.path ? node.path + '/' + part : part);
+          node.children.set(part, child);
+          if (branches) node.entries.push({ child });
+        }
+        node = node.children.get(part);
+        node.count++;
+      }
+      node.entries.push(branches ? { ref: item, name } : item);
+    }
+    return root;
+  }
+
   function group(key, label, count, keys = [key], folderIcon = false) {
     const section = el('details', 'tree-group');
     section.open = !keys.some((item) => collapsed.has(item));
@@ -86,7 +107,14 @@
   refSearchBox.append(icon('search'), refSearch, button('+', t('Add Worktree…'), () => send({ type: 'worktree' }), 'text-button'));
   const refTree = el('div', 'ref-tree');
   sidebar.append(refSearchBox, refTree);
-  refSearch.addEventListener('input', () => renderRefs());
+  let refSearchTimer;
+  refSearch.addEventListener('input', () => {
+    clearTimeout(refSearchTimer);
+    const refs = state.refs;
+    if (refSearch.value && (refs.local?.length || 0) + (refs.remote?.length || 0) + (refs.tags?.length || 0) > 500)
+      refSearchTimer = setTimeout(renderRefs, 100);
+    else renderRefs();
+  });
   const center = el('section', 'history');
   const detailsPanel = el('aside', 'details');
   function splitter(panel, side, label) {
@@ -165,6 +193,10 @@
     input.placeholder = t(placeholder);
     input.setAttribute('aria-label', t(placeholder));
     input.addEventListener('input', () => {
+      if (filterTimer === undefined) {
+        detailRequest++;
+        send({ type: 'cancelSearch' });
+      }
       clearTimeout(filterTimer);
       filterTimer = setTimeout(emitFilters, 250);
     });
@@ -223,6 +255,7 @@
     highlightedRef = next;
   }
   function renderRefs() {
+    clearTimeout(refSearchTimer);
     clear(refTree);
     refRows.clear();
     highlightedRef = undefined;
@@ -241,8 +274,9 @@
         if (key === 'stashes') ref = /^(stash@\{\d+\})(?::|$)/.exec(ref)?.[1] || ref;
         const row = el('div', 'ref-row');
         const isHead = key === 'local' && Boolean(ref) && (ref === state.refs.head || ref === state.branch);
-        if (!refRows.has(ref)) refRows.set(ref, []);
-        refRows.get(ref).push(row);
+        const filterRef = key === 'tags' ? 'refs/tags/' + ref : ref;
+        if (!refRows.has(filterRef)) refRows.set(filterRef, []);
+        refRows.get(filterRef).push(row);
         if (isHead) row.classList.add('current-ref');
         context(row, { webviewSection: key === 'tags' ? 'tag' : key === 'stashes' ? 'stash' : 'branch', target: ref, kind: key, isHead, hasUpstream: key === 'local' && tracked.has(ref) });
         if (key === 'stashes') {
@@ -260,7 +294,7 @@
         }
         const filter = () => {
           clearSelection();
-          filterInputs.branch.value = ref;
+          filterInputs.branch.value = filterRef;
           updateFilterLabels();
           emitFilters();
           highlightRef();
@@ -284,32 +318,17 @@
         parent.append(row);
       }
       if (key === 'local' || key === 'remote') {
-        const root = { folders: new Map(), entries: [] };
-        for (const ref of values) {
-          const parts = ref.split('/');
-          let node = root;
-          for (const part of parts.slice(0, -1)) {
-            if (!node.folders.has(part)) {
-              const child = { folders: new Map(), entries: [] };
-              node.folders.set(part, child);
-              node.entries.push({ name: part, child });
-            }
-            node = node.folders.get(part);
-          }
-          node.entries.push({ ref, name: parts[parts.length - 1] });
-        }
-        function renderBranchTree(node, parent, path = '') {
+        function renderBranchTree(node, parent) {
           for (const { ref, name, child } of node.entries) {
             if (!child) { renderRef(ref, parent, name); continue; }
-            const folderPath = path ? path + '/' + name : name;
-            const folder = group(`refs:${key}:${folderPath}`, name, '', undefined, true);
+            const folder = group(`refs:${key}:${child.path}`, child.name, '', undefined, true);
             folder.classList.add('ref-folder');
             if (query) folder.open = true;
             parent.append(folder);
-            renderBranchTree(child, folder, folderPath);
+            renderBranchTree(child, folder);
           }
         }
-        renderBranchTree(root, section);
+        renderBranchTree(pathTree(values, true), section);
       } else {
         for (const ref of values) renderRef(ref, section);
       }
@@ -357,7 +376,12 @@
   }
 
 
+  let detailRequest = 0;
   function resetSelection() {
+    if (state.selected) {
+      detailRequest++;
+      send({ type: 'cancelDetails' });
+    }
     selectedHashes = [];
     selectionAnchor = null;
     state.selected = null;
@@ -374,7 +398,7 @@
   function select(hash) {
     state.selected = hash;
     state.details = null;
-    send({ type: 'select', hash, ...(state.compare ? { compare: state.compare } : {}) });
+    send({ type: 'select', request: ++detailRequest, hash, ...(state.compare ? { compare: state.compare } : {}) });
     renderCommits();
     renderDetails();
   }
@@ -390,6 +414,7 @@
   const laneSpacing = 11;
   const overscan = 10;
   let graphRows = [];
+  let visibleRows = new Map();
   let visibleStart = -1;
   let visibleEnd = -1;
   let scrollFrame = 0;
@@ -461,6 +486,7 @@
   }
   function renderCommits() {
     const focused = document.activeElement && document.activeElement.classList.contains('commit-main') ? document.activeElement.dataset.index : null;
+    visibleRows.clear();
     visibleStart = visibleEnd = -1;
     renderVisibleCommits();
     if (focused !== null) {
@@ -479,7 +505,14 @@
     const top = el('div', 'virtual-spacer');
     top.style.height = `${start * rowHeight}px`;
     fragment.append(top);
+    const nextRows = new Map();
     for (let index = start; index < end; index++) {
+      const cached = visibleRows.get(index);
+      if (cached) {
+        nextRows.set(index, cached);
+        fragment.append(cached);
+        continue;
+      }
       const commit = state.commits[index];
       const { lane, color, before, widthAfter, edges, incoming } = graphRows[index];
       const width = Math.max(1, before.length, widthAfter) * laneSpacing + 5;
@@ -541,8 +574,10 @@
       title.title = title.textContent;
       main.append(content, author, date);
       row.append(main);
+      nextRows.set(index, row);
       fragment.append(row);
     }
+    visibleRows = nextRows;
     const bottom = el('div', 'virtual-spacer');
     bottom.style.height = `${(state.commits.length - end) * rowHeight}px`;
     fragment.append(bottom);
@@ -643,6 +678,25 @@
     }
   }
 
+  function renderSignature(meta, detail) {
+    if (signedCommit(detail)) {
+      const { status, signer, key } = detail.signature;
+      const labels = {
+        G: 'Good signature', B: 'Bad signature', U: 'Signed (untrusted key)',
+        X: 'Good signature, expired', Y: 'Good signature, expired key',
+        R: 'Good signature, revoked key', E: 'Unverified (missing key)'
+      };
+      const kind = { G: 'valid', U: 'untrusted', E: 'missing-key', B: 'bad', X: 'bad', Y: 'bad', R: 'bad' }[status];
+      const [className, iconName] = signatureStyles[kind] || signatureStyles.unknown;
+      const label = status === 'E' && isPgpKey(key) ? t('Unverified (no public key {key})', { key })
+        : t(labels[status] || 'Unknown signature status') + (['G', 'U'].includes(status) && isPgpKey(key) ? ' · ' + key : '');
+      const title = [label, signer && t('Signer: {signer}', { signer }), key && t('Key: {key}', { key }), t('Git status: {status}', { status })].filter(Boolean).join('\n');
+      const signature = signatureNode('signature-badge ' + className, iconName,
+        label, title, key, { E: 'importPublicKey', U: 'trustPublicKey' }[status], status === 'E' ? detail.committer && detail.committer.email : undefined, detail.signature);
+      meta.append(el('span', 'meta-label', t('Signature')), signature);
+    }
+  }
+
   function renderDetails() {
     clear(detailsPanel);
     detailsPanel.hidden = detailsSplitter.hidden = selectedHashes.length === 0;
@@ -678,22 +732,7 @@
     }
     field('Date', displayDate(detail.date));
     field('Refs', (Array.isArray(detail.refs) ? detail.refs : []).join(', '));
-    if (signedCommit(detail)) {
-      const { status, signer, key } = detail.signature;
-      const labels = {
-        G: 'Good signature', B: 'Bad signature', U: 'Signed (untrusted key)',
-        X: 'Good signature, expired', Y: 'Good signature, expired key',
-        R: 'Good signature, revoked key', E: 'Unverified (missing key)'
-      };
-      const kind = { G: 'valid', U: 'untrusted', E: 'missing-key', B: 'bad', X: 'bad', Y: 'bad', R: 'bad' }[status];
-      const [className, iconName] = signatureStyles[kind] || signatureStyles.unknown;
-      const label = status === 'E' && isPgpKey(key) ? t('Unverified (no public key {key})', { key })
-        : t(labels[status] || 'Unknown signature status') + (['G', 'U'].includes(status) && isPgpKey(key) ? ' · ' + key : '');
-      const title = [label, signer && t('Signer: {signer}', { signer }), key && t('Key: {key}', { key }), t('Git status: {status}', { status })].filter(Boolean).join('\n');
-      const signature = signatureNode('signature-badge ' + className, iconName,
-        label, title, key, { E: 'importPublicKey', U: 'trustPublicKey' }[status], status === 'E' ? detail.committer && detail.committer.email : undefined, detail.signature);
-      meta.append(el('span', 'meta-label', t('Signature')), signature);
-    }
+    renderSignature(meta, detail);
     const tagBox = el('div', 'tag-signatures');
     renderTagSignatures(tagBox, detail);
     meta.append(tagBox);
@@ -701,29 +740,32 @@
     // Drop blank lines around the body, but keep the indentation of its first line.
     const body = (detail.message || '').split('\n').slice(1).join('\n').replace(/^(?:[ \t\r]*\n)+/, '').trimEnd();
     if (body) content.append(el('pre', 'message-body', body));
-    const files = Array.isArray(detail.files) ? detail.files : [];
+    const list = Array.isArray(detail.files) ? detail.files : [];
+    const files = detail.expanded ? list : list.slice(0, 1000);
     if (state.compare && files.length) {
       content.append(button(t('Open multi-file diff'), t('Show all changes'), () => send({ type: 'multiDiff', hash: detail.hash, compare: state.compare }), 'text-button multi-diff'));
     }
-    if (files.length) content.append(el('div', 'files-heading', t('CHANGED FILES · {count}', { count: files.length })));
-    const root = { children: new Map(), files: [], count: 0 };
-    for (const file of files) {
-      const parts = file.path.split('/');
-      let node = root;
-      let path = '';
-      for (const part of parts.slice(0, -1)) {
-        path = path ? path + '/' + part : part;
-        if (!node.children.has(part)) node.children.set(part, { name: part, path, children: new Map(), files: [], count: 0 });
-        node = node.children.get(part);
-        node.count++;
-      }
-      node.files.push(file);
+    const total = detail.total || list.length;
+    if (files.length) content.append(el('div', 'files-heading', t('CHANGED FILES · {count}', { count: total })));
+    if (total > files.length) {
+      const banner = el('div', 'file-page', t('Showing {count} of {total} files', {
+        count: files.length.toLocaleString(), total: total.toLocaleString()
+      }));
+      const expand = button(t('Show all'), t('Show all'), () => {
+        expand.disabled = true;
+        if (list.length === total) {
+          detail.expanded = true;
+          renderDetails();
+        } else send({ type: 'showAllFiles', request: detailRequest });
+      }, 'text-button');
+      banner.append(expand);
+      content.append(banner);
     }
-    function renderFolder(node, parent) {
+    function* renderFolder(node, parent) {
       for (let child of node.children.values()) {
         const names = [child.name];
         const keys = ['files:' + child.path];
-        while (!child.files.length && child.children.size === 1) {
+        while (!child.entries.length && child.children.size === 1) {
           child = child.children.values().next().value;
           names.push(child.name);
           keys.push('files:' + child.path);
@@ -731,9 +773,9 @@
         const folder = group(keys[0], names.join('/'), child.count, keys, true);
         folder.classList.add('file-folder');
         parent.append(folder);
-        renderFolder(child, folder);
+        yield* renderFolder(child, folder);
       }
-      for (const file of node.files) {
+      for (const file of node.entries) {
         const fileButton = button('', t('Open diff for {path}', { path: file.path }), () => send({ type: 'diff', path: file.path, hash: detail.hash, ...(state.compare ? { compare: state.compare } : {}), ...(file.status ? { status: file.status } : {}) }), 'file-row');
         context(fileButton, { webviewSection: 'file', target: file.path, path: file.path, hash: detail.hash, ...(state.compare ? { compare: state.compare } : {}), ...(file.status ? { status: file.status } : {}), ...(file.oldPath ? { oldPath: file.oldPath } : {}) });
         const status = typeof file.status === 'string' ? file.status.charAt(0).toUpperCase() : '';
@@ -741,15 +783,24 @@
         if (status) fileButton.append(el('span', 'file-status status-' + (/^[A-Z]$/.test(status) ? status : 'unknown'), `(${status})`));
         if (file.oldPath) fileButton.title += ` (${file.oldPath} → ${file.path})`;
         parent.append(fileButton);
+        yield;
       }
     }
-    renderFolder(root, content);
+    const rows = renderFolder(pathTree(files), content);
     detailsPanel.append(content);
+    function drawBatch() {
+      if (content.isConnected === false) return;
+      const batch = files.length > 1000 ? 250 : files.length + 1;
+      for (let i = 0; i < batch; i++) if (rows.next().done) return;
+      requestAnimationFrame(drawBatch);
+    }
+    drawBatch();
   }
 
   window.addEventListener('message', (event) => {
     const message = event.data;
     if (!message || typeof message !== 'object') return;
+    if (message.request !== undefined && message.request !== detailRequest) return;
     if (message.type === 'treeIndent') return document.documentElement.style.setProperty('--idea-tree-indent', message.indent + 'px');
     if (message.type === 'init') {
       for (const [key, placeholder] of filterDefinitions) {
@@ -768,7 +819,7 @@
       state.commits = Array.isArray(incoming.commits) ? incoming.commits : [];
       if (incoming.filters && (incoming.filters.branch || '') !== (state.filters.branch || '')) resetSelection();
       const loadedHashes = new Set(state.commits.map(commit => commit.hash));
-      selectedHashes = selectedHashes.filter(hash => loadedHashes.has(hash));
+      selectedHashes = selectedHashes.filter(hash => loadedHashes.has(hash) || incoming.selection?.includes(hash));
       if (!selectedHashes.length) resetSelection();
       const active = selectedHashes.includes(state.selected) ? state.selected : selectedHashes[0];
       const compare = selectedHashes.length === 2 ? selectedHashes.find(hash => hash !== active) : null;
@@ -800,7 +851,7 @@
         const index = state.commits.findIndex(commit => commit.hash === hash);
         commitList.scrollTop = Math.max(0, index * rowHeight - commitList.clientHeight / 2);
         select(hash);
-      } else if (selectionChanged) select(active);
+      } else if (selectionChanged || (active && incoming.reloadDetails)) select(active);
       else { renderCommits(); renderDetails(); }
     } else if (message.type === 'gpgUnavailable') {
       state.gpgUnavailable = true;
@@ -814,7 +865,15 @@
       else busyKeys.delete(message.keyId);
       renderDetails();
       // Ask for the details again, which re-runs commit and tag verification.
-      if (message.state === 'done' && state.selected) send({ type: 'select', hash: state.selected, ...(state.compare ? { compare: state.compare } : {}) });
+      if (message.state === 'done' && state.selected) send({ type: 'select', request: ++detailRequest, hash: state.selected, ...(state.compare ? { compare: state.compare } : {}) });
+    } else if (message.type === 'allFiles' && state.details && !state.details.expanded) {
+      state.details.files = state.details.files.concat(message.files);
+      state.details.expanded = true;
+      renderDetails();
+    } else if (message.type === 'commitSignature' && state.details && message.hash === state.selected) {
+      state.details.signature = message.signature;
+      const meta = detailsPanel.querySelector('.metadata');
+      if (meta) renderSignature(meta, state.details);
     } else if (message.type === 'tagSignatures' && state.details && message.hash === state.details.hash) {
       state.details.verifyingTags = false;
       state.details.tags = message.tags;

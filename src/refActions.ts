@@ -1,7 +1,7 @@
 import type * as vscode from 'vscode';
 import type { GitService } from './gitService';
 import { parseRemotes } from './repositoryInfo';
-import { runGit } from './gitProcess';
+import { gitText } from './gitProcess';
 import { isArgument } from './validation';
 import { errorMessage } from './gitApi';
 import { t } from './l10n';
@@ -41,7 +41,7 @@ function nativeDialogs(): RefActionDialogs {
 export function createRefActions(service: GitService, refresh: () => void | Promise<void>, dialogs: RefActionDialogs = nativeDialogs()): {
   run(action: RefAction, target?: string): Promise<boolean>;
 } {
-  const git = async (args: string[]) => (await runGit(service.repository, args)).toString('utf8');
+  const git = (args: string[]) => gitText(service.repository, args);
   const remote = async (target?: string): Promise<string | undefined> => {
     const remotes = (await git(['remote'])).split('\n').filter(Boolean);
     const selected = target === undefined ? await dialogs.pick(remotes, { placeHolder: t('Choose a remote') }) : target;

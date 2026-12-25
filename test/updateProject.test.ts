@@ -14,7 +14,7 @@ test('Update Project contributes a customizable shortcut, SCM button and scoped 
   const command = contributes.commands.find((entry: any) => entry.command === id);
   assert.equal(labels[command.title.slice(1, -1)], 'Update Project');
   assert.equal(command.icon, '$(repo-pull)');
-  assert.ok(contributes.menus['scm/title'].some((entry: any) => entry.command === id));
+  assert.ok(contributes.menus['view/title'].some((entry: any) => entry.command === id && entry.when === 'view == ideaGitGraph.changesPlusView'));
   const shortcut = contributes.keybindings.find((entry: any) => entry.command === id);
   assert.equal(shortcut.key, 'ctrl+t');
   assert.equal(shortcut.mac, 'cmd+t');

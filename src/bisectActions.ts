@@ -18,7 +18,7 @@ export const bisectMenu = [
 async function pickGood(git: GitService, bad: string) {
   const [history, refs] = await Promise.all([git.log({ revision: bad, limit: 201 }), git.refs()]);
   return vscode.window.showQuickPick([
-    ...refs.filter(ref => ref.name.startsWith('refs/tags/') && ref.hash !== bad)
+    ...refs.filter(ref => ref.name.startsWith('refs/tags/') && !ref.nonCommitType && ref.hash !== bad)
       .map(ref => ({ label: '$(tag) ' + ref.name.slice(10), description: ref.hash.slice(0, 10), hash: ref.hash })),
     ...history.slice(1).map(entry => ({ label: entry.subject, description: entry.hash.slice(0, 10), hash: entry.hash }))
   ], { title: t('Bisect: Select a known good commit or tag'), matchOnDescription: true,

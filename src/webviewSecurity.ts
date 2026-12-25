@@ -1,6 +1,10 @@
 import { randomBytes } from 'node:crypto';
 import type { Webview } from 'vscode';
 
+export function webviewSender(view: Webview, active: () => boolean) {
+  return (message: object) => active() && view.postMessage(message);
+}
+
 export function webviewSecurity(view: Webview, options: { images?: boolean; icons?: boolean; inlineStyle?: boolean } = {}) {
   const nonce = randomBytes(16).toString('hex');
   const styles = view.cspSource + (options.inlineStyle ? ` 'nonce-${nonce}'` : '');

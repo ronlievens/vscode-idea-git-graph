@@ -1,0 +1,46 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { CommitDetailsCache } from '../src/commitDetailsCache';
+import type { CommitDetails } from '../src/gitService';
+
+const hash = (n: number) => n.toString(16).padStart(40, '0');
+
+test('detail cache evicts by file budget in LRU order, isolates comparisons and skips oversized results', async () => {
+  const calls: string[] = [];
+  const cache = new CommitDetailsCache({
+    repository: '/repo',
+    async commitDetails(id) {
+      calls.push(id);
+      return { diff: { files: Array(id === hash(4) ? 15001 : 6000) } } as CommitDetails;
+    }
+  });
+  const a = await cache.load(hash(1));
+  await cache.load(hash(2));
+  assert.equal(await cache.load(hash(1)), a);
+  await cache.load(hash(3));
+  await cache.load(hash(4));
+  await cache.load(hash(4));
+  assert.equal(await cache.load(hash(1)), a);
+  await cache.load(hash(2));
+  await cache.load(hash(2), hash(3));
+  assert.deepEqual(calls, [1, 2, 3, 4, 4, 2, 2].map(hash));
+});
+
+test('detail cache caps entries at 50 and rejects cancelled hits', async () => {
+  let calls = 0;
+  const cache = new CommitDetailsCache({
+    repository: '/repo',
+    async commitDetails() {
+      calls++;
+      return { diff: { files: [] } } as unknown as CommitDetails;
+    }
+  });
+  for (let i = 0; i < 51; i++) await cache.load(hash(i));
+  await cache.load(hash(1));
+  await cache.load(hash(0));
+  assert.equal(calls, 52);
+  await assert.rejects(cache.load(hash(0), undefined, AbortSignal.abort()), { name: 'AbortError' });
+  cache.clear();
+  await cache.load(hash(0));
+  assert.equal(calls, 53);
+});

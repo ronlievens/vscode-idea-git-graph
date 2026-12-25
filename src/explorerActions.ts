@@ -1,6 +1,7 @@
+import { isHash } from './validation';
 import { revisionUri } from './revisionUri';
 import * as vscode from 'vscode';
-import { runGit } from './gitProcess';
+import { gitText } from './gitProcess';
 import { isAbsolute, relative, sep } from 'node:path';
 import { stat } from 'node:fs/promises';
 import { errorMessage, GitRepository } from './gitApi';
@@ -60,12 +61,12 @@ export function registerExplorerActions(context: vscode.ExtensionContext, update
         if (action === 'history' && selected && !path) throw new Error(t('Select a file, not a folder.'));
         if (fileActions.includes(action) && (!selected || !path)) throw new Error(t('Select a file or folder within the repository.'));
         const service = new GitService(root);
-        const run = async (args: string[], input?: string) => (await runGit(root, args, { input })).toString('utf8');
+        const run = (args: string[], input?: string) => gitText(root, args, { input });
         const refresh = () => { updateIndicator(repository); return repository.status(); };
         const mutate = async (operation: () => Promise<unknown>) => { try { await operation(); } finally { await refresh(); } };
         const pickRef = async () => {
           const refs = await service.refs();
-          const choice = await vscode.window.showQuickPick(refs.map(ref => ({ label: ref.name, description: ref.hash.slice(0, 7), ref })), { placeHolder: t('Select a branch or tag') });
+          const choice = await vscode.window.showQuickPick(refs.filter(ref => !ref.nonCommitType).map(ref => ({ label: ref.name, description: ref.hash.slice(0, 7), ref })), { placeHolder: t('Select a branch or tag') });
           return choice?.ref.name;
         };
         const inputRevision = () => vscode.window.showInputBox({ prompt: t('Revision'), value: 'HEAD' });
@@ -89,7 +90,8 @@ export function registerExplorerActions(context: vscode.ExtensionContext, update
           case 'diff': case 'compareRevision': case 'compareRef': case 'currentRevision': {
             const revision = action === 'compareRevision' ? await inputRevision() : action === 'compareRef' ? await pickRef() : 'HEAD';
             if (revision === undefined) break;
-            const hash = await service.revision(revision);
+            const head = revision === 'HEAD' && repository.state?.HEAD?.commit;
+            const hash = isHash(head) ? head : await service.revision(revision);
             const snapshot = revisionUri(vscode.Uri, root, hash, path.split(sep).join('/'));
             if (action === 'currentRevision') await vscode.window.showTextDocument(snapshot);
             else await vscode.commands.executeCommand('vscode.diff', snapshot, selected, `${path} (${hash.slice(0, 7)} ↔ ${t('Local')})`);

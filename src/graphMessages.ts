@@ -35,7 +35,7 @@ export function parseGraphMessage(raw: unknown) {
   if (!isRecord(raw)) return;
   const { type, action, hash, compare, path, target, kind, keyId, fingerprint } = raw;
   switch (type) {
-    case 'ready': case 'refresh': case 'loadMore': case 'showReflog':
+    case 'cancelSearch': case 'cancelDetails': case 'ready': case 'refresh': case 'loadMore': case 'showReflog':
       return { type } as const;
     case 'filter': {
       const filters = parseFilters(raw.filters);
@@ -58,9 +58,12 @@ export function parseGraphMessage(raw: unknown) {
       if (!isKeyId(keyId)) return;
       if (type === 'deletePublicKey' && (!isKeyId(fingerprint) || fingerprint.length !== 40)) return;
       return { type, keyId, fingerprint } as const;
+    case 'showAllFiles':
+      if (typeof raw.request === 'number' && Number.isSafeInteger(raw.request)) return { type, request: raw.request } as const;
+      return;
     case 'select': case 'diff': case 'multiDiff':
       if (!isHash(hash) || (compare !== undefined && !isHash(compare))) return;
-      if (type === 'select') return { type, hash, compare } as const;
+      if (type === 'select') return { type, hash, compare, request: typeof raw.request === 'number' ? raw.request : undefined } as const;
       if (type === 'diff' && isRepositoryPath(path)) return { type, hash, compare, path } as const;
       if (type === 'multiDiff' && compare) return { type, hash, compare } as const;
       return;

@@ -30,7 +30,7 @@ test('patch commands have localized titles, icons and distinct SCM menus', () =>
     assert.ok(labels[command.title.slice(1, -1)]);
   }
   const menus = manifest.contributes.menus;
-  assert.ok(menus['scm/title'].some(entry => entry.command === 'ideaGitGraph.applyPatch' && entry.group.startsWith('navigation')));
+  assert.ok(menus['view/title'].some(entry => entry.when === 'view == ideaGitGraph.changesPlusView' && entry.command === 'ideaGitGraph.applyPatch' && entry.group.startsWith('navigation')));
   for (const menu of ['scm/inputBox', 'scm/title', 'view/title']) {
     assert.ok(!menus[menu]?.some(item => item.command === 'ideaGitGraph.createPatch'));
   }
@@ -41,7 +41,7 @@ test('PGP Keys appears next to the Source Control patch buttons', () => {
   const command = manifest.contributes.commands.find(entry => entry.command === id);
   assert.equal(labels[command.title.slice(1, -1)], 'PGP Keys');
   assert.equal(command.icon, '$(key)');
-  const button = manifest.contributes.menus['scm/title'].find(entry => entry.command === id);
+  const button = manifest.contributes.menus['view/title'].find(entry => entry.command === id);
   assert.ok(button.group.startsWith('navigation'));
   assert.doesNotMatch(button.when, /ideaGitGraph\.gpgAvailable/);
   assert.doesNotMatch(command.enablement, /gpgAvailable/);
@@ -57,16 +57,15 @@ test('command categories group short, localized titles in the palette', () => {
     commands.set(entry.command, title);
   }
   assert.deepEqual(manifest.contributes.menus['scm/title'].map(item => commands.get(item.command)),
-    ['Git Graph', 'Update Project', 'Stash Changes', 'Apply Patch', 'PGP Keys']);
+    ['Git Graph']);
 });
 
 test('built-in Git menus expose only the Git Graph button', () => {
   const menus = manifest.contributes.menus;
   const locations = ['scm/title', 'scm/inputBox', 'scm/sourceControl', 'scm/resourceGroup/context', 'scm/resourceState/context'];
   const visible = locations.flatMap(location => (menus[location] ?? [])
-    .filter(item => !item.when?.split(' && ').includes('scmProvider != git'))
     .map(item => [location, item]));
-  assert.deepEqual(visible, [['scm/title', { command: 'ideaGitGraph.open', group: 'navigation@1' }]]);
+  assert.deepEqual(visible, [['scm/title', { command: 'ideaGitGraph.open', when: 'scmProvider == git', group: 'navigation@1' }]]);
 });
 
 test('amend with staged changes is offered only on the HEAD commit', () => {
@@ -118,4 +117,12 @@ test('merge and rebase are available on non-HEAD commit rows', () => {
       entry.command === 'ideaGitGraph.context.' + action &&
       entry.when === 'webviewId == ideaGitGraph && webviewSection == commit && !isHead'));
   }
+});
+
+test('commands requiring a graph or file context are hidden in the palette', () => {
+  const hidden = new Set(manifest.contributes.menus.commandPalette.filter(item => item.when === 'false').map(item => item.command));
+  for (const {command} of manifest.contributes.menus['webview/context']) assert.ok(hidden.has(command), command);
+  assert.ok(hidden.has('ideaGitGraph.explorer.history'));
+  assert.ok(!hidden.has('ideaGitGraph.open'));
+  assert.ok(!hidden.has('ideaGitGraph.updateProject'));
 });

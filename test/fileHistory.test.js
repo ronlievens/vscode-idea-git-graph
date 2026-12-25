@@ -27,6 +27,7 @@ function setup(fileHistoryDiff = async hash => `patch ${hash}`) {
     onDidDispose: callback => { dispose = callback; },
   };
   const vscode = {
+    l10n: { t: value => value },
     workspace: { isTrusted: true }, ViewColumn: { Active: 1 },
     window: { createWebviewPanel: () => panel, showErrorMessage: async message => { errors.push(message); } },
   };

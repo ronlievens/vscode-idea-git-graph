@@ -19,6 +19,7 @@ test('message dialogs are pre-filled with the original commit messages', async t
     return git('rev-parse', 'HEAD');
   };
   git('init', '-q');
+  git('config', 'commit.gpgSign', 'false');
   await commit('base', 'base');
   const first = 'Fix <parser> & "quotes"\n\n# not a comment\nSecond body line';
   const one = await commit('one', first);

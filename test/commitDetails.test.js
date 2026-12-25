@@ -87,7 +87,7 @@ test('the download button asks the host to fetch and shows progress', () => {
   assert.equal(control().disabled, true);
   assert.equal(view.find('key-progress').textContent, 'Fetching key 38DBBDC86092693E…');
   view.send({ type: 'keyImport', keyId: '38DBBDC86092693E', state: 'done' });
-  assert.deepEqual({ ...view.messages.at(-1) }, { type: 'select', hash: 'abc' });
+  assert.deepEqual({ ...view.messages.at(-1) }, { type: 'select', request: 2, hash: 'abc' });
   assert.ok(!control().disabled);
 });
 
@@ -122,7 +122,7 @@ test('only external signatures offer deletion and refresh the selection after re
     remove.events.click();
     assert.deepEqual({ ...view.messages.at(-1) }, { type: 'deletePublicKey', keyId: key, fingerprint });
     view.send({ type: 'keyChanged', keyId: key, state: 'done' });
-    assert.deepEqual({ ...view.messages.at(-1) }, { type: 'select', hash: 'abc' });
+    assert.deepEqual({ ...view.messages.at(-1) }, { type: 'select', request: 2, hash: 'abc' });
   }
   assert.equal(show({ signature: { status: 'U', key, protected: true } }).find('key-action'), undefined);
 });

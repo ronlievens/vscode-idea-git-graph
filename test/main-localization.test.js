@@ -106,6 +106,40 @@ test('branch names form collapsible folders while retaining complete context tar
   assert.equal(folders()[0].open, false);
 });
 
+test('scrolling reuses overlapping graph rows and drops offscreen rows', () => {
+  let draw;
+  const { send, all, byClass } = setup({ clearTimeout, requestAnimationFrame(fn) { draw = fn; return 1; } });
+  const commits = Array.from({ length: 100 }, (_, i) => ({ hash: String(i), parents: [] }));
+  send({ type: 'state', state: { commits } });
+  const list = byClass('commit-list');
+  const rows = () => all(list).filter(node => node.classList.contains('commit-row'));
+  const before = rows();
+  list.scrollTop = 15 * 32;
+  list.events.scroll();
+  draw();
+  const after = rows();
+  assert.equal(after[0], before[5]);
+  assert.ok(!after.includes(before[0]));
+  assert.ok(after.length < commits.length);
+});
+
+test('large ref searches cancel the preceding timer', () => {
+  const timers = new Set();
+  const { send, byClass, all } = setup({
+    setTimeout(fn) { const timer = () => fn(); timers.add(timer); return timer; }, clearTimeout(fn) { timers.delete(fn); }
+  });
+  const local = Array.from({ length: 501 }, (_, i) => 'topic-' + i);
+  send({ type: 'state', state: { refs: { local } } });
+  const search = byClass('ref-search-input');
+  for (const value of ['topic-4', 'topic-499']) {
+    search.value = value;
+    search.events.input();
+  }
+  assert.equal(timers.size, 1);
+  [...timers][0]();
+  assert.equal(all().filter(node => node.classList.contains('ref-row')).length, 1);
+});
+
 test('explorer search filters branch and tag names without changing the commit filter', () => {
   const { send, all, byClass, messages } = setup();
   send({ type: 'state', state: { refs: { local: ['feature/one', 'main'], remote: ['origin/feature/one'], tags: ['v1.0'], head: 'main' } } });
@@ -231,10 +265,11 @@ test('commit selection supports ranges and toggling while retaining comparison',
   assert.equal(JSON.parse(rows()[0].attributes['data-vscode-context']).webviewSection, 'commit');
 });
 test('a state update does not overwrite search text that is still being typed', () => {
-  const { send, byClass } = setup({ setTimeout: () => 1, clearTimeout() {} });
+  const { send, byClass, messages } = setup({ setTimeout: () => 1, clearTimeout() {} });
   const input = byClass('search-input');
   input.value = 'fix';
   input.events.input();
+  assert.equal(messages.at(-1).type, 'cancelSearch');
   send({ type: 'state', state: { filters: { text: '' } } });
   assert.equal(input.value, 'fix');
 });
@@ -303,14 +338,14 @@ test('filtering a comparison down to one commit requests its own details', () =>
   byClass('commit-main').events.click({});
   all().filter(node => node.classList.contains('commit-main'))[1].events.click({ ctrlKey: true });
   send({ type: 'state', state: { commits: commits.slice(1) } });
-  assert.deepEqual({ ...messages.at(-1) }, { type: 'select', hash: 'b' });
+  assert.deepEqual({ ...messages.at(-1) }, { type: 'select', request: 3, hash: 'b' });
   assert.equal(byClass('details').hidden, false);
   send({ type: 'state', state: { commits: [] } });
   assert.equal(byClass('details').hidden, true);
 });
 
 test('close button shares the subject header and dismisses single commits and comparisons', () => {
-  const { send, byClass, all } = setup();
+  const { send, byClass, all, messages } = setup();
   send({ type: 'state', state: { commits: ['a', 'b'].map(hash => ({ hash, parents: [] })) } });
   for (const compare of [false, true]) {
     byClass('commit-main').events.click({});
@@ -328,6 +363,7 @@ test('close button shares the subject header and dismisses single commits and co
     assert.ok(close.firstChild.classList.contains('codicon-close'));
     assert.equal(byClass('details-heading').children.at(-1), close);
     close.events.click();
+    assert.equal(messages.at(-1).type, 'cancelDetails');
     assert.equal(byClass('details').hidden, true);
     assert.equal(all().find(node => node.attributes['aria-label'] === 'Resize details panel').hidden, true);
     assert.ok(!all().some(node => node.classList.contains('selected') || node.classList.contains('comparing')));
@@ -430,4 +466,35 @@ test('one badge combines synced branches and retains tags in the tooltip', () =>
   assert.equal(byClass('ref-name-text').textContent, 'origin & feature/next');
   assert.equal(byClass('commit-refs').title, refs.join('\n'));
   assert.ok(byClass('codicon-tag'));
+});
+
+test('details cap files, expand on demand and reject stale replies', () => {
+  const frames = [];
+  const { send, byClass, messages, all } = setup({ clearTimeout, requestAnimationFrame: fn => frames.push(fn) });
+  send({ type: 'state', state: { commits: [{ hash: 'a', parents: [] }] } });
+  byClass('commit-main').events.click({});
+  const { request } = messages.at(-1);
+  const details = { hash: 'a', message: 'Current', total: 1001, files: Array.from({ length: 1000 }, (_, i) => ({ path: String(i) })) };
+  send({ type: 'details', request, details });
+  send({ type: 'details', request: request - 1, details: { ...details, message: 'Old' } });
+  assert.equal(byClass('details-heading').firstChild.textContent, 'Current');
+  const count = () => all().filter(node => node.classList.contains('file-row')).length;
+  assert.equal(count(), 1000);
+  all().find(node => node.title === 'Show all').events.click();
+  assert.deepEqual({ ...messages.at(-1) }, { type: 'showAllFiles', request });
+  send({ type: 'allFiles', request: request - 1, files: [{ path: 'old' }] });
+  assert.equal(count(), 1000);
+  send({ type: 'allFiles', request, files: [{ path: 'two' }] });
+  assert.equal(count(), 250);
+  while (frames.length) frames.shift()();
+  assert.equal(count(), 1001);
+});
+
+test('a bounded graph refresh keeps the active commit outside the new page', () => {
+  const { send, byClass, messages } = setup();
+  send({ type: 'state', state: { commits: [{ hash: 'old', parents: [] }] } });
+  byClass('commit-main').events.click({});
+  send({ type: 'state', state: { commits: [{ hash: 'new', parents: [] }], selection: ['old'], reloadDetails: true } });
+  assert.equal(messages.at(-1).hash, 'old');
+  assert.equal(byClass('details').hidden, false);
 });

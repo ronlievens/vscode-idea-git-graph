@@ -1,6 +1,6 @@
 import { commitActions, emptyFilters, multiActions, oneOf, parseGraphMessage, refActions } from './graphMessages';
 import { isHash, isRecord, isRepositoryPath } from './validation';
-import { webviewSecurity } from './webviewSecurity';
+import { webviewSecurity, webviewSender } from './webviewSecurity';
 import { runBisect } from './bisectActions';
 import { registerCommitViews } from './commitViews';
 import { showReflog } from './reflog';
@@ -8,6 +8,7 @@ import { worktreeAction } from './worktrees';
 import { registerOperationIndicator } from './operationIndicator';
 import { syncTreeIndent } from './treeIndent';
 import * as vscode from 'vscode';
+import { CommitDetailsCache } from './commitDetailsCache';
 import { GitService, Commit, Ref } from './gitService';
 import { errorMessage, getGitRepositories, getGitRepository, GitRepository } from './gitApi';
 import { runCommitActionWorkflow } from './commitActions';
@@ -30,7 +31,11 @@ import { revisionScheme, revisionUri } from './revisionUri';
 
 const patchFilters = { Patch: ['patch', 'diff'] };
 
-async function pickRepository(): Promise<GitRepository | undefined> {
+async function pickRepository(source?: vscode.SourceControl): Promise<GitRepository | undefined> {
+  if (source?.rootUri) {
+    if (source.rootUri.scheme !== 'file') return;
+    return getGitRepository(source.rootUri.fsPath);
+  }
   const repositories = (await getGitRepositories()).filter(repository => repository.rootUri.scheme === 'file');
   if (!repositories.length) { void vscode.window.showWarningMessage(t('Open a local repository with the built-in Git extension enabled.')); return undefined; }
   return repositories.length === 1 ? repositories[0] : (await vscode.window.showQuickPick(repositories.map(repository => ({ label: vscode.workspace.asRelativePath(repository.rootUri), description: repository.rootUri.fsPath, repository })), { placeHolder: t('Choose a repository') }))?.repository;
@@ -87,8 +92,8 @@ async function applyPatchFile(repository: GitRepository): Promise<void> {
   void vscode.window.showInformationMessage(t('Patch applied.'));
 }
 
-async function openComparison(git: GitService, hash: string, base: string) {
-  const diff = await git.diff(hash, base, { patch: false });
+async function openComparison(git: GitService, hash: string, base: string, details?: CommitDetailsCache, signal?: AbortSignal) {
+  const diff = details ? (await details.load(hash, base, signal)).diff : await git.diff(hash, base, { patch: false, signal });
   if (!diff.files.length) {
     void vscode.window.showInformationMessage(t('No differences between these revisions.'));
     return;
@@ -214,22 +219,22 @@ export function activate(context: vscode.ExtensionContext): void {
     if (!vscode.workspace.isTrusted) { void vscode.window.showWarningMessage(t('IDEA Git requires a trusted workspace.')); return; }
     try {
       if (source && !source.rootUri) return;
-      const repository = source?.rootUri ? await getGitRepository(source.rootUri.fsPath) : await pickRepository();
+      const repository = await pickRepository(source);
       if (!repository) return;
       await createRefActions(new GitService(repository.rootUri.fsPath), () => { updateIndicator(repository); return repository.status(); }).run('stash');
     } catch (error) { void vscode.window.showErrorMessage(t('Cannot open Git repository: {0}', String(error))); }
   }));
 
   const updating = new Set<string>();
-  context.subscriptions.push(vscode.commands.registerCommand('ideaGitGraph.updateProject', async () => {
+  context.subscriptions.push(vscode.commands.registerCommand('ideaGitGraph.updateProject', async (source?: vscode.SourceControl) => {
     if (!vscode.workspace.isTrusted) { void vscode.window.showWarningMessage(t('IDEA Git requires a trusted workspace.')); return; }
     try {
-      const repository = await pickRepository();
+      const repository = await pickRepository(source);
       if (!repository) return;
       const root = repository.rootUri.fsPath;
       if (updating.has(root)) { vscode.window.setStatusBarMessage(t('Project update already in progress'), 3000); return; }
       updating.add(root);
-      try { await updateProject(vscode, repository, () => refreshGraph?.()); }
+      try { await updateProject(vscode, repository, () => service?.repository === root ? refreshGraph?.() : undefined); }
       finally { updateIndicator(repository); updating.delete(root); }
     } catch (error) { void vscode.window.showErrorMessage(t('Cannot update project: {0}', errorMessage(error))); }
   }));
@@ -237,29 +242,30 @@ export function activate(context: vscode.ExtensionContext): void {
     context.subscriptions.push(vscode.commands.registerCommand(`ideaGitGraph.${command}`, async (source?: vscode.SourceControl) => {
       if (!vscode.workspace.isTrusted) { void vscode.window.showWarningMessage(t('IDEA Git requires a trusted workspace.')); return; }
       try {
-        const repository = command === 'createPatch' && source?.rootUri
-          ? await getGitRepository(source.rootUri.fsPath) : await pickRepository();
+        const repository = await pickRepository(source);
         if (!repository) return;
         try { await run(repository); }
         finally {
-          if (command === 'applyPatch') { updateIndicator(repository); await repository.status(); await refreshGraph?.(); }
+          if (command === 'applyPatch') await refreshRepository(repository);
         }
       } catch (error) { void vscode.window.showErrorMessage(t('Git action failed: {0}', errorMessage(error))); }
     }));
   }
-  context.subscriptions.push(contentProvider, vscode.commands.registerCommand('ideaGitGraph.open', () => openGraph()));
-  async function openGraph(requested?: GitRepository) {
-    if (panel) { panel.reveal(); return; }
+  context.subscriptions.push(contentProvider, vscode.commands.registerCommand('ideaGitGraph.open', (source?: vscode.SourceControl) => openGraph(undefined, source)));
+  async function openGraph(requested?: GitRepository, source?: vscode.SourceControl) {
+    if (panel && !requested && !source?.rootUri) { panel.reveal(); return; }
     if (!vscode.workspace.isTrusted) { void vscode.window.showWarningMessage(t('IDEA Git requires a trusted workspace.')); return; }
     let selectedRepository: GitRepository;
     try {
-      const picked = requested ?? await pickRepository();
+      const picked = requested ?? await pickRepository(source);
       if (!picked) return;
-      if (panel) return;
+      if (panel && service?.repository === picked.rootUri.fsPath) { panel.reveal(); return; }
+      panel?.dispose();
       selectedRepository = picked;
       service = new GitService(picked.rootUri.fsPath);
     } catch (error) { void vscode.window.showErrorMessage(t('Cannot open Git repository: {0}', String(error))); return; }
     let commits: Commit[] = [];
+    let selection: string[] = [];
     let refs: Ref[] = [];
     let filters = { ...emptyFilters };
     let loadedFilters = '';
@@ -278,12 +284,22 @@ export function activate(context: vscode.ExtensionContext): void {
     const codicons = currentPanel.webview.asWebviewUri(vscode.Uri.joinPath(context.extensionUri, 'node_modules', '@vscode', 'codicons', 'dist', 'codicon.css'));
     const { nonce, meta } = webviewSecurity(currentPanel.webview, { icons: true });
     currentPanel.webview.html = `<!DOCTYPE html><html><head><meta charset="UTF-8">${meta}<meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="${codicons}"><link rel="stylesheet" href="${css}"></head><body><script nonce="${nonce}" src="${js}"></script></body></html>`;
+    let nextWindow: number | undefined;
     let logRequest: AbortController | undefined;
     let sidebarRequest: AbortController | undefined;
-    let detailRequest: AbortController | undefined;
-    let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+    let refsByHash = new Map<string, string[]>();
+    const details = new CommitDetailsCache(service);
+    let showAll: ((request: number) => void) | undefined;
     const signerEmails = new Map<string, string | undefined>();
-    const send = (message: object) => panel === currentPanel && currentPanel.webview.postMessage(message);
+    let detailRequest = new AbortController();
+    const cancelDetails = () => {
+      detailRequest.abort();
+      detailRequest = new AbortController();
+      showAll = undefined;
+      signerEmails.clear();
+    };
+    let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+    const send = webviewSender(currentPanel.webview, () => panel === currentPanel);
     const short = (name: string) => name.replace(/^refs\/(heads|remotes|tags)\//, '');
     const readSidebar = async (git: GitService, signal: AbortSignal) => {
       const [allRefs, stashes, bisect, worktrees] = await Promise.all([
@@ -319,10 +335,8 @@ export function activate(context: vscode.ExtensionContext): void {
       logRequest?.abort();
       logRequest = new AbortController();
       const { signal } = logRequest;
-      if (mode === 'filter') {
-        detailRequest?.abort();
-        signerEmails.clear();
-      }
+      if (mode === 'refresh') details.clear();
+      if (mode !== 'more') cancelDetails();
       if (mode === 'refresh' || !sidebar) {
         clearTimeout(refreshTimer);
         sidebarRequest?.abort();
@@ -340,33 +354,45 @@ export function activate(context: vscode.ExtensionContext): void {
           focusedRevision = focusHash;
           filters = { ...emptyFilters, branch: focusHash };
         }
-        if (changed && filters.branch && filters.branch !== focusedRevision && !allRefs.some(ref => ref.name === filters.branch || short(ref.name) === filters.branch)) {
+        const selectedRef = filters.branch ? allRefs.find(ref => ref.name === filters.branch)
+          ?? allRefs.find(ref => !ref.name.startsWith('refs/tags/') && short(ref.name) === filters.branch)
+          ?? allRefs.find(ref => short(ref.name) === filters.branch) : undefined;
+        if (changed && filters.branch && filters.branch !== focusedRevision && !selectedRef) {
           filters = { ...filters, branch: '' };
         }
         const pageSize = Math.max(20, Math.min(500, vscode.workspace.getConfiguration('ideaGitGraph').get<number>('pageSize', 100)));
         const filterKey = JSON.stringify(filters);
         const sameFilters = filterKey === loadedFilters;
         const append = mode === 'more' && sameFilters;
-        const limit = !append && sameFilters ? Math.max(pageSize, commits.length) : pageSize;
-        const page = await git.log({
-          signal, limit: limit + 1, skip: append ? commits.length : 0,
-          ...(filters.branch ? { revision: filters.branch } : { all: true }),
+        const limit = !append && sameFilters ? Math.min(4096, Math.max(pageSize, commits.length)) : pageSize;
+        let continuation: number | undefined;
+        if (selectedRef?.nonCommitType && mode === 'filter') {
+          void vscode.window.showInformationMessage(t("Tag '{0}' points to a {1} object and has no commit history.", short(selectedRef.name), selectedRef.nonCommitType));
+        }
+        const page = selectedRef?.nonCommitType ? [] : await git.log({
+          signal, limit: limit + 1, skip: append && nextWindow === undefined ? commits.length : 0,
+          scanOffset: append ? nextWindow : undefined, onNextWindow: offset => { continuation = offset; },
+          ...(filters.branch ? { revision: selectedRef?.name ?? filters.branch } : { all: true }),
           author: filters.user || undefined, since: filters.date || undefined, path: filters.path || undefined,
           text: filters.text, regex: filters.regex, caseSensitive: filters.caseSensitive
         });
         if (signal.aborted) return;
+        // Keep the active comparison reachable when a bounded refresh drops older rows.
+        if (mode === 'filter' || focusHash || (!append && commits.length < 4096 && continuation === undefined && page.length <= limit)) selection = [];
+        nextWindow = continuation;
         refs = allRefs;
+        refsByHash = byHash;
         commits = append ? commits.concat(page.slice(0, limit)) : page.slice(0, limit);
         if (focusHash && !commits.some(c => c.hash === focusHash)) finishReveal(false);
         loadedFilters = filterKey;
         displayedSidebar = snapshot;
         const state = selectedRepository.state;
         await send({ type: 'state', state: {
-          focusHash, bisectActive: bisect.active,
+          focusHash, selection, bisectActive: bisect.active,
           commits: commits.map(commit => ({ ...commit, bisect: bisect.marks.get(commit.hash), refs: byHash.get(commit.hash) || [] })),
           ...(changed ? { refs: tree, dirty: state.indexChanges.length + state.workingTreeChanges.length + state.untrackedChanges.length > 0,
             branch: state.HEAD?.name || tree.head, headHash: state.HEAD?.commit || head?.hash || '' } : {}),
-          hasMore: page.length > limit, filters
+          hasMore: continuation !== undefined || page.length > limit, filters, reloadDetails: !append
         } });
       } catch (error) {
         if (signal.aborted) return;
@@ -391,10 +417,10 @@ export function activate(context: vscode.ExtensionContext): void {
       const head = selectedRepository.state.HEAD;
       if (head?.name !== lastHead?.name || head?.commit !== lastHead?.commit) {
         lastHead = { ...head };
+        details.clear();
         loadedFilters = '';
         logRequest?.abort();
-        detailRequest?.abort();
-        signerEmails.clear();
+        cancelDetails();
         sidebarRequest?.abort();
         sidebar = undefined;
       }
@@ -414,7 +440,7 @@ export function activate(context: vscode.ExtensionContext): void {
       finishReveal(false);
       logRequest?.abort();
       sidebarRequest?.abort();
-      detailRequest?.abort();
+      detailRequest.abort();
       for (const listener of panelDisposables) listener.dispose();
       clearTimeout(refreshTimer);
       if (panel === currentPanel) {
@@ -441,6 +467,9 @@ export function activate(context: vscode.ExtensionContext): void {
         await send({ type: 'gpgUnavailable' });
       } finally { busyKeys.delete(keyId); }
     };
+    const reportFileError = (error: unknown) => {
+      if (!(error instanceof Error && error.name === 'AbortError')) void vscode.window.showErrorMessage(errorMessage(error));
+    };
     const handleMessage = async (raw: unknown) => {
       if (!service || panel !== currentPanel) return;
       const git = service;
@@ -449,8 +478,8 @@ export function activate(context: vscode.ExtensionContext): void {
         const message = parseGraphMessage(raw);
         if (!message) return;
         if (message.type === 'select' || message.type === 'diff' || message.type === 'multiDiff') {
-          if (!commits.some(c => c.hash === message.hash) ||
-              (message.compare && !commits.some(c => c.hash === message.compare))) return;
+          const known = (hash: string) => selection.includes(hash) || commits.some(c => c.hash === hash);
+          if (!known(message.hash) || (message.compare && !known(message.compare))) return;
         }
         if (message.type === 'ready' || message.type === 'refresh') {
           if (message.type === 'ready') await send({ type: 'init' });
@@ -500,32 +529,49 @@ export function activate(context: vscode.ExtensionContext): void {
         else if (message.type === 'filter') {
           filters = message.filters;
           await load('filter');
+        } else if (message.type === 'cancelDetails' || message.type === 'cancelSearch') {
+          if (message.type === 'cancelSearch') logRequest?.abort();
+          else selection = [];
+          cancelDetails();
+        } else if (message.type === 'showAllFiles') {
+          showAll?.(message.request);
         } else if (message.type === 'select') {
+          selection = message.compare ? [message.hash, message.compare] : [message.hash];
           if (reveal?.hash === message.hash) finishReveal(true);
-          detailRequest?.abort();
-          detailRequest = new AbortController();
+          cancelDetails();
           const { signal } = detailRequest;
-          signerEmails.clear();
           try {
-            const detail = await git.commitDetails(message.hash, true, { signal, patch: false, compare: message.compare });
+            const { hash, compare, request } = message;
+            const detail = await details.load(hash, compare, signal, true);
             if (signal.aborted) return;
-            const { signature, diff } = detail;
-            if (isKeyId(signature.key)) signerEmails.set(signature.key, detail.committer?.email);
-            // Containing refs can also point to descendants of this commit.
-            const tags = detail.refs.filter(ref => ref.name.startsWith('refs/tags/') && ref.hash === detail.hash).map(ref => ref.name);
-            await send({ type: 'details', details: { hash: detail.hash, message: `${detail.subject}\n${detail.body}`, author: detail.author, email: detail.email, date: detail.date, committer: detail.committer, signature, refs: detail.refs.map(ref => ref.name.replace(/^refs\/(heads|remotes|tags)\//, '')), files: diff.files.map(file => ({ ...file, oldPath: file.originalPath })) } });
+            const names = refsByHash.get(hash) || [];
+            const tags = names.filter(name => name.startsWith('refs/tags/'));
+            const { files } = detail.diff;
+            const displayFile = (file: typeof files[number]) => ({ ...file, oldPath: file.originalPath });
+            showAll = token => {
+              if (token === request && !signal.aborted)
+                void send({ type: 'allFiles', request, files: files.slice(1000).map(displayFile) });
+            };
+            await send({ type: 'details', request, details: { hash, message: `${detail.subject}\n${detail.body}`, author: detail.author, email: detail.email, date: detail.date, committer: detail.committer, refs: names.map(short), files: files.slice(0, 1000).map(displayFile), total: files.length } });
+            if (signal.aborted) return;
+            const signature = await git.commitSignature(hash, signal);
+            if (signal.aborted) return;
+            if (signature) {
+              if (isKeyId(signature.key)) signerEmails.set(signature.key, detail.committer.email);
+              await send({ type: 'commitSignature', request, hash, signature });
+            }
             if (!tags.length || signal.aborted) return;
             const signatures = await tagSignatures(git.repository, tags, signal).catch(() => null);
             if (signal.aborted) return;
             for (const tag of signatures ?? []) if (isKeyId(tag.key)) signerEmails.set(tag.key, tag.email);
-            await send({ type: 'tagSignatures', hash: detail.hash, tags: signatures });
+            await send({ type: 'tagSignatures', request, hash, tags: signatures });
           } catch (error) {
             if (!signal.aborted) throw error;
-          } finally {
-            if (detailRequest?.signal === signal) detailRequest = undefined;
           }
         } else if (message.type === 'diff') {
-          const detail = await git.commitDetails(message.hash, false, { refs: false, patch: false, compare: message.compare });
+          const { signal } = detailRequest;
+          const detail = await details.load(message.hash, message.compare, signal);
+          if (signal.aborted) return;
           const { diff } = detail;
           const file = diff.files.find(item => item.path === message.path);
           if (!file) throw new Error(t('File is not part of this comparison'));
@@ -533,7 +579,7 @@ export function activate(context: vscode.ExtensionContext): void {
           await vscode.commands.executeCommand('vscode.diff', revisionUri(vscode.Uri, git.repository, file.status.startsWith('A') ? '' : base, file.originalPath || file.path), revisionUri(vscode.Uri, git.repository, file.status.startsWith('D') ? '' : detail.hash, file.path), `${file.path} (${base.slice(0, 7) || t('empty')} ↔ ${detail.hash.slice(0, 7)})`);
         } else if (message.type === 'multiDiff') {
           const { hash, compare: base } = message;
-          await openComparison(git, hash, base);
+          await openComparison(git, hash, base, details, detailRequest.signal);
         } else if (message.type === 'multiAction') {
           if (message.action === 'copyRevisions') {
             await vscode.env.clipboard.writeText(message.hashes.join('\n'));
@@ -602,7 +648,12 @@ export function activate(context: vscode.ExtensionContext): void {
           }
           finally { await refresh(); }
         }
-      } catch (error) { const text = errorMessage(error); await send({ type: 'error', message: text }); void vscode.window.showErrorMessage(text); }
+      } catch (error) {
+        if (error instanceof Error && error.name === 'AbortError') return;
+        const text = errorMessage(error);
+        await send({ type: 'error', message: text });
+        void vscode.window.showErrorMessage(text);
+      }
     };
     panelDisposables.push(currentPanel.webview.onDidReceiveMessage(handleMessage));
     for (const action of multiActions) {
@@ -672,8 +723,8 @@ export function activate(context: vscode.ExtensionContext): void {
       const disposable = vscode.commands.registerCommand(`ideaGitGraph.file.${command}`, async (data: unknown) => {
         if (!service || !vscode.workspace.isTrusted || !isFileContext(data)) return;
         try {
-          await createFileActions(service, refresh).run({ type, hash: data.hash, paths: [data.path], ...(typeof data.compare === 'string' ? { compare: data.compare } : {}) });
-        } catch (error) { void vscode.window.showErrorMessage(error instanceof Error ? error.message : String(error)); }
+          await createFileActions(service, refresh, details).run({ type, hash: data.hash, paths: [data.path], ...(data.compare ? { compare: data.compare } : {}) }, detailRequest.signal);
+        } catch (error) { reportFileError(error); }
       });
       panelDisposables.push(disposable);
     }
@@ -683,8 +734,8 @@ export function activate(context: vscode.ExtensionContext): void {
     const copyCommand = vscode.commands.registerCommand('ideaGitGraph.context.copyPath', (data: { path?: string }) => {
       if (vscode.workspace.isTrusted && isRepositoryPath(data?.path)) void vscode.env.clipboard.writeText(data.path);
     });
-    async function checkedRevision(git: GitService, data: FileContext) {
-      const detail = await git.commitDetails(data.hash, false, { patch: false, refs: false, compare: data.compare });
+    async function checkedRevision(data: FileContext) {
+      const detail = await details.load(data.hash, data.compare, detailRequest.signal);
       if (!detail.diff.files.some(file => file.path === data.path)) throw new Error(t('File is not part of this comparison'));
       return detail.hash;
     }
@@ -692,22 +743,22 @@ export function activate(context: vscode.ExtensionContext): void {
       if (!service || !vscode.workspace.isTrusted || !isFileContext(data)) return;
       const git = service;
       try {
-        const hash = await checkedRevision(git, data);
+        const hash = await checkedRevision(data);
         const uri = revisionUri(vscode.Uri, git.repository, hash, data.path);
         await vscode.window.showTextDocument(uri);
-      } catch (error) { void vscode.window.showErrorMessage(String(error)); }
+      } catch (error) { reportFileError(error); }
     });
     const revertFile = vscode.commands.registerCommand('ideaGitGraph.context.revertFile', async (data: unknown) => {
       if (!service || !vscode.workspace.isTrusted || !isFileContext(data)) return;
       const git = service;
       try {
-        const hash = await checkedRevision(git, data);
+        const hash = await checkedRevision(data);
         const restore = t('Restore');
         if (await vscode.window.showWarningMessage(t('Restore {0} to {1}? This replaces the staged and working file.', data.path, hash.slice(0, 7)), { modal: true }, restore) !== restore) return;
         try { await git.restoreFile(hash, data.path); }
         finally { updateIndicator(selectedRepository); await (await getGitRepository(git.repository))?.status(); await load(); }
         await vscode.window.showTextDocument(vscode.Uri.joinPath(vscode.Uri.file(git.repository), data.path));
-      } catch (error) { void vscode.window.showErrorMessage(error instanceof Error ? error.message : String(error)); }
+      } catch (error) { reportFileError(error); }
     });
     panelDisposables.push(diffCommand, copyCommand, openRevision, revertFile);
   }

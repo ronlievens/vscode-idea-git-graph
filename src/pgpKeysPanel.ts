@@ -1,5 +1,5 @@
 import type * as vscode from 'vscode';
-import { webviewSecurity } from './webviewSecurity';
+import { webviewSecurity, webviewSender } from './webviewSecurity';
 import { isRecord } from './validation';
 import { errorMessage } from './gitApi';
 import { GpgMissingError, gpgMissingMessage, isKeyId, LocalKey, matchKeys, readKeyring } from './keyImport';
@@ -26,7 +26,7 @@ export function createPgpKeysPanel(api: typeof vscode, context: vscode.Extension
   // Own keys may only be copied; they never enter `external`, which authorizes changes.
   let own = new Set<string>();
   const isLocal = (id: string) => localIds.has(id) || matchKeys(local, id).length > 0;
-  const post = (message: object) => { if (!disposed) void view.postMessage(message); };
+  const post = webviewSender(view, () => !disposed);
 
   function stopScan() {
     controller?.abort();

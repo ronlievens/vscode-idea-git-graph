@@ -1,4 +1,4 @@
-import { webviewSecurity } from './webviewSecurity';
+import { webviewSecurity, webviewSender } from './webviewSecurity';
 import * as vscode from 'vscode';
 import { lstat, readFile, realpath, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -27,7 +27,7 @@ export async function openMergePanel(git: GitService, initial: OperationState, r
   const known = new Set(initial.conflicts);
   const controller = new AbortController();
   const { signal } = controller;
-  const post = (message: object) => !signal.aborted && view.postMessage(message);
+  const post = webviewSender(view, () => !signal.aborted);
   const detect = () => detectOperation(git, directory, signal);
   let operation = initial.operation === 'bisect' ? undefined : initial.operation;
   let current: Awaited<ReturnType<typeof load>> | undefined;

@@ -19,7 +19,7 @@ pre{padding-left:54px;width:max-content;min-width:calc(100% - 54px);position:rel
 textarea{position:absolute;left:54px;top:0;resize:none;overflow:hidden;padding:0;border:none;background:transparent;color:inherit;outline:none;width:calc(100% - 54px)}
 .numbers{position:absolute;top:0;width:44px;text-align:right;color:var(--vscode-editorLineNumber-foreground);user-select:none;pointer-events:none}
 .band{position:absolute;left:0;right:0;pointer-events:none;border-left:3px solid var(--color);background:color-mix(in srgb,var(--color) 14%,transparent)}
-.same{display:none}.left{--color:#4295e5}.right{--color:#39ac78}.conflict{--color:#e67549}.both,.done{--color:var(--vscode-disabledForeground)}
+.same{display:none}.left{--color:var(--vscode-charts-blue)}.right{--color:var(--vscode-charts-green)}.conflict{--color:var(--vscode-gitDecoration-conflictingResourceForeground,var(--vscode-charts-orange))}.both,.done{--color:var(--vscode-disabledForeground)}
 mark{background:color-mix(in srgb,var(--color) 32%,transparent);color:inherit}
 aside{position:relative;overflow:hidden;margin-top:37px;background:var(--vscode-sideBar-background)}
 svg{position:absolute;width:100%;height:100%}aside div{position:absolute;display:flex;gap:2px;left:3px}
@@ -30,7 +30,7 @@ aside button{padding:1px 5px;height:20px;font-weight:bold}aside .done{opacity:.6
 export function mergeClient(api: { postMessage(msg: unknown): void }, stack: typeof historyStack) {
   const header = document.querySelector('header')!, nav = document.querySelector('nav')!;
   const toolbar = document.querySelector('section')!, main = document.querySelector('main')!;
-  function add<K extends keyof HTMLElementTagNameMap>(parent: Element, tag: K, text = '', cls = '') {
+  function add<K extends keyof HTMLElementTagNameMap>(parent: ParentNode, tag: K, text = '', cls = '') {
     const node = document.createElement(tag);
     node.textContent = text;
     node.className = cls;
@@ -146,8 +146,7 @@ export function mergeClient(api: { postMessage(msg: unknown): void }, stack: typ
     input.spellcheck = false;
     input.setAttribute('aria-label', 'Merge result');
     for (const k of [0,2]) for (const p of pieces) {
-      const span = add(content[k], 'span');
-      span.style.setProperty('--color', p.kind === 'conflict' ? '#e67549' : k ? '#39ac78' : '#4295e5');
+      const span = add(content[k], 'span', '', p.kind === 'conflict' ? 'conflict' : k ? 'right' : 'left');
       for (const [word, changed] of k ? p.rightWords : p.leftWords) add(span, changed ? 'mark' : 'span', word);
     }
     // Map a contiguous textarea replacement back to the affected hunk intervals.
@@ -171,27 +170,28 @@ export function mergeClient(api: { postMessage(msg: unknown): void }, stack: typ
     };
     const ranges: number[][][] = [[],[],[]];
     function draw() {
+      const offsets = panes.map(pane => pane.scrollTop);
+      const heights = gutters.map(g => g.clientHeight);
       gutters.forEach((g, side) => {
-        g.replaceChildren();
+        const fragment = document.createDocumentFragment();
         const ns = 'http://www.w3.org/2000/svg';
         const svg = document.createElementNS(ns, 'svg');
-        g.append(svg);
+        fragment.append(svg);
         let last = -22;
         pieces.forEach((p, i) => {
           const key = side ? 'right' : 'left';
           if (p.kind !== key && p.kind !== 'conflict' && p.kind !== 'both') return;
-          const [a,b] = ranges[side][i].map(y => y - panes[side].scrollTop);
-          const [c,d] = ranges[side+1][i].map(y => y - panes[side+1].scrollTop);
-          if (Math.max(b,d) < 0 || Math.min(a,c) > g.clientHeight) return;
+          const [a,b] = ranges[side][i].map(y => y - offsets[side]);
+          const [c,d] = ranges[side+1][i].map(y => y - offsets[side+1]);
+          if (Math.max(b,d) < 0 || Math.min(a,c) > heights[side]) return;
           const path = document.createElementNS(ns, 'path');
           path.setAttribute('d', `M0 ${a} C30 ${a} 28 ${c} 58 ${c} V${d} C28 ${d} 30 ${b} 0 ${b} Z`);
           path.setAttribute('class', pending(i) ? p.kind : 'done');
-          path.style.fill = 'var(--color)';
-          path.style.opacity = pending(i) ? '.38' : '.12';
+          path.style.fill = pending(i) ? 'color-mix(in srgb,var(--color) 38%,transparent)' : 'color-mix(in srgb,var(--color) 12%,transparent)';
           svg.append(path);
           if (p.kind === 'both' || (!pending(i) && side && p.kind === 'conflict')) return;
-          const actions = add(g, 'div', '', pending(i) ? '' : 'done');
-          last = Math.max(last + 21, Math.min(g.clientHeight - 21, (a+c)/2));
+          const actions = add(fragment, 'div', '', pending(i) ? '' : 'done');
+          last = Math.max(last + 21, Math.min(heights[side] - 21, (a+c)/2));
           actions.style.top = last + 'px';
           if (!pending(i)) button(actions, '↶', () => choose(i, ''), 'Restore hunk');
           else {
@@ -200,6 +200,7 @@ export function mergeClient(api: { postMessage(msg: unknown): void }, stack: typ
               p.kind === 'conflict' ? 'Dismiss both changes and keep Result' : 'Ignore change');
           }
         });
+        g.replaceChildren(fragment);
       });
     }
     function size() {
@@ -208,6 +209,7 @@ export function mergeClient(api: { postMessage(msg: unknown): void }, stack: typ
       input.scrollTop = input.scrollLeft = 0;
       draw();
     }
+    const bands = layers.map(() => new Map<number, HTMLElement>());
     function render() {
       dirty = history.value !== initial;
       undo.disabled = !history.undoName;
@@ -218,7 +220,10 @@ export function mergeClient(api: { postMessage(msg: unknown): void }, stack: typ
       const text = history.value.map(s => s.text).join('');
       if (input.value !== text) input.value = text;
       layers.forEach((layer, k) => {
-        layer.replaceChildren();
+        if (k !== 1 && ranges[k].length) {
+          bands[k].forEach((band, i) => band.className = 'band ' + (pending(i) ? pieces[i].kind : 'done'));
+          return;
+        }
         let y = 0;
         pieces.forEach((p,i) => {
           const value = k === 1 ? history.value[i].text : k ? p.right : p.left;
@@ -227,10 +232,13 @@ export function mergeClient(api: { postMessage(msg: unknown): void }, stack: typ
           const height = Math.max(value ? 22 : 3, y-start);
           ranges[k][i] = [start,start+height];
           if (p.kind === 'same' || k !== 1 && p.kind === (k ? 'left' : 'right')) return;
-          const band = add(layer, 'div', '', 'band ' + (pending(i) ? p.kind : 'done'));
-          band.style.top = start + 'px';
-          band.style.height = height + 'px';
+          const node = bands[k].get(i) ?? add(layer, 'div');
+          node.className = 'band ' + (pending(i) ? p.kind : 'done');
+          bands[k].set(i, node);
+          node.style.top = start + 'px';
+          node.style.height = height + 'px';
         });
+        if (content[k].style.height === y+22 + 'px') return;
         numbers[k].textContent = Array.from({ length:y/22+1 }, (_,i) => i+1).join('\n');
         content[k].style.height = y+22 + 'px';
         if (k === 1) input.style.height = y+22 + 'px';
@@ -238,6 +246,7 @@ export function mergeClient(api: { postMessage(msg: unknown): void }, stack: typ
       size();
     }
     window.onresize = size;
+    let frame = 0;
     const synced = [-1,-1,-1];
     panes.forEach((pane,k) => pane.onscroll = () => {
       if (pane.scrollTop !== synced[k]) {
@@ -249,7 +258,7 @@ export function mergeClient(api: { postMessage(msg: unknown): void }, stack: typ
         });
         synced[k] = pane.scrollTop;
       }
-      draw();
+      if (!frame) frame = requestAnimationFrame(() => { frame = 0; draw(); });
     });
     render();
   }

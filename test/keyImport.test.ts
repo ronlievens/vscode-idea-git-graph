@@ -133,8 +133,24 @@ test('imports only after the preview is accepted and trusts only after two confi
   assert.equal(sent.at(-1)!.state, 'idle');
   assert.equal(await temporaryHomes(), before);
 
-  answers = ['Import'];
+  // A stripped key, a 404 and a timeout leave only the signer's file.
+  const offline = t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.includes('openpgp')) return new Response(armor);
+    if (url.includes('ubuntu')) return new Response(null, { status: 404 });
+    throw new Error('timeout');
+  });
+  api.window.showOpenDialog = async () => [{ path: 'signer.asc' }];
+  api.workspace = { fs: { readFile: async () => Buffer.from(published) } };
+  answers = ['Choose File…'];
+  await assert.rejects(importKeyWorkflow(api, dir, '79BE3E4300411886', undefined, send), /file must contain public key 79BE3E4300411886/);
+  assert.equal((await verify()).status, 'missing-key');
+  answers = ['Choose File…', 'Cancel'];
   await importKeyWorkflow(api, dir, keyId, undefined, send);
+  assert.equal(asked.at(-1)!.message, 'Public key found');
+  assert.equal((await verify()).status, 'missing-key');
+  answers = ['Choose File…', 'Import'];
+  await importKeyWorkflow(api, dir, keyId, undefined, send);
+  offline.mock.restore();
   assert.equal((await verify()).status, 'untrusted');
   assert.equal(sent.at(-1)!.state, 'done');
   assert.ok((await scan()).has(keyId));

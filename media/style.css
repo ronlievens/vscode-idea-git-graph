@@ -160,3 +160,4 @@ button:focus-visible, input:focus-visible, summary:focus-visible { outline: 1px 
 
 .ref-badge.bisect-good { background: color-mix(in srgb, var(--vscode-charts-green) 25%, transparent); color: var(--vscode-editor-foreground); }
 .ref-badge.bisect-bad { background: color-mix(in srgb, var(--vscode-charts-red) 25%, transparent); color: var(--vscode-editor-foreground); }
+.file-page { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--vscode-descriptionForeground); background: var(--vscode-editorWidget-background); padding: 6px; }

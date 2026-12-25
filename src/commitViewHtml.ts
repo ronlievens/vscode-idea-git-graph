@@ -1,9 +1,11 @@
+import { t } from './l10n';
 import type { Webview, Uri } from 'vscode';
 import { webviewSecurity } from './webviewSecurity';
 
 export const changesPlusView = 'ideaGitGraph.changesPlusView';
 
-const commit = `
+const text = (value: string) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+const commit = () => `
 <div class="composer">
   <textarea id="message" rows="4" placeholder="Message (Ctrl+Enter to commit)" aria-label="Commit Message" spellcheck="true"></textarea>
   <div class="tools">
@@ -14,23 +16,23 @@ const commit = `
 <div class="primary-action">
   <div class="split">
     <button id="commit"><span id="primaryIcon" class="codicon codicon-check" aria-hidden="true"></span><span id="verb">Commit</span></button>
-    <button id="more" class="codicon codicon-chevron-down" title="More Commit Actions" aria-label="More Commit Actions" aria-haspopup="menu" aria-expanded="false" aria-controls="menu"></button>
+    <button id="more" class="codicon codicon-chevron-down" aria-haspopup="menu" aria-expanded="false" aria-controls="menu"></button>
   </div>
-  <div id="menu" role="menu" aria-label="Commit Actions" hidden>
+  <div id="menu" role="menu" hidden>
     <div id="commitActions">
-      <button id="push" role="menuitem"><span class="codicon codicon-cloud-upload"></span>Commit &amp; Push</button>
-      <button id="sync" role="menuitem"><span class="codicon codicon-sync"></span>Commit &amp; Sync</button>
-      <button id="createPatch" role="menuitem"><span class="codicon codicon-diff"></span>Create Patch</button>
-      <button id="stash" role="menuitem"><span class="codicon codicon-archive"></span>Stash Changes</button>
+      <button id="push" role="menuitem"><span class="codicon codicon-cloud-upload"></span>${text(t('Commit & Push'))}</button>
+      <button id="sync" role="menuitem"><span class="codicon codicon-sync"></span>${text(t('Commit & Sync'))}</button>
       <div role="separator"></div>
-      <button role="menuitemcheckbox" aria-checked="false" data-key="amend">Amend</button>
-      <button role="menuitemcheckbox" aria-checked="false" data-key="signoff">Sign-off</button>
-      <button role="menuitemcheckbox" aria-checked="false" data-key="sign">GPG/SSH Sign</button>
+      <button role="menuitemcheckbox" aria-checked="false" data-key="amend">${text(t('Amend'))}</button>
+      <button role="menuitemcheckbox" aria-checked="false" data-key="signoff">${text(t('Sign-off'))}</button>
+      <button role="menuitemcheckbox" aria-checked="false" data-key="sign">${text(t('GPG/SSH Sign'))}</button>
     </div>
     <div id="syncActions" hidden>
-      <button id="pushOnly" role="menuitem"><span class="codicon codicon-repo-push"></span>Push</button>
-      <button id="pullOnly" role="menuitem"><span class="codicon codicon-repo-pull"></span>Pull</button>
+      <button id="pushOnly" role="menuitem"><span class="codicon codicon-repo-push"></span>${text(t('Push'))}</button>
+      <button id="pullOnly" role="menuitem"><span class="codicon codicon-repo-pull"></span>${text(t('Pull'))}</button>
     </div>
+    <button id="createPatch" role="menuitem"><span class="codicon codicon-diff"></span>${text(t('Create Patch'))}</button>
+    <button id="stash" role="menuitem"><span class="codicon codicon-archive"></span>${text(t('Stash Changes'))}</button>
   </div>
 </div>
 <div id="drawer" hidden>
@@ -102,12 +104,10 @@ button.icon:hover,button.icon:focus-visible { opacity:1; background:var(--vscode
 .split > button { min-height:2.15rem; background:var(--vscode-button-background); color:var(--vscode-button-foreground); border:1px solid var(--vscode-button-border) }
 .split > button:disabled { opacity:0.4; pointer-events:none; cursor:default }
 .split > button:hover:enabled,.split > button[aria-expanded=true] { background:var(--vscode-button-hoverBackground) }
-#commit { flex:1; display:flex; align-items:center; justify-content:center; gap:var(--gap); border-radius:inherit }
-#commit:has(+ #more:not([hidden])) { border-radius:4px 0 0 4px; border-right:0 }
+#commit { flex:1; display:flex; align-items:center; justify-content:center; gap:var(--gap); border-radius:4px 0 0 4px; border-right:0 }
 #more { display:flex; width:2.1rem; border-radius:0 4px 4px 0; border-left:0 }
 #more::before { margin:auto }
 #more::after { content:''; order:-1; width:1px; height:var(--icon-size); align-self:center; background:var(--vscode-button-separator) }
-#more[hidden] { display:none }
 #menu { position:absolute; z-index:2; right:0; top:calc(100% + var(--gap)); padding:var(--gap); width:min(16.6rem,100%); background:var(--vscode-menu-background,var(--vscode-editorWidget-background)); color:var(--vscode-menu-foreground); border:1px solid var(--vscode-menu-border,var(--vscode-contrastBorder)); border-radius:4px; box-shadow:0 2px 8px var(--vscode-widget-shadow) }
 #menu button { width:100%; display:flex; align-items:center; gap:var(--inset); padding:var(--gap) var(--vscode-spacing-size80,.6rem); text-align:left }
 #menu button:enabled:is(:hover,:focus-visible) { background:var(--vscode-menu-selectionBackground,var(--vscode-list-activeSelectionBackground)); color:var(--vscode-menu-selectionForeground,var(--vscode-list-activeSelectionForeground)) }
@@ -174,7 +174,7 @@ img.file-type { width:var(--icon-size); height:var(--icon-size) }
 <div id="progress" role="progressbar" aria-label="Changes Plus" hidden></div>
 <div id="empty">Looking for a Git repository…</div>
 <main hidden><select id="repository" aria-label="Repository" hidden></select>
-${commit}</main>
+${commit()}</main>
 <script nonce="${nonce}">
 const api = acquireVsCodeApi();
 const get = id => document.getElementById(id);
@@ -290,13 +290,17 @@ function fileRow(file, name, directory) {
   row.append(status);
   return row;
 }
+let fileNodes = new Map();
+const sameFile = (file, previous) => previous &&
+  ['path','status','oldPath','staged','icon','severity','problems'].every(key => file[key] === previous[key]);
 function render(files, asTree = false, folders = {}) {
-  const same = JSON.stringify(folderInfo) === JSON.stringify(folders) && tree === asTree && rows.length === files.length && files.every((file,i) =>
-    ['path','status','oldPath','staged','icon','severity','problems'].every(key => file[key] === rows[i][key]));
+  const same = JSON.stringify(folderInfo) === JSON.stringify(folders) && tree === asTree && rows.length === files.length && files.every((file,i) => sameFile(file, rows[i]));
+  const previous = tree === asTree ? fileNodes : new Map();
   folderInfo = folders;
   rows = files;
   tree = asTree;
   if (!same) {
+    fileNodes = new Map();
     const fragment = document.createDocumentFragment();
     for (const staged of [true,false]) {
       const group = files.filter(file => file.staged === staged);
@@ -313,13 +317,21 @@ function render(files, asTree = false, folders = {}) {
           if (!folders.has(key)) folders.set(key,section(parent,key,part,staged,key.slice(title.length + 1)));
           parent = folders.get(key);
         }
-        parent.append(fileRow(file,name,tree ? '' : path.join('/')));
+        const id = staged + '/' + file.path;
+        const cached = previous.get(id);
+        const node = sameFile(file, cached?.file) ? cached.node : fileRow(file,name,tree ? '' : path.join('/'));
+        fileNodes.set(id, {file,node});
+        parent.append(node);
       }
     }
     list.replaceChildren(fragment);
   }
 }
 get('repository').onchange = e => send('repository', {path:e.target.value});
+const captions = ${JSON.stringify({
+  commit: t('Commit Actions'), sync: t('Sync Actions'),
+  moreCommit: t('More Commit Actions'), moreSync: t('More Sync Actions')
+}).replace(/</g, '\\u003c')};
 const menu = get('menu'), more = get('more');
 function showMenu(open) {
   menu.hidden = !open;
@@ -365,12 +377,10 @@ function updatePrimary() {
   get('verb').textContent = label;
   get('commit').title = label + (commit ? ' (' + shortcut + ')' : '');
   get('commit').disabled = disabled;
-  more.hidden = primary === 'publish';
-  more.disabled = disabled || more.hidden;
-  const actions = sync ? 'Sync Actions' : 'Commit Actions';
-  more.title = 'More ' + actions;
+  more.disabled = isLoading || !root;
+  more.title = sync ? captions.moreSync : captions.moreCommit;
   more.setAttribute('aria-label', more.title);
-  menu.setAttribute('aria-label', actions);
+  menu.setAttribute('aria-label', sync ? captions.sync : captions.commit);
   get('commitActions').hidden = !commit;
   get('syncActions').hidden = !sync;
   get('push').disabled = get('sync').disabled = !commit || disabled;
