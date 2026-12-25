@@ -106,6 +106,53 @@ test('branch names form collapsible folders while retaining complete context tar
   assert.equal(folders()[0].open, false);
 });
 
+test('startup only fills an underfilled viewport and waits for each page', () => {
+  const { send, messages, byClass } = setup();
+  const list = byClass('commit-list');
+  const state = { hasMore: true, commits: [{ hash: 'a', parents: [] }] };
+  list.scrollHeight = list.clientHeight + 20;
+  send({ type: 'state', state });
+  assert.equal(messages.filter(m => m.type === 'loadMore').length, 0);
+  list.scrollHeight = list.clientHeight;
+  send({ type: 'state', state });
+  list.events.keydown({ key: 'End' });
+  assert.equal(messages.filter(m => m.type === 'loadMore').length, 1);
+});
+
+test('graph measures each batch and only requests one page near the bottom', () => {
+  let draw;
+  const { send, messages, byClass } = setup({ clearTimeout, requestAnimationFrame(fn) { draw = fn; return 1; } });
+  assert.equal(messages[0].pageSize, 50);
+  const list = byClass('commit-list');
+  list.clientHeight = 960;
+  list.scrollHeight = 3200;
+  const commits = Array.from({ length: 100 }, (_, i) => ({ hash: String(i), parents: [] }));
+  send({ type: 'state', state: { commits, hasMore: true } });
+  list.scrollTop = 2100;
+  list.events.scroll();
+  draw();
+  const status = byClass('page-status'), retry = byClass('page-retry');
+  assert.equal(byClass('page-sentinel').attributes['aria-hidden'], 'true');
+  assert.equal(status.hidden, false);
+  list.events.keydown({ key: 'End' });
+  assert.equal(messages.filter(m => m.type === 'loadMore').length, 1);
+  assert.equal(messages.at(-1).pageSize, 75);
+  list.scrollHeight = 6400;
+  send({ type: 'state', state: { commits, hasMore: true } });
+  assert.equal(list.scrollTop, 2100);
+  list.clientHeight = 4000;
+  list.scrollTop = 2400;
+  list.events.keydown({ key: 'PageDown' });
+  assert.equal(messages.at(-1).pageSize, 250);
+  send({ type: 'pageError', message: 'offline' });
+  assert.equal(retry.hidden, false);
+  retry.events.click({ preventDefault() {} });
+  assert.equal(messages.filter(m => m.type === 'loadMore').length, 3);
+  send({ type: 'state', state: { commits, hasMore: false } });
+  assert.equal(status.hidden, true);
+  assert.equal(retry.hidden, true);
+});
+
 test('scrolling reuses overlapping graph rows and drops offscreen rows', () => {
   let draw;
   const { send, all, byClass } = setup({ clearTimeout, requestAnimationFrame(fn) { draw = fn; return 1; } });

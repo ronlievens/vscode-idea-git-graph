@@ -93,10 +93,12 @@ test('literal staging paths, history, author, amend and upstream pushes use a re
   run('checkout','-qb','other');
   const selected = await git.pushDestination(undefined, 'main');
   assert.deepEqual(selected, destination);
-  run('branch','-f','main','HEAD~1');
-  await git.pushCommit(selected!, 'main');
-  assert.equal(run('--git-dir',bare,'rev-parse','refs/heads/review'),run('rev-parse','main'));
+  // Git's includes check consults the destination branch's local reflog.
+  run('branch','review','HEAD');
+  run('branch','-f','review','HEAD~1');
+  await git.pushCommit(selected!, 'review');
+  assert.equal(run('--git-dir',bare,'rev-parse','refs/heads/review'),run('rev-parse','review'));
   run('--git-dir',bare,'update-ref','refs/heads/review',run('rev-parse','HEAD'));
-  await assert.rejects(git.pushCommit(selected!, 'main'), /stale info|rejected/i);
+  await assert.rejects(git.pushCommit(selected!, 'review'), /stale info|rejected/i);
   assert.equal(run('--git-dir',bare,'rev-parse','refs/heads/review'),run('rev-parse','HEAD'));
 });

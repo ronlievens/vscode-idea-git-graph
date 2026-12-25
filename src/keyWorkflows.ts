@@ -1,5 +1,5 @@
 import type * as vscode from 'vscode';
-import { withKeyHome, fetchPublicKey, loadPublicKey, KeyLookupError, GpgMissingError, importFetchedKey, KeyInfo, externalKey, readKeyring, gpgMissingMessage, changeExternalKey, isKeyId } from './keyImport';
+import { withKeyHome, fetchPublicKey, loadPublicKey, KeyLookupError, GpgMissingError, importFetchedKey, KeyInfo, externalKey, readKeyring, gpgMissingMessage, changeExternalKey, isEmail, isKeyId } from './keyImport';
 import { t } from './l10n';
 
 type Api = Pick<typeof vscode, 'window' | 'ProgressLocation'>;
@@ -39,6 +39,12 @@ export async function importKeyWorkflow(api: Api & Pick<typeof vscode, 'workspac
   try {
     await report('fetching');
     const preview = (file?: Uint8Array) => withKeyHome(repository, async (program, directory) => {
+      if (!file) {
+        const domain = isEmail(email) ? email.split('@')[1] : undefined;
+        const hosts = 'keys.openpgp.org, keyserver.ubuntu.com, pgp.mit.edu';
+        const wkd = domain ? `\nWKD may send ${email} to openpgpkey.${domain} or ${domain}.` : '';
+        if (!await ask(api, 'showInformationMessage', 'Look up public key online?', `Key ID ${keyId} may be sent to ${hosts}.${wkd}`, 'Look Up')) return;
+      }
       const key = file
         ? await loadPublicKey(program, directory, keyId, file)
         : await api.window.withProgress(
@@ -72,10 +78,10 @@ export async function trustKeyWorkflow(api: Api, repository: string, keyId: stri
   try {
     const key = await externalKey(repository, keyId);
     if (key.revoked || key.expired) throw new Error(t('A revoked or expired key cannot be trusted'));
-    const identity = `Signer: ${signer(key)}\nFingerprint: ${grouped(key.fingerprint)}`;
+    const identity = `Signer: ${key.userIds.join('\n')}\nFingerprint: ${grouped(key.fingerprint)}`;
     if (!await ask(api, 'showInformationMessage', 'Trust this public key?', identity, 'Continue')) return;
-    const sure = `Grant ultimate trust to ${signer(key)} (${keyId})?`;
-    const scope = `${identity}\n\nVerify the fingerprint independently before continuing. Ultimate trust also makes keys certified by this key valid.`;
+    const sure = `Locally sign the public key of ${signer(key)} (${keyId})?`;
+    const scope = `${identity}\n\nVerify the fingerprint independently before continuing. Your GPG key will certify all identities on this key locally. Manage this certification in GnuPG.`;
     if (!await ask(api, 'showWarningMessage', sure, scope, 'Trust Key')) return;
     await changeExternalKey(repository, key.fingerprint, 'trust');
     await send({ type: 'keyTrust', keyId, state: 'done' });
@@ -113,7 +119,9 @@ export async function manageExternalKeys(api: Api & Pick<typeof vscode, 'env'>, 
   })), { placeHolder: 'Choose an external PGP public key', matchOnDetail: true });
   if (!picked) return;
   const { description: keyId, detail: fingerprint } = picked;
-  const action = await api.window.showQuickPick(['Trust Key', 'Revoke Trust', 'Delete Public Key', 'Copy Fingerprint'], { placeHolder: picked.label });
+  const key = keys.find(item => item.fingerprint === fingerprint)!;
+  const trust = key.ownerTrusted ? ['Revoke Trust'] : key.valid || key.revoked || key.expired ? [] : ['Trust Key'];
+  const action = await api.window.showQuickPick([...trust, 'Delete Public Key', 'Copy Fingerprint'], { placeHolder: picked.label });
   switch (action) {
     case 'Trust Key': return trustKeyWorkflow(api, repository, fingerprint, send);
     case 'Copy Fingerprint': return api.env.clipboard.writeText(fingerprint);

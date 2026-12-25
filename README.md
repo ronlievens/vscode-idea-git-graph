@@ -36,7 +36,7 @@ Follow a change from a line of code to the commit that introduced it, compare br
 | **Date** | Choose a starting point or **Any time**. |
 | **Paths** | Enter a repository-relative path such as `src/parser.ts`. Submit an empty value to clear it. |
 
-Combine filters to narrow the results. Choose **Load more commits** at the bottom for older history. Drag the pane dividers to give long messages or filenames more space.
+Combine filters to narrow the results. The graph starts loading 100 commits by default while the panel opens. Later batches cover about 2.5 screens. Scroll near the bottom to load older commits automatically, or press **End** or **Page Down** at the bottom. Drag the pane dividers to give long messages or filenames more space.
 
 ### Read the graph
 
@@ -96,7 +96,7 @@ For repositories with **Submodules**, use **Sync** to synchronize configuration,
 - Open the arrow beside **Commit** for **Commit & Push**, **Commit & Sync**, **Create Patch**, or **Stash Changes**. The menu also toggles **Amend**, **Sign-off**, and **GPG/SSH Sign**. If a push or sync fails after a successful commit, retry the network operation.
 - On a clean branch without an upstream, choose **Publish Branch**. When ahead or behind, **Sync Changes** shows outgoing and incoming counts. Its arrow offers **Push** and **Pull** separately.
 
-**Force push after a rewrite.** Run **Push (Force)** for the current branch or right-click a local branch with an upstream and choose **Push (Force)...**. This separate action uses `--force-with-lease`, checks local and target names against `git.branchProtection`, and honors `git.confirmForcePush`. Verify the destination carefully. Replacing remote history can remove other people's commits.
+**Force push after a rewrite.** Run **Push (Force)** for the current branch or right-click a local branch with an upstream and choose **Push (Force)...**. This separate action uses `--force-with-lease` and, on Git 2.30 or newer, `--force-if-includes`, checks local and target names against `git.branchProtection`, and honors `git.confirmForcePush`. Verify the destination carefully. Replacing remote history can remove other people's commits.
 
 ### Save work in a stash
 
@@ -148,7 +148,7 @@ Right-click a known bad commit and choose **Start Bisect (Mark Bad)**. Pick a kn
 
 ### Trace a file or selection
 
-In Explorer, right-click a file and open **Git → Show History**. Select a revision to compare **Before** and **After**. File history follows renames and lists up to 500 commits. For a smaller scope, select lines in the editor, right-click, and choose **Show History for Selection**.
+In Explorer, right-click a file and open **Git → Show History**. Select a revision to compare **Before** and **After**. File history follows renames. For a smaller scope, select lines in the editor, right-click, and choose **Show History for Selection**. Both views load about 2.5 screens per batch (50–250 commits). Scroll near the bottom to load older commits automatically, or press **End** or **Page Down** at the bottom.
 
 ![File history with a side-by-side diff](images/file-history.png)
 
@@ -195,7 +195,7 @@ If the initial attempt fails cleanly, nothing has changed. **Try 3-Way Merge** c
 2. In Changes Plus, enable **GPG/SSH Sign** to ask Git to sign the commit using its configured format. **Sign-off** adds a `Signed-off-by` trailer and provides no cryptographic signature.
 3. Select a commit to inspect its signature and signatures on associated signed tags. For missing OpenPGP keys, open **PGP Keys → Repository Keys → Scan Repository**. The scan covers up to 2,000 recent commits across refs and OpenPGP-signed tags.
 4. Choose **Lookup & Import** to preview a missing public key. Verify its full fingerprint independently before trusting it. Import and trust are separate decisions.
-5. Use **External PGP Keys...** to copy a fingerprint, revoke trust, or delete an external public key. **Trust Key** grants ultimate ownertrust in your local GnuPG keyring and can affect validation of other keys certified by that key.
+5. Use **External PGP Keys...** to copy a fingerprint, revoke trust, or delete an external public key. **Trust Key** locally signs the verified key using your own GPG key. Revoke Trust only clears legacy ownertrust. Manage local certifications in GnuPG.
 
 ![PGP Keys showing imported public keys and repository scan results](assets/screenshots/pgp-keys.png)
 
@@ -203,12 +203,12 @@ If the initial attempt fails cleanly, nothing has changed. **Try 3-Way Merge** c
 
 ## Commands and keyboard shortcuts
 
-Search for **IDEA Git Graph** in the Command Palette. For actions that need a selection, use the menu shown below. The extension registers one global keybinding, active in trusted workspaces with an open Git repository.
+Search for **IDEA Git Graph** in the Command Palette. For actions that need a selection, use the menu shown below. You can assign shortcuts in Keyboard Shortcuts.
 
 | Command | Command ID | Windows / Linux | macOS |
 | --- | --- | --- | --- |
 | Git Graph | `ideaGitGraph.open` | — | — |
-| Update Project | `ideaGitGraph.updateProject` | Ctrl+T | Cmd+T |
+| Update Project | `ideaGitGraph.updateProject` | — | — |
 | Compare Branches... | `ideaGitGraph.compareBranches` | — | — |
 | Manage Remotes | `ideaGitGraph.manageRemotes` | — | — |
 | Add Worktree... | `ideaGitGraph.addWorktree` | — | — |
@@ -261,7 +261,7 @@ In Settings, search for `@ext:ronlievens.idea-git-graph` or use these keys in `s
 | --- | --- | --- |
 | `ideaGitGraph.updateProject.strategy` | `rebase` | Choose how Update Project integrates upstream changes. `rebase` replays local commits, `merge` allows a merge commit, and `ff-only` requires a fast-forward. |
 | `ideaGitGraph.inlineBlame.enabled` | `false` | Show Git blame information after the active editor line. |
-| `ideaGitGraph.pageSize` | `100` | Number of commits loaded per page. Range 20–500. |
+| `ideaGitGraph.pageSize` | `100` | Initial graph batch size (20–500). Later batches use the panel height (50–250 commits), with an explicitly configured value as the minimum. |
 
 <!-- MANUAL SCREENSHOTS TODO:
 - [ ] assets/screenshots/three-way-merge.png — 1600 × 900 (16:9). Show Yours, Result, Theirs, an unresolved hunk, and Apply & Stage.

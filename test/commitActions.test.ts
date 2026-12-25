@@ -78,6 +78,14 @@ test('multiRevert and multiDrop reject branch changes, detached HEAD, side commi
   }
   git('merge', '--no-ff', '-qm', 'merge', 'side');
   for (const type of ['multiRevert', 'multiDrop'] as const) await assert.rejects(executeCommitAction(dir, { type, hashes: [one, two] }, async () => true), /merge/i);
+  const target = git('rev-parse', 'HEAD');
+  for (const type of ['revert', 'cherryPick'] as const) {
+    await executeCommitAction(dir, { type, target }, async message => {
+      assert.match(message, /-m 1/);
+      return true;
+    });
+    assert.equal(git('rev-parse', 'HEAD^{tree}'), git('rev-parse', (type === 'revert' ? two : target) + '^{tree}'));
+  }
 });
 
 test('multiCherryPick validates and applies a linear selection oldest first', async t => {

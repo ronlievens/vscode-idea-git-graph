@@ -39,6 +39,7 @@ test('editor blame follows the active line, configuration and lifecycle', async 
   };
   const mock = {
     ThemeColor: class { constructor(public id: string) {} },
+    MarkdownString: class { appendText(value: string) { return { value }; } },
     Range: class { constructor(public start: unknown, public end: unknown) {} },
     env: { language: 'en-US' },
     window: {

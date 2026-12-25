@@ -21,6 +21,7 @@ test('graph context commands use the displayed comparison and dispose with the p
   let receive: (message: any) => Promise<void> = async () => {};
   const states: any[] = [];
   let probes = 0, ringReads = 0, refsReads = 0, stashReads = 0, disabled = 0;
+  let logCalls = 0, pageLimit = 0, override: number | undefined;
   let staleSignal: AbortSignal | undefined;
   const verified: string[] = [];
   const loaded: string[] = [];
@@ -43,6 +44,8 @@ test('graph context commands use the displayed comparison and dispose with the p
     async diff(hash: string, compare: string) { diffs.push([hash, compare]); return { files: [{ path: 'comparison.txt', status: 'M' }] }; }
     async restoreFile(...args: string[]) { restored.push(args); }
     async log(options: any) {
+      logCalls++;
+      pageLimit = options.limit;
       if (options.revision === culprit) return [{ hash: culprit, parents: [], subject: 'first bad' }];
       if (options.text === 'slow') {
         staleSignal = options.signal;
@@ -62,7 +65,7 @@ test('graph context commands use the displayed comparison and dispose with the p
   const panel = { dispose() { for (const dispose of disposers.splice(0)) dispose(); }, webview: { asWebviewUri: (uri: any) => uri, cspSource: 'test', html: '', postMessage: async (message: any) => { if (message.type === 'state') states.push(message.state); if (message.type === 'gpgUnavailable') disabled++; }, onDidReceiveMessage: (fn: typeof receive) => { receive = fn; return { dispose() { } }; } }, onDidChangeViewState() { return { dispose() { } }; }, onDidDispose: (fn: () => void) => disposers.push(fn), reveal() { } };
   const vscode = {
     commands: { registerCommand: (id: string, fn: (...args: any[]) => any) => { assert.ok(!commands.has(id)); commands.set(id, fn); return { dispose: () => commands.delete(id) }; }, executeCommand: async (...args: unknown[]) => { contexts.push(args); } },
-    workspace: { onDidChangeConfiguration: () => ({ dispose() {} }), isTrusted: true, fs: { writeFile: async (_uri: any, data: Uint8Array) => { saved.push(data); } }, registerTextDocumentContentProvider: () => ({ dispose() {} }), getConfiguration: () => ({ get: (_key: string, value: number) => value }) },
+    workspace: { onDidChangeConfiguration: () => ({ dispose() {} }), isTrusted: true, fs: { writeFile: async (_uri: any, data: Uint8Array) => { saved.push(data); } }, registerTextDocumentContentProvider: () => ({ dispose() {} }), getConfiguration: () => ({ inspect: () => ({ globalValue: override }), get: (_key: string, value: number) => value }) },
     ProgressLocation: { Window: 10 },
     window: { showOpenDialog: async (options: any) => { targeted.push(options.defaultUri.fsPath); }, withProgress: (_: unknown, task: () => unknown) => task(), createWebviewPanel: () => panel, showSaveDialog: async () => destination, showTextDocument: async (uri: any) => { shown.push(uri); }, showErrorMessage: async (message: string) => { errors.push(message); }, showInformationMessage: async (message: string) => { information.push(message); }, showWarningMessage: async (_message: string, _options: any, action: string) => confirmed ? action : undefined },
     Uri: { joinPath: (...args: any[]) => args.join('/'), file: (path: string) => path, from: (uri: any) => uri }, ViewColumn: { One: 1 }, env: { clipboard: { writeText: async (text: string) => { clipboard = text; } } },
@@ -112,7 +115,11 @@ test('graph context commands use the displayed comparison and dispose with the p
     await openGraph(repository);
     assert.equal(gitService.repository, '/repo');
   });
-  await receive({ type: 'ready' });
+  assert.equal(pageLimit, 101);
+  const started = logCalls;
+  const sidebarReads = refsReads;
+  await receive({ type: 'ready', pageSize: 64 });
+  assert.equal(logCalls, started);
   assert.deepEqual(states.at(-1).refs.stashes, ['stash@{0}: On main: my saved changes']);
   const slow = receive({ type: 'filter', filters: { text: 'slow' } });
   await new Promise(resolve => setImmediate(resolve));
@@ -122,9 +129,14 @@ test('graph context commands use the displayed comparison and dispose with the p
   assert.equal(states.length, 2);
   assert.equal(states.at(-1).filters.branch, 'origin/feature');
   assert.equal(states.at(-1).refs, undefined);
-  await receive({ type: 'loadMore' });
-  assert.equal(refsReads, 1);
-  assert.equal(stashReads, 1);
+  assert.equal(pageLimit, 65);
+  override = 100;
+  await receive({ type: 'loadMore', pageSize: 75 });
+  assert.equal(pageLimit, 101);
+  assert.equal(states.at(-1).commits.length, 2);
+  override = undefined;
+  assert.equal(refsReads, sidebarReads);
+  assert.equal(stashReads, sidebarReads);
   assert.ok(states.at(-1).commits.length);
   await receive({ type: 'filter', filters: { branch: 'refs/tags/origin/feature' } });
   assert.equal(states.at(-1).commits.length, 0);

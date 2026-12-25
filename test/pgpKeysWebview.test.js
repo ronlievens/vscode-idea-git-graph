@@ -96,7 +96,7 @@ test('external key actions toggle on refresh and preserve copy and delete', () =
   for (const [state, label, type] of [
     [{ valid: false, ownerTrusted: false }, 'Trust', 'trust'],
     [{ valid: true, ownerTrusted: true }, 'Revoke Trust', 'revoke'],
-    [{ valid: true, ownerTrusted: false }, 'Trust', 'trust'],
+    [{ valid: true, ownerTrusted: false }],
     [{ valid: false, ownerTrusted: true }, 'Revoke Trust', 'revoke'],
     [{ expired: true, ownerTrusted: true }, 'Revoke Trust', 'revoke'],
     [{ expired: true, ownerTrusted: false }],

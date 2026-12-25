@@ -401,6 +401,8 @@ export async function changeExternalKey(repository: string, fingerprint: string,
   await guard(program, repository, fingerprint);
   const result = action === 'delete'
     ? await gpg(program, ['--yes', '--delete-key', '--', fingerprint], repository)
-    : await gpg(program, ['--import-ownertrust'], repository, `${fingerprint}:${action === 'trust' ? 6 : 2}:\n`);
+    : action === 'trust'
+      ? await gpg(program, ['--quick-lsign-key', '--', fingerprint], repository)
+      : await gpg(program, ['--import-ownertrust'], repository, `${fingerprint}:2:\n`);
   if (result.code !== 0) throw new Error(result.stderr.trim() || 'GPG key update failed');
 }

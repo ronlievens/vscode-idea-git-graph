@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { GitService, updateProjectArgs } from '../src/gitService';
 import { autoStashEnabled, rebaseBranch, updateProject } from '../src/updateProject';
 
-test('Update Project contributes a customizable shortcut, SCM button and scoped strategy', () => {
+test('Update Project contributes an SCM button and scoped strategy', () => {
   const { contributes } = require(join(process.cwd(), 'package.json'));
   const labels = require(join(process.cwd(), 'package.nls.json'));
   const id = 'ideaGitGraph.updateProject';
@@ -15,10 +15,7 @@ test('Update Project contributes a customizable shortcut, SCM button and scoped 
   assert.equal(labels[command.title.slice(1, -1)], 'Update Project');
   assert.equal(command.icon, '$(repo-pull)');
   assert.ok(contributes.menus['view/title'].some((entry: any) => entry.command === id && entry.when === 'view == ideaGitGraph.changesPlusView'));
-  const shortcut = contributes.keybindings.find((entry: any) => entry.command === id);
-  assert.equal(shortcut.key, 'ctrl+t');
-  assert.equal(shortcut.mac, 'cmd+t');
-  assert.match(shortcut.when, /gitOpenRepositoryCount != 0/);
+  assert.ok(!contributes.keybindings?.some((entry: any) => entry.command === id));
   const setting = contributes.configuration.properties['ideaGitGraph.updateProject.strategy'];
   assert.equal(setting.default, 'rebase');
   assert.deepEqual(setting.enum, ['rebase', 'merge', 'ff-only']);

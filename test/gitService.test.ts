@@ -1,3 +1,5 @@
+import { diffLimit, truncatedDiff } from '../src/gitProcess';
+import { isProtectedBranch } from '../src/validation';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm, writeFile, rename, readFile } from 'node:fs/promises';
@@ -285,26 +287,40 @@ test('detached HEAD and invalid HEAD are not treated as an empty repository', as
   await assert.rejects(service.unstage(['staged']), GitError);
 });
 
+test('unfiltered history uses date order only with a monolithic or split commit graph', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'git-order-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir });
+  git('init', '-q');
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '--no-gpg-sign', '-qm', 'one');
+  const service = new GitService(dir);
+  const calls: boolean[] = [];
+  Object.assign(service, { run: async (args: string[]) => { calls.push(args.includes('--date-order')); return ''; } });
+  await service.log({ all: true });
+  git('commit-graph', 'write', '--reachable');
+  await service.log({ all: true });
+  git('commit-graph', 'write', '--reachable', '--split=replace');
+  await service.log({ all: true });
+  assert.deepEqual(calls, [false, true, true]);
+});
+
 test('sparse searches bound both Git calls and resume past an empty window', async () => {
   const service = new GitService('.');
   const hashes = Array.from({ length: 4097 }, (_, i) => i.toString(16).padStart(40, '0'));
-  let offset = 0;
   let calls = 0;
   Object.assign(service, { run: async (args: string[], input?: string) => {
-    calls++;
+    const offset = calls++ < 2 ? 0 : 4096;
     assert.ok(args.some(arg => arg.startsWith('--max-count=')));
     if (!input) {
       assert.ok(args.includes('--skip=' + offset));
       return hashes.slice(offset).join('\n');
     }
-    assert.ok(args.includes('--no-walk=unsorted'));
+    assert.ok(args.includes('--max-count=4096'));
+    assert.ok(args.indexOf('--max-count=4096') < args.indexOf('--no-walk=unsorted'));
     assert.equal(input.trim().split('\n').length, offset ? 1 : 4096);
     return '';
   } });
-  const options = { all: true, text: 'abcd', onNextWindow: (next: number) => { offset = next; } };
-  assert.deepEqual(await service.log(options), []);
-  assert.equal(offset, 4096);
-  await service.log({ ...options, scanOffset: offset });
+  assert.deepEqual(await service.log({ all: true, text: 'abcd', onNextWindow: () => assert.fail() }), []);
   assert.equal(calls, 4);
 });
 
@@ -528,4 +544,84 @@ test('aborting a running log cancels the spawned Git process', async t => {
   const page = new GitService(dir).log({ all: true, signal: controller.signal });
   controller.abort();
   await assert.rejects(page, { name: 'AbortError' });
+});
+
+test('force push adds includes protection unless Git predates 2.30', async () => {
+  for (const version of ['2.29.4', '2.30.0', '3.0', 'unknown']) {
+    const service = new GitService('.');
+    const pushes: string[][] = [];
+    Object.assign(service, { run: async (args: string[]) => {
+      if (args[0] === '--version') return 'git version ' + version;
+      if (args[0] === 'remote') return 'origin';
+      if (args[0] === 'push') pushes.push(args);
+      return 'main';
+    } });
+    const destination = { remote: 'origin', ref: 'refs/heads/main' };
+    await service.pushCommit(destination, 'main');
+    await service.pushCommit(destination);
+    assert.deepEqual(pushes[0].slice(1, -3), version === '2.29.4' ? ['--force-with-lease'] : ['--force-with-lease', '--force-if-includes']);
+    assert.equal(pushes[1][1], '--');
+  }
+});
+
+test('protected branch globs match either end of a push', () => {
+  const patterns = ['main', 'release/*', 'hotfix/**'];
+  assert.ok(isProtectedBranch(patterns, 'main', 'other'));
+  assert.ok(isProtectedBranch(patterns, 'other', 'release/1'));
+  assert.ok(isProtectedBranch(patterns, 'hotfix/1/a', 'other'));
+  assert.ok(!isProtectedBranch(patterns, 'release/1/a', 'mainline'));
+});
+
+test('literal bot authors and sparse matches cross 4096 commits without repeating a page', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'git-window-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+  const author = 'dependabot[bot]';
+  const input = Array.from({ length: 4100 }, (_, i) =>
+    `commit refs/heads/main\ncommitter ${i === 1 ? 'dependabotb' : author} <bot@example.com> ${1700000000 + i} +0000\ndata 4\n${String(i).padStart(4, '0')}\n\n`).join('');
+  execFileSync('git', ['fast-import', '--quiet'], { cwd: dir, input });
+  const service = new GitService(dir);
+  let next: number | undefined;
+  const page = await service.log({ author, limit: 4097, onNextWindow: offset => { next = offset; } });
+  assert.equal(page.length, 4096);
+  assert.equal(next, 4096);
+  const rest = await service.log({ author, scanOffset: next });
+  assert.deepEqual(rest.map(c => c.subject), ['0003', '0002', '0000']);
+  assert.equal(new Set([...page, ...rest].map(c => c.hash)).size, 4099);
+  assert.deepEqual(await service.log({ author, text: '^0000$', regex: true }), rest.slice(-1));
+  assert.deepEqual(await service.log({ text: rest[0].hash }), rest.slice(0, 1));
+});
+
+test('exact hash lookup respects the selected ref even when its messages mention the hash', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'git-scope-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args], { cwd: dir, encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main');
+  git('commit', '--allow-empty', '--no-gpg-sign', '-qm', 'base');
+  git('switch', '-qc', 'feature');
+  git('commit', '--allow-empty', '--no-gpg-sign', '-qm', 'feature');
+  const text = git('rev-parse', 'HEAD');
+  git('switch', '-q', 'main');
+  git('commit', '--allow-empty', '--no-gpg-sign', '-qm', 'See ' + text);
+  const service = new GitService(dir);
+  assert.deepEqual(await service.log({ text, revision: 'refs/heads/main' }), []);
+  assert.deepEqual((await service.log({ text, revision: 'refs/heads/feature' })).map(c => c.hash), [text]);
+});
+
+test('file diff previews bound large output and mark truncation', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'git-preview-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir });
+  git('init', '-q');
+  await writeFile(join(dir, 'large'), 'x'.repeat(diffLimit + 1024));
+  git('add', 'large');
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--no-gpg-sign', '-qm', 'large');
+  const service = new GitService(dir);
+  const selection = await service.fileHistory('large', 'HEAD', [1, 1]);
+  assert.equal(selection.truncated, true);
+  assert.equal(selection.hasMore, false);
+  assert.equal(selection.commits.length, 1);
+  const patch = await service.fileHistoryDiff('HEAD', 'large');
+  assert.ok(patch.endsWith(truncatedDiff));
+  assert.equal(Buffer.byteLength(patch), diffLimit + truncatedDiff.length);
 });

@@ -6,6 +6,9 @@ import { isArgument } from './validation';
 import { errorMessage } from './gitApi';
 import { t } from './l10n';
 
+const maskRemote = (url: string) => url.replace(/(:\/\/)[^/?#]*@/, '$1…@')
+  .replace(/([?&](?:access_token|token|signature|sig|secret|password|api_?key)=)[^&#]+/gi, '$1…');
+
 export type RefAction = 'stash' | 'stashApply' | 'stashPop' | 'stashDrop' | 'stashBranch' | 'fetch' | 'fetchAllPrune' | 'pull' | 'push' | 'pullBranch' | 'pushBranch' | 'remoteAdd' | 'remoteRemove' | 'remoteManage' | 'createTag' | 'deleteTag' | 'pushTag' | 'deleteRemoteTag' | 'deleteRemoteBranch' | 'fetchRemoteBranch' | 'pullRemoteBranch' | 'pushRemoteBranch';
 
 /** Injectable subset of VS Code's native dialogs, also useful to hosts and tests. */
@@ -108,7 +111,7 @@ export function createRefActions(service: GitService, refresh: () => void | Prom
             const actions: Record<string, RefAction> = { [t('Add remote')]: 'remoteAdd', [t('Remove remote')]: 'remoteRemove', [t('Fetch all and prune')]: 'fetchAllPrune', [t('Push to remote branch')]: 'pushBranch', [t('Pull from remote branch')]: 'pullBranch' };
             const remotes = parseRemotes(await git(['remote', '-v']));
             const labels = remotes.map(r => r.name + '   ' + [...new Set([...r.fetch, ...r.push])]
-              .map(url => url.replace(/(:\/\/)[^/]*@/, '$1…@')).join(' · '));
+              .map(maskRemote).join(' · '));
             const choice = await dialogs.pick([...labels, ...Object.keys(actions)], { placeHolder: t('Manage remotes') });
             const selected = choice && remotes[labels.indexOf(choice)];
             if (selected) {
@@ -116,10 +119,13 @@ export function createRefActions(service: GitService, refresh: () => void | Prom
               const option = await dialogs.pick([edit, rename, remove], { placeHolder: selected.name });
               if (!option) return false;
               if (option === remove) return run('remoteRemove', selected.name);
+              const original = selected.fetch[0] ?? '';
+              const masked = maskRemote(original);
               const value = await dialogs.input(option === edit
-                ? { prompt: t('Remote URL or path'), value: selected.fetch[0] }
+                ? { prompt: t('Remote URL or path'), value: masked }
                 : { prompt: t('New remote name'), value: selected.name });
-              if (value === undefined) return false;
+              if (value === undefined || (option === edit && value === masked)) return false;
+              if (option === edit && masked !== original && value.includes('…')) throw new Error(t('Replace masked credentials before changing the URL.'));
               if (!isArgument(value)) throw new Error(t('Invalid remote value'));
               if (option === rename) await git(['check-ref-format', 'refs/remotes/' + value + '/check']);
               await mutate(() => git(['remote', option === edit ? 'set-url' : 'rename', '--', selected.name, value]));

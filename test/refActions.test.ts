@@ -296,6 +296,15 @@ test('remote and branch inputs are validated before mutations', async t => {
   assert.equal(await workflow.run('pushTag'), false);
   assert.equal(refreshes, 0);
   assert.equal(errors.length, 5);
+  const url = 'https://user:secret@example.com/repo?access_token=a&Token=b&signature=c&SIG=d&secret=e&password=f&api_key=g&apikey=h&ref=main';
+  const masked = 'https://…@example.com/repo?access_token=…&Token=…&signature=…&SIG=…&secret=…&password=…&api_key=…&apikey=…&ref=main';
+  execFileSync('git', ['remote', 'add', 'origin', url], { cwd: dir });
+  picks.push('origin   ' + masked, 'Edit URL');
+  let shown: string | undefined;
+  dialogs.input = async options => shown = options.value;
+  assert.equal(await workflow.run('remoteManage'), false);
+  assert.equal(shown, masked);
+  assert.equal(execFileSync('git', ['remote', 'get-url', 'origin'], { cwd: dir, encoding: 'utf8' }).trim(), url);
 });
 
 test('empty stash and tag lists do not prompt or refresh; stash pop restores changes', async t => {

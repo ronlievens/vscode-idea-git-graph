@@ -65,8 +65,17 @@ export async function runBisect(repo: GitRepository, action: BisectAction, targe
     } else {
       if (!state.active) throw new Error(t('No bisect is in progress.'));
       output = action === 'run'
-        ? await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: t('Bisect: Running tests…') },
-          () => git.bisect('run', command))
+        ? await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, cancellable: true, title: t('Bisect: Running tests…') },
+          async (_, token) => {
+            const controller = new AbortController();
+            const listener = token.onCancellationRequested(() => controller.abort());
+            if (token.isCancellationRequested) controller.abort();
+            try { return await git.bisect('run', command, controller.signal); }
+            catch (error) {
+              if (controller.signal.aborted) return '';
+              throw error;
+            } finally { listener.dispose(); }
+          })
         : await git.bisect(action, target);
     }
   } finally {

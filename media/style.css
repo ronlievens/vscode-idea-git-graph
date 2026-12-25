@@ -110,8 +110,9 @@ button:focus-visible, input:focus-visible, summary:focus-visible { outline: 1px 
 .commit-refs .codicon { flex: none; font-size: 13px; color: var(--vscode-descriptionForeground); }
 .commit-author, .commit-date { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--vscode-descriptionForeground); font-size: 12px; }
 .selected .commit-author, .selected .commit-date { color: inherit; opacity: .8; }
-.load-more { flex: none; margin: 10px auto; padding: 7px 16px; border: 0; background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); }
-.load-more:hover { background: var(--vscode-button-secondaryHoverBackground); }
+.page-sentinel { height: 1px; }
+.page-status, .page-retry { flex: none; padding: 3px 10px; font-size: 12px; color: var(--vscode-descriptionForeground); }
+.page-retry { color: var(--vscode-textLink-foreground); }
 .details-heading {
   position: sticky;
   top: 0;

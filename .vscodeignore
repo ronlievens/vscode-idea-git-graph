@@ -1,0 +1,16 @@
+src/**
+test/**
+out/test/**
+.github/**
+.vscode/**
+**/*.map
+**/*.ts
+*.vsix
+tsconfig.json
+.gitignore
+**/.gitkeep
+node_modules/@vscode/codicons/**
+!node_modules/@vscode/codicons/dist/codicon.css
+!node_modules/@vscode/codicons/dist/codicon.ttf
+!node_modules/@vscode/codicons/LICENSE*
+!node_modules/@vscode/codicons/package.json

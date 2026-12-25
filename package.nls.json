@@ -96,6 +96,6 @@
   "command.explorer.unstash": "Unstash Changes...",
   "command.explorer.remotes": "Manage Remotes...",
   "command.explorer.clone": "Clone...",
-  "configuration.pageSize.description": "Number of commits loaded per page.",
+  "configuration.pageSize.description": "Initial graph batch size. When explicitly set, also sets the minimum for later viewport-sized batches.",
   "configuration.inlineBlame.description": "Show Git blame information after the active editor line."
 }

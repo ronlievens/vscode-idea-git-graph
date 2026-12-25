@@ -177,7 +177,9 @@
     const values = { ...searchOptions };
     for (const [key] of filterDefinitions) values[key] = filterInputs[key].value;
     state.filters = values;
-    send({ type: 'filter', filters: values });
+    state.hasMore = false;
+    pageStatus.hidden = retry.hidden = true;
+    send({ type: 'filter', filters: values, pageSize: viewportPageSize() });
   };
   function updateFilterLabels() {
     for (const [key, label] of filterDefinitions.slice(1)) {
@@ -236,8 +238,15 @@
   updateFilterLabels();
   const commitList = el('div', 'commit-list');
   commitList.setAttribute('role', 'list');
-  const more = button(t('Load more commits'), '', () => send({ type: 'loadMore' }), 'load-more');
-  center.append(filters, commitList, more);
+  const sentinel = el('div', 'page-sentinel');
+  sentinel.setAttribute('aria-hidden', 'true');
+  const pageStatus = el('div', 'page-status', t('Loading older commits…'));
+  pageStatus.setAttribute('role', 'status');
+  const retry = el('a', 'page-retry', t('Retry loading older commits'));
+  retry.href = '#';
+  retry.addEventListener('click', event => { event.preventDefault(); loadMore(); });
+  pageStatus.hidden = retry.hidden = true;
+  center.append(filters, commitList, pageStatus, retry);
 
   function showError(message) {
     error.textContent = message || '';
@@ -410,7 +419,23 @@
   }
 
   const svgNS = 'http://www.w3.org/2000/svg';
-  const rowHeight = 32;
+  const probe = el('div', 'commit-row');
+  commitList.append(probe);
+  const rowHeight = probe.offsetHeight || 32;
+  function viewportPageSize() {
+    return Math.min(250, Math.max(50, Math.ceil(commitList.clientHeight / rowHeight * 2.5)));
+  }
+  function loadMore() {
+    if (!state.hasMore || !pageStatus.hidden || filterTimer !== undefined) return;
+    retry.hidden = true;
+    pageStatus.hidden = false;
+    send({ type: 'loadMore', pageSize: viewportPageSize() });
+  }
+  function checkBottom(scrolled = false) {
+    const { clientHeight, scrollHeight, scrollTop } = commitList;
+    if (!state.hasMore || !retry.hidden || !clientHeight) return;
+    if (scrollHeight <= clientHeight || (scrolled && scrollTop + clientHeight >= scrollHeight - 150)) loadMore();
+  }
   const laneSpacing = 11;
   const overscan = 10;
   let graphRows = [];
@@ -493,7 +518,6 @@
       const target = commitList.querySelector(`.commit-main[data-index="${focused}"]`);
       if (target) target.focus({ preventScroll: true });
     }
-    more.hidden = !state.hasMore;
   }
   function renderVisibleCommits() {
     const start = Math.min(state.commits.length, Math.max(0, Math.floor(commitList.scrollTop / rowHeight) - overscan));
@@ -582,15 +606,17 @@
     bottom.style.height = `${(state.commits.length - end) * rowHeight}px`;
     fragment.append(bottom);
     if (!state.commits.length) fragment.append(el('div', 'empty', t('No commits to display')));
+    fragment.append(sentinel);
     commitList.replaceChildren(fragment);
   }
 
   commitList.addEventListener('scroll', () => {
-    if (!scrollFrame) scrollFrame = requestAnimationFrame(() => { scrollFrame = 0; renderVisibleCommits(); });
+    if (!scrollFrame) scrollFrame = requestAnimationFrame(() => { scrollFrame = 0; renderVisibleCommits(); checkBottom(true); });
   });
-  new ResizeObserver(() => renderVisibleCommits()).observe(commitList);
+  new ResizeObserver(() => { renderVisibleCommits(); checkBottom(); }).observe(commitList);
 
   commitList.addEventListener('keydown', (event) => {
+    if (event.key === 'End' || event.key === 'PageDown') checkBottom(true);
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
     const active = document.activeElement;
     if (!active || !active.classList.contains('commit-main')) return;
@@ -802,6 +828,12 @@
     if (!message || typeof message !== 'object') return;
     if (message.request !== undefined && message.request !== detailRequest) return;
     if (message.type === 'treeIndent') return document.documentElement.style.setProperty('--idea-tree-indent', message.indent + 'px');
+    if (message.type === 'pageError') {
+      pageStatus.hidden = true;
+      retry.hidden = false;
+      retry.title = message.message;
+      return;
+    }
     if (message.type === 'init') {
       for (const [key, placeholder] of filterDefinitions) {
         filterInputs[key].placeholder = t(placeholder);
@@ -811,9 +843,9 @@
           filterPickers[key].setAttribute('aria-label', filterPickers[key].title);
         }
       }
-      more.textContent = t('Load more commits');
       renderRefs(); renderCommits(); renderDetails();
     } else if (message.type === 'state' && message.state) {
+      pageStatus.hidden = retry.hidden = true;
       const incoming = message.state;
       state.bisectActive = Boolean(incoming.bisectActive);
       state.commits = Array.isArray(incoming.commits) ? incoming.commits : [];
@@ -853,6 +885,7 @@
         select(hash);
       } else if (selectionChanged || (active && incoming.reloadDetails)) select(active);
       else { renderCommits(); renderDetails(); }
+      checkBottom();
     } else if (message.type === 'gpgUnavailable') {
       state.gpgUnavailable = true;
       renderDetails();
@@ -888,5 +921,5 @@
 
   showError('');
   renderRefs(); renderCommits(); renderDetails();
-  send({ type: 'ready' });
+  send({ type: 'ready', pageSize: viewportPageSize() });
 })();

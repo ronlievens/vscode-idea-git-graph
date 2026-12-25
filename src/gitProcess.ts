@@ -9,7 +9,12 @@ export class GitError extends Error {
   }
 }
 
+export const diffLimit = 2 * 1024 * 1024;
+export const truncatedDiff = '\n[Diff truncated]';
+
 interface GitOptions {
+  maxBytes?: number;
+  onTruncate?: () => void;
   env?: NodeJS.ProcessEnv;
   input?: string | Buffer;
   signal?: AbortSignal;
@@ -52,7 +57,21 @@ export function gitResult(cwd: string, args: string[], options: GitOptions = {})
           child.kill();
         }
       });
-    } else child.stdout.on('data', chunk => output.push(chunk));
+    } else {
+      let remaining = options.maxBytes ?? Infinity;
+      child.stdout.on('data', (chunk: Buffer) => {
+        if (complete) return;
+        if (chunk.length > remaining) {
+          options.onTruncate?.();
+          output.push(chunk.subarray(0, remaining), Buffer.from(truncatedDiff));
+          complete = true;
+          child.kill();
+        } else {
+          output.push(chunk);
+          remaining -= chunk.length;
+        }
+      });
+    }
     child.stderr.setEncoding('utf8').on('data', chunk => { stderr = (stderr + chunk).slice(-65536); });
     child.once('error', reject);
     child.once('close', code => {

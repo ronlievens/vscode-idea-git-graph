@@ -2,7 +2,7 @@
   "name": "idea-git-graph",
   "displayName": "%extension.displayName%",
   "description": "%extension.description%",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "publisher": "ronlievens",
   "license": "MIT",
   "repository": {
@@ -23,14 +23,6 @@
   ],
   "main": "./out/src/extension.js",
   "contributes": {
-    "keybindings": [
-      {
-        "command": "ideaGitGraph.updateProject",
-        "key": "ctrl+t",
-        "mac": "cmd+t",
-        "when": "gitOpenRepositoryCount != 0 && isWorkspaceTrusted"
-      }
-    ],
     "views": {
       "scm": [
         { "type": "webview", "id": "ideaGitGraph.changesPlusView", "name": "Changes Plus", "when": "isWorkspaceTrusted" }
@@ -355,6 +347,7 @@
     "typescript": "^5.0.0"
   },
   "dependencies": {
-    "@vscode/codicons": "^0.0.46-24"
+    "@vscode/codicons": "^0.0.46-24",
+    "minimatch": "^6.2.3"
   }
 }

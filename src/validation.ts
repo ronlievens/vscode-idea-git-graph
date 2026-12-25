@@ -1,4 +1,10 @@
+import { minimatch } from 'minimatch';
 import { isAbsolute } from 'node:path';
+
+export function isProtectedBranch(patterns: string[], ...branches: string[]) {
+  return patterns.some(pattern => branches.some(branch => branch === pattern ||
+    minimatch(branch, pattern, { nonegate: true, nocomment: true, nobrace: true, noext: true })));
+}
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);

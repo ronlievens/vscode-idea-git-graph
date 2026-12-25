@@ -28,8 +28,7 @@
   }
 
   function trustStatus(key) {
-    const trusted = key.ownerTrusted ?? key.valid;
-    return key.revoked ? 'Revoked' : key.expired ? 'Expired' : trusted ? 'Valid' : 'Untrusted';
+    return key.revoked ? 'Revoked' : key.expired ? 'Expired' : key.valid ? 'Valid' : 'Untrusted';
   }
 
   const badge = (status, style = status) => element('span', status, 'badge ' + style);
@@ -39,7 +38,6 @@
     const row = element('article');
     const info = element('div');
     const header = element('header');
-    const trusted = key.ownerTrusted ?? key.valid;
     header.append(element('h3', key.userIds[0] || 'Unknown signer'), badge(trustStatus(key)));
     info.append(header);
     if (key.userIds.length > 1) {
@@ -51,8 +49,8 @@
     const id = key.fingerprint;
     info.append(element('code', id.slice(-16)), element('code', id, 'fingerprint'), dates(key));
     const actions = element('div', '', 'actions');
-    if (trusted) actions.append(action('Revoke Trust', 'revoke', id));
-    else if (!key.revoked && !key.expired) actions.append(action('Trust', 'trust', id));
+    if (key.ownerTrusted) actions.append(action('Revoke Trust', 'revoke', id));
+    else if (!key.valid && !key.revoked && !key.expired) actions.append(action('Trust', 'trust', id));
     actions.append(action('Copy Fingerprint', 'copy', id),
       action('Delete', 'delete', id, 'delete'));
     row.append(info, actions);

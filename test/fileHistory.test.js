@@ -19,7 +19,7 @@ const deferred = () => {
   return { promise, resolve, reject };
 };
 
-function setup(fileHistoryDiff = async hash => `patch ${hash}`) {
+function setup(fileHistoryDiff = async hash => `patch ${hash}`, fileHistory) {
   const messages = [], errors = [];
   let receive, dispose;
   const panel = {
@@ -31,7 +31,7 @@ function setup(fileHistoryDiff = async hash => `patch ${hash}`) {
     workspace: { isTrusted: true }, ViewColumn: { Active: 1 },
     window: { createWebviewPanel: () => panel, showErrorMessage: async message => { errors.push(message); } },
   };
-  const git = { fileHistory: async () => commits.map(c => ({ ...c, path: "src/file.txt" })), fileHistoryDiff };
+  const git = { fileHistory: fileHistory ?? (async () => ({ commits: commits.map(c => ({ ...c, path: "src/file.txt" })), truncated: false })), fileHistoryDiff };
   const original = Module._load;
   try {
     Module._load = function (id, ...args) { return id === 'vscode' ? vscode : original.call(this, id, ...args); };
@@ -52,7 +52,14 @@ function frontend(html) {
     get firstElementChild() { return this.children[0]; }
     addEventListener(name, callback) { this.events[name] = callback; }
   }
-  const elements = Object.fromEntries(['commits', 'status', 'detail', 'diff'].map(id => [id, new Node()]));
+  const elements = Object.fromEntries(['history', 'retry', 'sentinel', 'commits', 'warning', 'status', 'detail', 'diff'].map(id => [id, new Node()]));
+  elements.history.clientHeight = 800;
+  elements.commits.appendChild({ offsetHeight: 20 });
+  class IntersectionObserver {
+    constructor(callback) { this.callback = callback; }
+    observe(element) { element.intersect = () => this.callback([{ isIntersecting: true }]); }
+    disconnect() {}
+  }
   const document = {
     getElementById: id => elements[id], createElement: () => new Node(),
     querySelectorAll: () => elements.commits.children.filter(row => row.classList.contains('selected')),
@@ -60,7 +67,7 @@ function frontend(html) {
   const window = { addEventListener: (name, callback) => { window[name] = callback; } };
   const messages = [];
   const script = html.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/)[1];
-  vm.runInNewContext(script, { document, window, acquireVsCodeApi: () => ({ postMessage: message => messages.push(message) }) });
+  vm.runInNewContext(script, { document, window, IntersectionObserver, acquireVsCodeApi: () => ({ postMessage: message => messages.push(message) }) });
   return { elements, messages, send: data => window.message({ data }) };
 }
 
@@ -78,6 +85,69 @@ test('frontend selects the first commit automatically and handles an empty histo
   empty.send({ type: 'commits', commits: [] });
   assert.equal(empty.messages.length, 1);
   assert.equal(empty.elements.status.textContent, 'No history found');
+});
+
+test('viewport pagination resizes, deduplicates and preserves selection and scroll', () => {
+  const { elements, messages, send } = frontend(setup().panel.webview.html);
+  assert.equal(messages[0].pageSize, 100);
+  send({ type: 'commits', commits, hasMore: true });
+  const [first, second] = elements.commits.children;
+  first.offsetHeight = 25;
+  second.events.click();
+  elements.history.clientHeight = 600;
+  elements.history.scrollTop = 320;
+  elements.history.scrollHeight = 950;
+  elements.sentinel.intersect();
+  assert.match(elements.status.textContent, /Loading older/);
+  elements.history.events.keydown({ key: 'End' });
+  assert.equal(messages.filter(m => m.type === 'more').length, 1);
+  assert.equal(messages.at(-1).pageSize, 60);
+  send({ type: 'commits', append: true, commits: [commits[1], { ...commits[1], hash: 'third' }], hasMore: true });
+  assert.equal(elements.commits.children.length, 3);
+  assert.equal(second.classList.contains('selected'), true);
+  assert.equal(elements.history.scrollTop, 320);
+  elements.history.clientHeight = 4000;
+  elements.history.events.keydown({ key: 'End' });
+  assert.equal(messages.at(-1).pageSize, 250);
+  assert.equal(messages.filter(m => m.type === 'more').length, 2);
+  send({ type: 'pageError', message: 'offline' });
+  assert.equal(elements.retry.hidden, false);
+  elements.retry.events.click({ preventDefault() {} });
+  assert.equal(messages.filter(m => m.type === 'more').length, 3);
+  send({ type: 'commits', append: true, commits: [], hasMore: false });
+  assert.equal(elements.retry.hidden, true);
+  assert.equal(elements.status.textContent, '');
+});
+
+test('refresh and disposal cancel pending pages without posting stale rows', async () => {
+  const pending = deferred(), signals = [];
+  const history = setup(undefined, async (path, revision, range, signal, limit) => {
+    if (path === 'src/file.txt') return { commits, hasMore: true, next: { path: 'old', hash: 'older' } };
+    assert.deepEqual([path, revision, limit], ['old', 'older', 72]);
+    signals.push(signal);
+    return pending.promise;
+  });
+  const requests = [];
+  for (let i = 0; i < 2; i++) {
+    await history.receive({ type: 'ready' });
+    requests.push(history.receive({ type: 'more', pageSize: 72 }));
+  }
+  assert.equal(signals[0].aborted, true);
+  assert.equal(signals[1].aborted, false);
+  history.dispose();
+  assert.equal(signals[1].aborted, true);
+  pending.resolve({ commits, hasMore: false });
+  await Promise.all(requests);
+  assert.equal(history.messages.length, 2);
+});
+
+test('selection history warning survives incomplete records and clears on refresh', () => {
+  const { elements, send } = frontend(setup().panel.webview.html);
+  send({ type: 'commits', commits: [], truncated: true });
+  assert.equal(elements.warning.hidden, false);
+  assert.match(elements.warning.textContent, /2 MiB/);
+  send({ type: 'commits', commits, truncated: false });
+  assert.equal(elements.warning.hidden, true);
 });
 
 test('history shows author, relative date and subject without a header or hash', () => {
@@ -276,12 +346,25 @@ test('file history follows moves and selection history returns range patches', a
   await writeFile(join(cwd, 'new name'), 'changed\ntwo\n');
   git('commit','-qam','edit');
   const service = new GitService(cwd);
-  const history = await service.fileHistory('new name');
+  const { commits: history } = await service.fileHistory('new name');
   assert.deepEqual(history.map(c => c.path), ['new name','new name','old name']);
   assert.equal(history[1].previousPath,'old name');
+  const first = await service.fileHistory('new name', undefined, undefined, undefined, 2);
+  assert.equal(first.hasMore, true);
+  const last = await service.fileHistory(first.next.path, first.next.hash, undefined, undefined, 1);
+  assert.equal(last.hasMore, false);
+  assert.deepEqual([...first.commits, ...last.commits], history);
   assert.match(await service.fileHistoryDiff(history[2].hash, history[2].path), /\+one/);
-  const selected = await service.fileHistory('new name', undefined, [1,1]);
+  const { commits: selected, truncated } = await service.fileHistory('new name', undefined, [1,1]);
+  assert.equal(truncated, false);
   assert.match(selected[0].patch, /\+changed/);
   assert.doesNotMatch(selected[0].patch, /two/);
   assert.equal(selected.at(-1).subject, 'first');
+  for (const [range, expected] of [[undefined, history], [[1, 1], selected]]) {
+    for (let skip = 0; skip < expected.length; skip++) {
+      const page = await service.fileHistory('new name', undefined, range, undefined, 1, skip);
+      assert.deepEqual(page.commits, [expected[skip]]);
+      assert.equal(page.hasMore, skip + 1 < expected.length);
+    }
+  }
 });

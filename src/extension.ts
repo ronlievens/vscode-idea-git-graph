@@ -1,5 +1,5 @@
 import { commitActions, emptyFilters, multiActions, oneOf, parseGraphMessage, refActions } from './graphMessages';
-import { isHash, isRecord, isRepositoryPath } from './validation';
+import { isProtectedBranch, isHash, isRecord, isRepositoryPath } from './validation';
 import { webviewSecurity, webviewSender } from './webviewSecurity';
 import { runBisect } from './bisectActions';
 import { registerCommitViews } from './commitViews';
@@ -152,7 +152,7 @@ export function activate(context: vscode.ExtensionContext): void {
     const target = dest.ref.slice('refs/heads/'.length);
     const config = vscode.workspace.getConfiguration('git', repo.rootUri);
     const protectedBranches = config.get<string[]>('branchProtection', []);
-    if (protectedBranches.includes(branch) || protectedBranches.includes(target)) throw new Error(t('Cannot force push a protected branch.'));
+    if (isProtectedBranch(protectedBranches, branch, target)) throw new Error(t('Cannot force push a protected branch.'));
     const button = t('Force Push');
     if (config.get('confirmForcePush', true) && await vscode.window.showWarningMessage(
       t('Force push {0} to {1}/{2}?', branch, dest.remote, target),
@@ -269,6 +269,11 @@ export function activate(context: vscode.ExtensionContext): void {
     let refs: Ref[] = [];
     let filters = { ...emptyFilters };
     let loadedFilters = '';
+    const initialLimit = Math.max(20, Math.min(500, Math.floor(vscode.workspace.getConfiguration('ideaGitGraph', selectedRepository.rootUri).get<number>('pageSize', 100))));
+    let logRequest: AbortController | undefined = new AbortController();
+    let firstPage = reveal ? undefined : service.log({ all: true, limit: initialLimit + 1, signal: logRequest.signal });
+    // The panel may close before ready consumes these promises.
+    void firstPage?.catch(() => {});
     panel = vscode.window.createWebviewPanel('ideaGitGraph', 'Git Graph', vscode.ViewColumn.One, { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [vscode.Uri.joinPath(context.extensionUri, 'media'), vscode.Uri.joinPath(context.extensionUri, 'node_modules', '@vscode', 'codicons', 'dist')] });
     const currentPanel = panel;
     function finishReveal(shown: boolean) {
@@ -285,8 +290,8 @@ export function activate(context: vscode.ExtensionContext): void {
     const { nonce, meta } = webviewSecurity(currentPanel.webview, { icons: true });
     currentPanel.webview.html = `<!DOCTYPE html><html><head><meta charset="UTF-8">${meta}<meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="${codicons}"><link rel="stylesheet" href="${css}"></head><body><script nonce="${nonce}" src="${js}"></script></body></html>`;
     let nextWindow: number | undefined;
-    let logRequest: AbortController | undefined;
-    let sidebarRequest: AbortController | undefined;
+    let viewportPageSize = 0, loadedCount = 0;
+    let sidebarRequest: AbortController | undefined = new AbortController();
     let refsByHash = new Map<string, string[]>();
     const details = new CommitDetailsCache(service);
     let showAll: ((request: number) => void) | undefined;
@@ -326,14 +331,17 @@ export function activate(context: vscode.ExtensionContext): void {
       return { allRefs, head, byHash, tree, bisect };
     };
     // Share an in-flight sidebar read if the user filters during a refresh.
-    let sidebar: ReturnType<typeof readSidebar> | undefined;
+    let sidebar: ReturnType<typeof readSidebar> | undefined = readSidebar(service, sidebarRequest.signal);
+    void sidebar.catch(() => {});
     let displayedSidebar: typeof sidebar;
     let focusedRevision: string | undefined;
-    const load = async (mode: 'refresh' | 'filter' | 'more' = 'refresh') => {
-      if (!service || panel !== currentPanel) return;
+    const load = async (mode: 'ready' | 'refresh' | 'filter' | 'more' = 'refresh') => {
+      if (!service || panel !== currentPanel || (mode === 'more' && logRequest)) return;
       const git = service;
-      logRequest?.abort();
-      logRequest = new AbortController();
+      const initial = mode === 'ready' && !logRequest?.signal.aborted ? firstPage : undefined;
+      firstPage = undefined;
+      if (!initial) logRequest?.abort();
+      if (!initial || !logRequest) logRequest = new AbortController();
       const { signal } = logRequest;
       if (mode === 'refresh') details.clear();
       if (mode !== 'more') cancelDetails();
@@ -360,17 +368,22 @@ export function activate(context: vscode.ExtensionContext): void {
         if (changed && filters.branch && filters.branch !== focusedRevision && !selectedRef) {
           filters = { ...filters, branch: '' };
         }
-        const pageSize = Math.max(20, Math.min(500, vscode.workspace.getConfiguration('ideaGitGraph').get<number>('pageSize', 100)));
+        const config = vscode.workspace.getConfiguration('ideaGitGraph', selectedRepository.rootUri);
+        const configured = config.get<number>('pageSize', 100);
+        const setting = config.inspect?.<number>('pageSize');
+        const explicit = setting?.workspaceFolderValue ?? setting?.workspaceValue ?? setting?.globalValue;
+        const minimum = configured === 100 && explicit === undefined && viewportPageSize ? 0 : configured;
+        const pageSize = Math.max(viewportPageSize, 20, Math.min(500, Math.floor(minimum)));
         const filterKey = JSON.stringify(filters);
         const sameFilters = filterKey === loadedFilters;
         const append = mode === 'more' && sameFilters;
-        const limit = !append && sameFilters ? Math.min(4096, Math.max(pageSize, commits.length)) : pageSize;
+        const limit = initial ? initialLimit : !append && sameFilters ? Math.min(4096, Math.max(pageSize, commits.length)) : pageSize;
         let continuation: number | undefined;
         if (selectedRef?.nonCommitType && mode === 'filter') {
           void vscode.window.showInformationMessage(t("Tag '{0}' points to a {1} object and has no commit history.", short(selectedRef.name), selectedRef.nonCommitType));
         }
-        const page = selectedRef?.nonCommitType ? [] : await git.log({
-          signal, limit: limit + 1, skip: append && nextWindow === undefined ? commits.length : 0,
+        const page = selectedRef?.nonCommitType ? [] : initial && !focusHash ? await initial : await git.log({
+          signal, limit: limit + 1, skip: append && nextWindow === undefined ? loadedCount : 0,
           scanOffset: append ? nextWindow : undefined, onNextWindow: offset => { continuation = offset; },
           ...(filters.branch ? { revision: selectedRef?.name ?? filters.branch } : { all: true }),
           author: filters.user || undefined, since: filters.date || undefined, path: filters.path || undefined,
@@ -382,7 +395,15 @@ export function activate(context: vscode.ExtensionContext): void {
         nextWindow = continuation;
         refs = allRefs;
         refsByHash = byHash;
-        commits = append ? commits.concat(page.slice(0, limit)) : page.slice(0, limit);
+        const batch = page.slice(0, limit);
+        loadedCount = (append ? loadedCount : 0) + batch.length;
+        if (append) {
+          const seen = new Set(commits.map(c => c.hash));
+          for (const commit of batch) {
+            if (!seen.has(commit.hash)) commits.push(commit);
+            seen.add(commit.hash);
+          }
+        } else commits = batch;
         if (focusHash && !commits.some(c => c.hash === focusHash)) finishReveal(false);
         loadedFilters = filterKey;
         displayedSidebar = snapshot;
@@ -401,7 +422,8 @@ export function activate(context: vscode.ExtensionContext): void {
           sidebarRequest?.abort();
           sidebar = undefined;
         }
-        throw error;
+        if (mode === 'more') await send({ type: 'pageError', message: errorMessage(error) });
+        else throw error;
       } finally {
         if (logRequest?.signal === signal) logRequest = undefined;
       }
@@ -477,13 +499,17 @@ export function activate(context: vscode.ExtensionContext): void {
         if (!vscode.workspace.isTrusted) throw new Error(t('Workspace trust is required'));
         const message = parseGraphMessage(raw);
         if (!message) return;
+        if (isRecord(raw) && ['ready', 'refresh', 'filter', 'loadMore'].includes(message.type)
+          && typeof raw.pageSize === 'number' && Number.isInteger(raw.pageSize)) {
+          viewportPageSize = Math.min(250, Math.max(50, raw.pageSize));
+        }
         if (message.type === 'select' || message.type === 'diff' || message.type === 'multiDiff') {
           const known = (hash: string) => selection.includes(hash) || commits.some(c => c.hash === hash);
           if (!known(message.hash) || (message.compare && !known(message.compare))) return;
         }
         if (message.type === 'ready' || message.type === 'refresh') {
           if (message.type === 'ready') await send({ type: 'init' });
-          await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: t('Loading Git history') }, () => load());
+          await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: t('Loading Git history') }, () => load(message.type === 'ready' ? 'ready' : 'refresh'));
         }
         else if (message.type === 'showReflog') await showReflog(git, refresh, openComparison);
         else if (message.type === 'worktree') {
@@ -507,7 +533,7 @@ export function activate(context: vscode.ExtensionContext): void {
           await vscode.window.showTextDocument(await vscode.workspace.openTextDocument({ language: 'diff', content }));
         }
         else if (message.type === 'reviewPublicKey' || message.type === 'importPublicKey' || message.type === 'trustPublicKey' || message.type === 'deletePublicKey') await keyAction(message.type, git.repository, message.keyId, message.fingerprint);
-        else if (message.type === 'loadMore') await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: t('Loading Git history') }, () => load('more'));
+        else if (message.type === 'loadMore') await load('more');
         else if (message.type === 'pickFilter') {
           const key = message.filter;
           let selected: string | undefined;

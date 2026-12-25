@@ -77,7 +77,7 @@ export function registerEditorBlame(context: vscode.ExtensionContext): void {
           const label = uncommitted ? 'Uncommitted changes' : [author, date, summary].filter(Boolean).join(' • ');
           const end = document.lineAt(line).range.end;
           decorated = editor;
-          editor.setDecorations(decoration, [{ range: new vscode.Range(end, end), renderOptions: { after: { contentText: label } }, hoverMessage: uncommitted ? label : `${hash}\n\n${author} • ${date}\n\n${summary}` }]);
+          editor.setDecorations(decoration, [{ range: new vscode.Range(end, end), renderOptions: { after: { contentText: label } }, hoverMessage: uncommitted ? label : new vscode.MarkdownString().appendText(`${hash}\n\n${author} • ${date}\n\n${summary}`) }]);
         });
         proc.stdin.end(document.getText());
       })().catch(() => { if (id === generation && !disposed) reportError('Git repository lookup failed'); });

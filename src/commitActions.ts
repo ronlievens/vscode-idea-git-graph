@@ -67,7 +67,7 @@ export async function executeCommitAction(repository: string, action: CommitActi
   switch (action.type) {
     case 'cherryPick': case 'revert': {
       const target = await revision(action.target);
-      args = [action.type === 'cherryPick' ? 'cherry-pick' : 'revert', ...(action.type === 'revert' ? ['--no-edit'] : []), target];
+      args = await git.replayArgs(action.type, target);
       break;
     }
     case 'reset': {
