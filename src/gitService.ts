@@ -1,4 +1,4 @@
-import { access, mkdtemp, rm, stat } from 'node:fs/promises';
+import { access, mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { commitArguments, CommitOptions } from './commitOptions';
 import { isAbsolute, resolve } from 'node:path';
@@ -38,6 +38,8 @@ export interface Commit {
 }
 
 export interface LogOptions {
+  /** Test one commit against the revision scope and filters without paging through history. */
+  checkHash?: string;
   scanOffset?: number;
   onNextWindow?: (offset: number) => void;
   signal?: AbortSignal;
@@ -46,6 +48,7 @@ export interface LogOptions {
   revision?: string;
   exclude?: string;
   all?: boolean;
+  previewHead?: boolean;
   author?: string;
   since?: string;
   until?: string;
@@ -55,7 +58,7 @@ export interface LogOptions {
   caseSensitive?: boolean;
 }
 
-export interface Ref { nonCommitType?: 'tree' | 'blob'; hasUpstream?: boolean; name: string; hash: string; head: boolean; }
+export interface Ref { commitTime?: number; nonCommitType?: 'tree' | 'blob'; hasUpstream?: boolean; name: string; hash: string; head: boolean; }
 export interface StatusEntry { index: string; workingTree: string; path: string; originalPath?: string; }
 export interface FileChange { status: string; path: string; originalPath?: string; }
 interface DiffOptions { signal?: AbortSignal; patch?: boolean; }
@@ -74,6 +77,33 @@ export function updateProjectArgs(strategy: string, autoStash = true): string[] 
     case 'ff-only': return ['pull', '--ff-only', autoStashFlag(autoStash)];
     default: throw new Error(t('Unknown Update Project strategy: {0}', strategy));
   }
+}
+
+// Git replaces loose refs atomically. Track their parent directories, including nested branches.
+const sidebarCache = new Map<string, { paths: string[]; stamp: string; refs: Ref[] }>();
+async function refStamp(paths: string[]) {
+  return (await Promise.all(paths.map(path => stat(path, { bigint: true })
+    .then(s => s.ino + ':' + s.mtimeNs, () => '-')))).join(',');
+}
+
+async function worktreeGitDir(root: string) {
+  const dot = resolve(root, '.git');
+  return (await stat(dot)).isFile() ? resolve(root, (await readFile(dot, 'utf8')).trim().slice(8)) : dot;
+}
+
+async function refPaths(root: string) {
+  const git = await worktreeGitDir(root);
+  const common = await readFile(resolve(git, 'commondir'), 'utf8').then(text => resolve(git, text.trim()), () => git);
+  const paths = [resolve(git, 'HEAD'), resolve(common, 'packed-refs'), resolve(common, 'config'),
+    resolve(common, 'reftable', 'tables.list')];
+  if (git !== common) paths.push(resolve(git, 'reftable', 'tables.list'));
+  async function visit(dir: string): Promise<void> {
+    paths.push(dir);
+    const entries = await readdir(dir, { withFileTypes: true });
+    await Promise.all(entries.filter(e => e.isDirectory()).map(e => visit(resolve(dir, e.name))));
+  }
+  await visit(resolve(common, 'refs'));
+  return paths;
 }
 
 export class GitService {
@@ -108,6 +138,16 @@ export class GitService {
         throw new GitError(args, 1, t('Invalid revision') + ': ' + value);
       return { hash, type } as const;
     });
+  }
+
+  async verifyCommit(hash: string, signal?: AbortSignal) {
+    if (!isHash(hash)) throw new Error(t('Invalid commit hash'));
+    try {
+      return (await this.run(['rev-parse', '--verify', '--quiet', hash + '^{commit}'], undefined, signal)).trim();
+    } catch (error) {
+      if (error instanceof GitError && error.code === 1) throw new Error(t('Commit {0} does not exist in this repository.', hash.slice(0, 8)));
+      throw error;
+    }
   }
 
   async revision(value: string, signal?: AbortSignal) {
@@ -165,7 +205,8 @@ export class GitService {
     }
     if (options.since !== undefined) args.push(`--since=${options.since}`);
     if (options.until !== undefined) args.push(`--until=${options.until}`);
-    if (options.all) revisions.push('--all');
+    if (options.previewHead) revisions.push('HEAD');
+    else if (options.all) revisions.push('--all');
     else if (options.revision) {
       const [target] = await this.targets([options.revision], options.signal);
       if (target.type !== 'commit') return [];
@@ -189,14 +230,21 @@ export class GitService {
     if (!Number.isSafeInteger(offset) || offset < 0) throw new Error(t('Invalid pagination'));
     const paths = options.path === undefined ? [] : this.paths([options.path]);
     let exact: string | undefined;
-    if (hashSearch && isHash(options.text) && !options.exclude) {
+    const check = options.checkHash !== undefined;
+    const candidate = check ? options.checkHash : hashSearch && !options.exclude ? options.text : undefined;
+    if (check && !isHash(candidate)) return [];
+    if (isHash(candidate)) {
       try {
-        const id = (await this.run(['rev-parse', '--verify', '--quiet', options.text + '^{commit}'], undefined, options.signal)).trim();
-        if (id === options.text.toLowerCase()) exact = id;
+        const id = (await this.run(['rev-parse', '--verify', '--quiet', candidate + '^{commit}'], undefined, options.signal)).trim();
+        if (id === candidate.toLowerCase()) exact = id;
+        if (check && !exact) return [];
         if (exact && !options.all) await this.run(['merge-base', '--is-ancestor', exact, revisions[0]], undefined, options.signal);
+        // An amended commit can still exist without being reachable from any current ref.
+        if (check && exact && options.all &&
+          (await this.run(['rev-list', '--max-count=1', exact, '--not', '--all', '--'], undefined, options.signal)).trim()) return [];
       } catch (error) {
         if (!(error instanceof GitError && error.code === 1)) throw error;
-        if (exact) return []; // Resolved, but outside the selected history.
+        if (check || exact) return [];
       }
     }
     // Hex searches match either a hash prefix or message text. Git cannot limit
@@ -221,7 +269,7 @@ export class GitService {
       pending = fields.slice(i).join('\0');
       return false;
     };
-    if (!filtered) {
+    if (!filtered && !exact) {
       if (await this.hasCommitGraph(options.signal)) args.push('--date-order');
       await this.run([...args, `--max-count=${limit}`, `--skip=${skip}`, ...revisions, '--'], undefined, options.signal, consume);
       return commits;
@@ -248,31 +296,27 @@ export class GitService {
     }
   }
 
-  /** Local branches, remote branches and tags, ordered by target commit date. */
-  async refs(signal?: AbortSignal): Promise<Ref[]> {
-    const fields = '%(refname)%00%(objectname)%00%(HEAD)%00%(*objectname)%00%(*objecttype)%00%(objecttype)';
-    const extra = '%00%(committerdate:unix)%00%(*committerdate:unix)%00%(symref)%00%(upstream:remotename)';
-    const raw = await this.run(['for-each-ref',
-      '--format=' + fields + extra, 'refs/heads', 'refs/remotes', 'refs/tags'], undefined, signal);
-    const nested: Ref[] = [];
-    const items = raw.split('\n').filter(Boolean).map(line => {
-      const [name, hash, head, peeledHash, peeledType, objectType, date, peeledDate, symref, remote] = line.split('\0');
-      const ref: Ref = { name, hash: peeledHash || hash, head: head === '*' };
-      if (remote && remote !== '.') ref.hasUpstream = true;
-      const type = peeledType || objectType;
-      if (type === 'tag') nested.push(ref);
-      if (type === 'tree' || type === 'blob') ref.nonCommitType = type;
-      return { ref, date: Number(peeledDate || date) || 0, symref };
-    });
-    if (nested.length) {
-      const targets = await this.targets(nested.map(ref => ref.hash), signal);
-      targets.forEach(({ hash, type }, i) => {
-        nested[i].hash = hash;
-        if (type !== 'commit') nested[i].nonCommitType = type;
-      });
+  // Publish names before resolving tag targets for badges and non-commit filters.
+  private async sidebarRefs(signal: AbortSignal | undefined, listed: (refs: Ref[]) => void) {
+    const root = resolve(this.repository);
+    const cached = sidebarCache.get(root);
+    if (cached && await refStamp(cached.paths) === cached.stamp) {
+      signal?.throwIfAborted();
+      listed(cached.refs);
+      return cached.refs;
     }
-    const refs = items.filter(item => !item.ref.name.startsWith('refs/remotes/') || !item.symref)
-      .sort((a, b) => b.date - a.date || a.ref.name.localeCompare(b.ref.name)).map(item => item.ref);
+    const paths = await refPaths(root).catch(() => []);
+    const stamp = await refStamp(paths);
+    const refs = await this.sortedRefs(signal, listed);
+    if (paths.length) {
+      if (sidebarCache.size >= 16) sidebarCache.delete(sidebarCache.keys().next().value!);
+      sidebarCache.set(root, { paths, stamp, refs });
+    }
+    return refs;
+  }
+
+  async refs(signal?: AbortSignal, listed?: (refs: Ref[]) => void): Promise<Ref[]> {
+    const refs = listed ? await this.sidebarRefs(signal, listed) : await this.sortedRefs(signal);
     const index = new Map<string, Ref[]>();
     for (const ref of refs) {
       const group = index.get(ref.hash);
@@ -280,6 +324,34 @@ export class GitService {
       else index.set(ref.hash, [ref]);
     }
     this.refIndex = index;
+    return refs;
+  }
+
+  // Git's last sort key wins. Creator date uses tagger time for annotated tags and commit time otherwise.
+  private async sortedRefs(signal?: AbortSignal, listed?: (refs: Ref[]) => void) {
+    const raw = await this.run(['for-each-ref', '--sort=-committerdate', '--sort=-creatordate',
+      '--format=%(refname)%00%(objectname)%00%(HEAD)%00%(symref)%00%(upstream:remotename)%00%(objecttype)%00%(committerdate:unix)',
+      'refs/heads', 'refs/remotes', 'refs/tags'], undefined, signal);
+    const refs: Ref[] = [], tags: Ref[] = [];
+    for (const line of raw.split('\n')) {
+      if (!line) continue;
+      const [name, hash, head, symref, remote, type, date] = line.split('\0');
+      if (symref && name.startsWith('refs/remotes/')) continue;
+      const ref: Ref = { name, hash, head: head === '*' };
+      if (remote && remote !== '.') ref.hasUpstream = true;
+      if (type === 'commit') ref.commitTime = Number(date) * 1000;
+      else if (type === 'tag') tags.push(ref);
+      else if (type === 'tree' || type === 'blob') ref.nonCommitType = type;
+      refs.push(ref);
+    }
+    listed?.(refs);
+    if (tags.length) {
+      const targets = await this.targets(tags.map(tag => tag.hash), signal);
+      targets.forEach(({ hash, type }, i) => {
+        tags[i].hash = hash;
+        if (type !== 'commit') tags[i].nonCommitType = type;
+      });
+    }
     return refs;
   }
 
@@ -316,8 +388,18 @@ export class GitService {
     await this.run(['checkout', ...(branch ? ['-b', branch] : ['--detach']), await this.revision(hash), '--']);
   }
 
-  async worktrees(signal?: AbortSignal) {
-    return parseWorktrees(await this.run(['worktree', 'list', '--porcelain', '-z'], undefined, signal));
+  async worktrees(signal?: AbortSignal, refsReady?: Promise<Ref[]>) {
+    const trees = parseWorktrees(await this.run(['worktree', 'list', '--porcelain', '-z'], undefined, signal));
+    if (trees.length < 2) return trees;
+    await refsReady;
+    if (!this.refIndex) return trees;
+    const dated = await Promise.all(trees.map(async tree => {
+      const time = tree.head && this.refIndex?.get(tree.head)?.find(ref => ref.commitTime !== undefined)?.commitTime;
+      if (typeof time === 'number') return { tree, time };
+      const fallback = await worktreeGitDir(tree.path).then(dir => stat(resolve(dir, 'HEAD'))).catch(() => undefined);
+      return { tree, time: fallback?.mtimeMs ?? 0 };
+    }));
+    return dated.sort((a, b) => b.time - a.time).map(item => item.tree);
   }
 
   async addWorktree(path: string, branch: string, create: boolean) {

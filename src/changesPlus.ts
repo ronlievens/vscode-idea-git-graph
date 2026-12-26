@@ -11,6 +11,7 @@ export interface ChangeRow {
   staged: boolean;
 }
 
+const pathOrder = new Intl.Collator(undefined, { sensitivity: 'base' });
 export function compareChangePaths(a: ChangeRow, b: ChangeRow) {
   const left = a.path.split('/');
   const right = b.path.split('/');
@@ -18,7 +19,7 @@ export function compareChangePaths(a: ChangeRow, b: ChangeRow) {
     const leftDir = i < left.length - 1;
     const rightDir = i < right.length - 1;
     if (leftDir !== rightDir) return leftDir ? -1 : 1;
-    const order = left[i].localeCompare(right[i], undefined, { sensitivity: 'base' });
+    const order = pathOrder.compare(left[i], right[i]);
     if (order) return order;
   }
   return 0;
@@ -78,7 +79,7 @@ export function repositoryRows(repo: GitRepository): ChangeRow[] {
       default: add(change, false, 'M');
     }
   }
-  for (const change of untrackedChanges) add(change, false, '?');
+  for (const change of untrackedChanges ?? []) add(change, false, '?');
   for (const change of mergeChanges) add(change, false, 'U');
   return rows;
 }

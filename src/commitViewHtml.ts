@@ -264,6 +264,28 @@ function section(parent, key, title, staged, directory, count) {
   parent.append(details);
   return children;
 }
+function problemBadge(file) {
+  return badge(file.severity, (file.problems > 9 ? '9+' : file.problems) + ',');
+}
+function patchBadges(badges) {
+  const folders = new Set();
+  for (const change of badges) for (const staged of [true,false]) {
+    const entry = fileNodes.get(staged + '/' + change.path);
+    if (!entry || (entry.file.severity === change.severity && entry.file.problems === change.problems)) continue;
+    const {file,node} = entry;
+    Object.assign(file,change);
+    node.querySelector('.problem-error,.problem-warning')?.remove();
+    if (file.problems) node.insertBefore(problemBadge(file),node.lastElementChild);
+    if (tree) for (let folder = node.closest('.folder'); folder; folder = folder.parentElement.closest('.folder'))
+      folders.add(folder);
+  }
+  for (const folder of folders) {
+    const [summary,children] = folder.children;
+    summary.querySelector('.problem-error,.problem-warning')?.remove();
+    const severity = children.querySelector('.row .problem-error') ? 2 : children.querySelector('.row .problem-warning') ? 1 : 0;
+    if (severity) summary.append(badge(severity,'●'));
+  }
+}
 function fileRow(file, name, directory) {
   const row = element('div','row');
   const target = {path:file.path, staged:file.staged};
@@ -286,7 +308,7 @@ function fileRow(file, name, directory) {
   const code = file.status === '?' ? 'U' : file.status === 'U' ? '!' : file.status;
   const status = element('span','status ' + (code === '!' ? 'conflict' : code),code);
   status.title = ({A:'Added', M:'Modified', D:'Deleted', '?':'Untracked', R:'Renamed', U:'Unresolved'})[file.status];
-  if (file.problems) row.append(badge(file.severity,(file.problems > 9 ? '9+' : file.problems) + ','));
+  if (file.problems) row.append(problemBadge(file));
   row.append(status);
   return row;
 }
@@ -294,38 +316,51 @@ let fileNodes = new Map();
 const sameFile = (file, previous) => previous &&
   ['path','status','oldPath','staged','icon','severity','problems'].every(key => file[key] === previous[key]);
 function render(files, asTree = false, folders = {}) {
-  const same = JSON.stringify(folderInfo) === JSON.stringify(folders) && tree === asTree && rows.length === files.length && files.every((file,i) => sameFile(file, rows[i]));
+  if (tree === asTree && rows.length === files.length &&
+      files.every((file,i) => file.path === rows[i].path && file.staged === rows[i].staged) &&
+      JSON.stringify(folderInfo) === JSON.stringify(folders)) {
+    for (const file of files) {
+      const entry = fileNodes.get(file.staged + '/' + file.path);
+      if (sameFile(file, entry.file)) { entry.file = file; continue; }
+      const path = file.path.split('/');
+      const node = fileRow(file,path.pop(),tree ? '' : path.join('/'));
+      entry.node.replaceWith(node);
+      Object.assign(entry, {file,node});
+    }
+    rows = files;
+    return;
+  }
   const previous = tree === asTree ? fileNodes : new Map();
   folderInfo = folders;
   rows = files;
   tree = asTree;
-  if (!same) {
-    fileNodes = new Map();
-    const fragment = document.createDocumentFragment();
-    for (const staged of [true,false]) {
-      const group = files.filter(file => file.staged === staged);
-      if (!group.length) continue;
-      const title = staged ? 'Staged Changes' : 'Changes';
-      const body = section(fragment,title,title,staged,'',group.length);
-      const folders = new Map();
-      for (const file of group) {
-        const path = file.path.split('/');
-        const name = path.pop();
-        let parent = body, key = title;
-        if (tree) for (const part of path) {
-          key += '/' + part;
-          if (!folders.has(key)) folders.set(key,section(parent,key,part,staged,key.slice(title.length + 1)));
-          parent = folders.get(key);
-        }
-        const id = staged + '/' + file.path;
-        const cached = previous.get(id);
-        const node = sameFile(file, cached?.file) ? cached.node : fileRow(file,name,tree ? '' : path.join('/'));
-        fileNodes.set(id, {file,node});
-        parent.append(node);
+  const scroll = document.scrollingElement?.scrollTop;
+  fileNodes = new Map();
+  const fragment = document.createDocumentFragment();
+  for (const staged of [true,false]) {
+    const group = files.filter(file => file.staged === staged);
+    if (!group.length) continue;
+    const title = staged ? 'Staged Changes' : 'Changes';
+    const body = section(fragment,title,title,staged,'',group.length);
+    const folders = new Map();
+    for (const file of group) {
+      const path = file.path.split('/');
+      const name = path.pop();
+      let parent = body, key = title;
+      if (tree) for (const part of path) {
+        key += '/' + part;
+        if (!folders.has(key)) folders.set(key,section(parent,key,part,staged,key.slice(title.length + 1)));
+        parent = folders.get(key);
       }
+      const id = staged + '/' + file.path;
+      const cached = previous.get(id);
+      const node = sameFile(file, cached?.file) ? cached.node : fileRow(file,name,tree ? '' : path.join('/'));
+      fileNodes.set(id, {file,node});
+      parent.append(node);
     }
-    list.replaceChildren(fragment);
   }
+  list.replaceChildren(fragment);
+  if (scroll !== undefined) document.scrollingElement.scrollTop = scroll;
 }
 get('repository').onchange = e => send('repository', {path:e.target.value});
 const captions = ${JSON.stringify({
@@ -436,9 +471,19 @@ get('pushOnly').onclick = () => branchAction('push');
 get('pullOnly').onclick = () => branchAction('pull');
 window.addEventListener('message', ({data}) => {
   if (data.type === 'treeIndent') return document.documentElement.style.setProperty('--idea-tree-indent', data.indent + 'px');
+  if (data.badges) {
+    if (root === data.root) patchBadges(data.badges);
+    return;
+  }
+  const wasLoading = isLoading;
   isLoading = data.isLoading === true;
   get('progress').hidden = !isLoading;
   if (isLoading || root !== data.root || branch !== data.branch) showMenu(false);
+  if (root !== data.root) {
+    fileNodes.clear();
+    tree = undefined;
+    rows = [];
+  }
   root = data.root;
   get('empty').hidden = !!root;
   get('empty').textContent = 'Open a local Git repository to commit changes.';
@@ -452,8 +497,9 @@ window.addEventListener('message', ({data}) => {
     selector.replaceChildren(...data.repositories.map(v => new Option(v,v)));
   selector.value = root;
   if (data.message !== undefined && message.value !== data.message) message.value = data.message;
-  render(data.files,data.tree,data.folders);
-  for (const field of document.querySelectorAll('button,input,select,textarea')) field.disabled = isLoading;
+  if (data.files) render(data.files,data.tree,data.folders);
+  if (wasLoading !== isLoading || (isLoading && data.files))
+    for (const field of document.querySelectorAll('button,input,select,textarea')) field.disabled = isLoading;
   for (const [key,value] of Object.entries(data.options)) {
     const field = get(key);
     if (!field) continue;

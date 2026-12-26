@@ -37,38 +37,45 @@ function show(details = {}) {
   const text = node => all(node).map(child => child.textContent).join('');
   // Metadata grid as [label, value] pairs, looking through the display: contents tag wrapper.
   const rows = () => {
-    const cells = find('metadata').children.flatMap(node => node.classList.contains('tag-signatures') ? node.children : [node]);
+    const cells = find('metadata').children.flatMap(node => ['commit-signature', 'tag-signatures'].includes(node.className) ? node.children : [node]);
     assert.equal(cells.length % 2, 0, 'every row fills both grid columns');
     return Array.from({ length: cells.length / 2 }, (_, i) => [cells[i * 2].textContent, text(cells[i * 2 + 1])]);
   };
   return { messages, send, find, rows, labels: () => rows().map(row => row[0]) };
 }
 
-test('a plain commit shows only author and date', () => {
+test('a plain commit shows author, committer and date', () => {
   const view = show({ tags: [{ name: 'v1', status: 'unsigned', signer: '', key: '' }] });
-  assert.deepEqual(view.labels(), ['Author', 'Date']);
-  assert.equal(view.find('files-heading'), undefined);
+  assert.deepEqual(view.labels(), ['Author', 'Committer', 'Date']);
+  assert.equal(view.find('files-heading').textContent, 'CHANGED FILES · 0');
   assert.equal(view.find('message-body'), undefined);
 });
 
-test('committer is shown only when name, email or date differs', () => {
+test('committer is shown even when identical to the author', () => {
   for (const change of [{ name: 'Bob' }, { email: 'bob@example.com' }, { date: '2026-01-03T10:00:00+01:00' }]) {
     assert.deepEqual(show({ committer: { ...person, ...change } }).labels(), ['Author', 'Committer', 'Date']);
   }
-  assert.deepEqual(show({ committer: { ...person, date: '2026-01-02T09:00:00Z' } }).labels(), ['Author', 'Date']);
+  assert.deepEqual(show({ committer: { ...person, date: '2026-01-02T09:00:00Z' } }).labels(), ['Author', 'Committer', 'Date']);
 });
 
 test('signed commits and tags get one Signature label after the other fields', () => {
   for (const status of ['G', 'U', 'E', 'B', 'X', 'Y', 'R']) {
-    assert.deepEqual(show({ signature: { status, signer: '', key: '' }, refs: ['main'] }).labels(), ['Author', 'Date', 'Refs', 'Signature']);
+    assert.deepEqual(show({ signature: { status, signer: '', key: '' }, refs: ['main'] }).labels(), ['Author', 'Committer', 'Date', 'Refs', 'Signature']);
   }
   const view = show({ signature: { status: 'G', signer: '', key: '' } });
   view.send({ type: 'tagSignatures', hash: 'abc', tags: [{ name: 'v1', status: 'valid', signer: '', key: '' }] });
-  assert.deepEqual(view.labels(), ['Author', 'Date', 'Signature', '']);
+  assert.deepEqual(view.labels(), ['Author', 'Committer', 'Date', 'Signature', '']);
 
   const tagOnly = show();
   tagOnly.send({ type: 'tagSignatures', hash: 'abc', tags: [{ name: 'light', status: 'unsigned', signer: '', key: '' }, { name: 'v2', status: 'bad', signer: '', key: '' }] });
-  assert.deepEqual(tagOnly.rows().slice(2), [['Signature', 'Tag v2: Bad signature']]);
+  assert.deepEqual(tagOnly.rows().slice(3), [['Signature', 'Tag v2: Bad signature']]);
+});
+
+test('late commit signature updates keep one label above the tag signatures', () => {
+  const view = show();
+  view.send({ type: 'tagSignatures', hash: 'abc', tags: [{ name: 'v1', status: 'valid' }] });
+  for (const status of ['B', 'G']) view.send({ type: 'commitSignature', hash: 'abc', signature: { status } });
+  assert.deepEqual(view.rows().slice(3), [['Signature', 'Good signature'], ['', 'Tag v1: Good signature']]);
 });
 
 test('blank lines around the message body are removed and files are listed when present', () => {

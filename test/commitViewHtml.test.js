@@ -30,6 +30,9 @@ function webview() {
   class Node {
     children = [];
     hidden = false;
+    disabled = false;
+    get lastElementChild() { return this.children.at(-1); }
+    insertBefore(item, ref) { this.children.splice(this.children.indexOf(ref), 0, item); }
     attributes = {};
     value = '';
     append(...items) { this.children.push(...items); }
@@ -42,7 +45,10 @@ function webview() {
       if (selector === '[data-key]') return [toggle];
       return [nodes.push, nodes.sync, toggle, nodes.pushOnly, nodes.pullOnly, nodes.createPatch, nodes.stash].filter(item => !item.disabled);
     }
-    querySelector(selector) { return this.querySelectorAll(selector)[0]; }
+    querySelector(selector) {
+      if (selector.startsWith('.problem')) return this.children.find(n => n.className.startsWith('problem-'));
+      return this.querySelectorAll(selector)[0];
+    }
   }
   const html = commitViewHtml({ asWebviewUri: () => 'icons' }, {});
   const nodes = Object.fromEntries([...html.matchAll(/\bid="(\w+)"/g)].map(([,id]) => [id, Object.assign(new Node(), {id})]));
@@ -50,7 +56,7 @@ function webview() {
   nodes.drawer.hidden = nodes.menu.hidden = true;
   nodes.amend.type = 'checkbox';
   const document = {
-    getElementById: id => nodes[id], createElement: tag => Object.assign(new Node(), {tag}), createDocumentFragment: () => new Node(),
+    scrollingElement: { scrollTop: 0 }, getElementById: id => nodes[id], createElement: tag => Object.assign(new Node(), {tag}), createDocumentFragment: () => new Node(),
     querySelector: () => new Node(), querySelectorAll: selector => selector.startsWith('#drawer') ? [nodes.amend]
       : [...Object.values(nodes), ...nodes.files.descendants().filter(node => node.tag === 'button')],
     addEventListener() {}
@@ -298,4 +304,27 @@ test('Changes Plus refreshes themed icons and problem badges without a Git chang
   assert.equal(row.children[0].children[0].src,'file.svg');
   assert.equal(row.children.at(-2).textContent,'1,');
   assert.equal(row.children.at(-1).textContent,'M');
+});
+
+test('branch and badge patches preserve rows, draft selection and scroll', () => {
+  const { nodes, document, receive, update } = webview();
+  const files = [true, false].map(staged => ({path:'a', status:'M', staged}));
+  update({files});
+  const rows = nodes.files.descendants().filter(n => n.className === 'row');
+  nodes.message.focus();
+  nodes.message.value = 'draft';
+  nodes.message.selectionStart = 2;
+  document.scrollingElement.scrollTop = 90;
+  receive({data:{type:'updateState', root:'/repo', repositories:['/repo'], branch:'next', options:{}}});
+  receive({data:{type:'updateState', root:'/repo', badges:[{path:'a',severity:2,problems:3}]}});
+  assert.equal(rows.length, 2);
+  for (const row of rows) {
+    assert.ok(nodes.files.descendants().includes(row));
+    assert.equal(row.children.at(-2).textContent, '3,');
+  }
+  update({files:[...files, {path:'b',status:'?',staged:false}]});
+  assert.equal(document.activeElement, nodes.message);
+  assert.equal(nodes.message.value, 'draft');
+  assert.equal(nodes.message.selectionStart, 2);
+  assert.equal(document.scrollingElement.scrollTop, 90);
 });

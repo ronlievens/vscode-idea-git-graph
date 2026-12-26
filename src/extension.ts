@@ -109,6 +109,7 @@ async function openComparison(git: GitService, hash: string, base: string, detai
 export function activate(context: vscode.ExtensionContext): void {
   registerBranchCompare(context);
   registerEditorBlame(context);
+  let timings: vscode.OutputChannel | undefined;
   let panel: vscode.WebviewPanel | undefined;
   let service: GitService | undefined;
   let refreshGraph: (() => Promise<void>) | undefined;
@@ -255,6 +256,13 @@ export function activate(context: vscode.ExtensionContext): void {
   async function openGraph(requested?: GitRepository, source?: vscode.SourceControl) {
     if (panel && !requested && !source?.rootUri) { panel.reveal(); return; }
     if (!vscode.workspace.isTrusted) { void vscode.window.showWarningMessage(t('IDEA Git requires a trusted workspace.')); return; }
+    const started = performance.now();
+    const debug = context.extensionMode === vscode.ExtensionMode?.Development && context.extensionMode !== undefined;
+    if (debug && !timings) {
+      timings = vscode.window.createOutputChannel('Git Graph startup');
+      context.subscriptions.push(timings);
+    }
+    const mark = (step: string, since = started) => timings?.appendLine(step + ' ' + (performance.now() - since).toFixed(1) + ' ms');
     let selectedRepository: GitRepository;
     try {
       const picked = requested ?? await pickRepository(source);
@@ -264,16 +272,21 @@ export function activate(context: vscode.ExtensionContext): void {
       selectedRepository = picked;
       service = new GitService(picked.rootUri.fsPath);
     } catch (error) { void vscode.window.showErrorMessage(t('Cannot open Git repository: {0}', String(error))); return; }
-    let commits: Commit[] = [];
+    let commits: (Commit & { outsideScope?: boolean })[] = [];
     let selection: string[] = [];
     let refs: Ref[] = [];
     let filters = { ...emptyFilters };
     let loadedFilters = '';
     const initialLimit = Math.max(20, Math.min(500, Math.floor(vscode.workspace.getConfiguration('ideaGitGraph', selectedRepository.rootUri).get<number>('pageSize', 100))));
     let logRequest: AbortController | undefined = new AbortController();
+    // --all resolves every annotated tag. Paint HEAD while that walk is in flight.
+    const logStart = performance.now();
+    const preview = !reveal && selectedRepository.state.HEAD?.commit
+      ? service.log({ previewHead: true, limit: initialLimit, signal: logRequest.signal }).catch(() => [])
+      : undefined;
     let firstPage = reveal ? undefined : service.log({ all: true, limit: initialLimit + 1, signal: logRequest.signal });
     // The panel may close before ready consumes these promises.
-    void firstPage?.catch(() => {});
+    void firstPage?.then(() => mark('commits', logStart), () => {});
     panel = vscode.window.createWebviewPanel('ideaGitGraph', 'Git Graph', vscode.ViewColumn.One, { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [vscode.Uri.joinPath(context.extensionUri, 'media'), vscode.Uri.joinPath(context.extensionUri, 'node_modules', '@vscode', 'codicons', 'dist')] });
     const currentPanel = panel;
     function finishReveal(shown: boolean) {
@@ -306,9 +319,35 @@ export function activate(context: vscode.ExtensionContext): void {
     let refreshTimer: ReturnType<typeof setTimeout> | undefined;
     const send = webviewSender(currentPanel.webview, () => panel === currentPanel);
     const short = (name: string) => name.replace(/^refs\/(heads|remotes|tags)\//, '');
-    const readSidebar = async (git: GitService, signal: AbortSignal) => {
+    let ready = false;
+    const branchTree = (items: Ref[]) => {
+      const tree = { local: [] as string[], tracked: [] as string[], remote: [] as string[], tags: [] as string[] };
+      const remotes = new Set<string>();
+      for (const ref of items) {
+        const name = short(ref.name);
+        if (ref.hasUpstream) tree.tracked.push(name);
+        if (ref.name.startsWith('refs/heads/')) tree.local.push(name);
+        else if (ref.name.startsWith('refs/remotes/')) {
+          tree.remote.push(name);
+          remotes.add(name.split('/', 1)[0]);
+        } else if (ref.name.startsWith('refs/tags/')) tree.tags.push(name);
+      }
+      const emptyRemotes = (selectedRepository.state.remotes ?? []).map(r => r.name).filter(name => !remotes.has(name));
+      return { ...tree, emptyRemotes, head: short(items.find(ref => ref.head)?.name ?? '') };
+    };
+    let pendingTree: ReturnType<typeof branchTree> | undefined;
+    const readSidebar = async (git: GitService, signal: AbortSignal, initial = false) => {
+      const start = performance.now();
+      let branches: ReturnType<typeof branchTree> | undefined;
+      const refsReady = git.refs(signal, items => {
+        mark('refs', start);
+        branches = branchTree(items);
+        if (!initial || signal.aborted) return;
+        if (ready) void send({ type: 'refList', refs: branches });
+        else pendingTree = branches;
+      });
       const [allRefs, stashes, bisect, worktrees] = await Promise.all([
-        git.refs(signal), git.stashes(signal), git.bisectState(undefined, signal), git.worktrees(signal).catch(() => [])
+        refsReady, git.stashes(signal), git.bisectState(undefined, signal), git.worktrees(signal, refsReady).catch(() => [])
       ]);
       // The Git extension already knows which modules are configured. Read
       // their live Git status only when an action needs it.
@@ -317,32 +356,36 @@ export function activate(context: vscode.ExtensionContext): void {
       const byHash = new Map<string, string[]>();
       const root = worktrees.length ? await realpath(git.repository).catch(() => git.repository) : git.repository;
       const visibleWorktrees = worktrees.filter(tree => relative(root, tree.path) !== '');
-      const tree = { worktrees: visibleWorktrees, submodules, head: head ? short(head.name) : '', local: [] as string[], tracked: [] as string[], remote: [] as string[], tags: [] as string[], stashes };
+      const tree = { ...(branches ?? branchTree(allRefs)), worktrees: visibleWorktrees, submodules, stashes };
       for (const ref of allRefs) {
-        const name = short(ref.name);
         const names = byHash.get(ref.hash) ?? [];
         names.push(ref.name);
         byHash.set(ref.hash, names);
-        if (ref.hasUpstream) tree.tracked.push(name);
-        if (ref.name.startsWith('refs/heads/')) tree.local.push(name);
-        else if (ref.name.startsWith('refs/remotes/')) tree.remote.push(name);
-        else if (ref.name.startsWith('refs/tags/')) tree.tags.push(name);
       }
       return { allRefs, head, byHash, tree, bisect };
     };
     // Share an in-flight sidebar read if the user filters during a refresh.
-    let sidebar: ReturnType<typeof readSidebar> | undefined = readSidebar(service, sidebarRequest.signal);
+    let sidebar: ReturnType<typeof readSidebar> | undefined = readSidebar(service, sidebarRequest.signal, true);
     void sidebar.catch(() => {});
     let displayedSidebar: typeof sidebar;
     let focusedRevision: string | undefined;
-    const load = async (mode: 'ready' | 'refresh' | 'filter' | 'more' = 'refresh') => {
-      if (!service || panel !== currentPanel || (mode === 'more' && logRequest)) return;
+    let activeJump: number | undefined;
+    let pendingRefresh = false, refreshing = false;
+    const load = async (mode: 'ready' | 'refresh' | 'filter' | 'more' = 'refresh', jump?: { hash: string; jumpId: number }) => {
+      if (!service || panel !== currentPanel || (mode === 'more' && logRequest && !jump)) return;
+      if (mode === 'refresh' && activeJump !== undefined) {
+        pendingRefresh = true;
+        return;
+      }
       const git = service;
       const initial = mode === 'ready' && !logRequest?.signal.aborted ? firstPage : undefined;
       firstPage = undefined;
+      if (jump && refreshing) pendingRefresh = true;
+      refreshing = mode === 'refresh';
       if (!initial) logRequest?.abort();
       if (!initial || !logRequest) logRequest = new AbortController();
       const { signal } = logRequest;
+      activeJump = jump?.jumpId;
       if (mode === 'refresh') details.clear();
       if (mode !== 'more') cancelDetails();
       if (mode === 'refresh' || !sidebar) {
@@ -353,6 +396,20 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       const snapshot = sidebar;
       try {
+        const target = jump && await git.verifyCommit(jump.hash, signal);
+        if (initial) {
+          let complete = false;
+          const paint = (rows: Commit[], full: boolean) => {
+            if (signal.aborted || complete || !rows.length) return;
+            complete = full;
+            commits = rows.slice(0, initialLimit);
+            void send({ type: 'preview', commits, debug });
+          };
+          void preview?.then(rows => paint(rows, false));
+          const rows = await initial;
+          if (signal.aborted) return;
+          paint(rows, true);
+        }
         const { allRefs, head, byHash, tree, bisect } = await snapshot;
         if (signal.aborted) return;
         const changed = snapshot !== displayedSidebar;
@@ -362,12 +419,13 @@ export function activate(context: vscode.ExtensionContext): void {
           focusedRevision = focusHash;
           filters = { ...emptyFilters, branch: focusHash };
         }
-        const selectedRef = filters.branch ? allRefs.find(ref => ref.name === filters.branch)
+        const filterRef = filters.branch ? allRefs.find(ref => ref.name === filters.branch)
           ?? allRefs.find(ref => !ref.name.startsWith('refs/tags/') && short(ref.name) === filters.branch)
           ?? allRefs.find(ref => short(ref.name) === filters.branch) : undefined;
-        if (changed && filters.branch && filters.branch !== focusedRevision && !selectedRef) {
+        if (changed && filters.branch && filters.branch !== focusedRevision && !filterRef) {
           filters = { ...filters, branch: '' };
         }
+        const activeBranchFilter = filters.branch && (filterRef?.name ?? filters.branch);
         const config = vscode.workspace.getConfiguration('ideaGitGraph', selectedRepository.rootUri);
         const configured = config.get<number>('pageSize', 100);
         const setting = config.inspect?.<number>('pageSize');
@@ -377,43 +435,80 @@ export function activate(context: vscode.ExtensionContext): void {
         const filterKey = JSON.stringify(filters);
         const sameFilters = filterKey === loadedFilters;
         const append = mode === 'more' && sameFilters;
-        const limit = initial ? initialLimit : !append && sameFilters ? Math.min(4096, Math.max(pageSize, commits.length)) : pageSize;
-        let continuation: number | undefined;
-        if (selectedRef?.nonCommitType && mode === 'filter') {
-          void vscode.window.showInformationMessage(t("Tag '{0}' points to a {1} object and has no commit history.", short(selectedRef.name), selectedRef.nonCommitType));
-        }
-        const page = selectedRef?.nonCommitType ? [] : initial && !focusHash ? await initial : await git.log({
-          signal, limit: limit + 1, skip: append && nextWindow === undefined ? loadedCount : 0,
-          scanOffset: append ? nextWindow : undefined, onNextWindow: offset => { continuation = offset; },
-          ...(filters.branch ? { revision: selectedRef?.name ?? filters.branch } : { all: true }),
+        const scope = {
+          signal, ...(activeBranchFilter ? { revision: activeBranchFilter } : { all: true }),
           author: filters.user || undefined, since: filters.date || undefined, path: filters.path || undefined,
           text: filters.text, regex: filters.regex, caseSensitive: filters.caseSensitive
-        });
+        };
+        const deep = mode === 'refresh' && !focusHash && commits.length > 4096
+          ? commits.filter((commit, i) => i >= 4096 && selection.includes(commit.hash)) : [];
+        const retain = [];
+        for (const commit of deep) {
+          if (!commit.outsideScope && (await git.log({ ...scope, checkHash: commit.hash })).length) retain.push(commit.hash);
+        }
         if (signal.aborted) return;
-        // Keep the active comparison reachable when a bounded refresh drops older rows.
-        if (mode === 'filter' || focusHash || (!append && commits.length < 4096 && continuation === undefined && page.length <= limit)) selection = [];
-        nextWindow = continuation;
-        refs = allRefs;
-        refsByHash = byHash;
-        const batch = page.slice(0, limit);
-        loadedCount = (append ? loadedCount : 0) + batch.length;
-        if (append) {
-          const seen = new Set(commits.map(c => c.hash));
+        const windowSize = retain.length ? commits.length : sameFilters ? Math.min(4096, commits.length) : 0;
+        const limit = jump ? 1000 : initial ? initialLimit : append ? pageSize : Math.max(pageSize, windowSize);
+        if (filterRef?.nonCommitType && mode === 'filter') {
+          void vscode.window.showInformationMessage(t("Tag '{0}' points to a {1} object and has no commit history.", short(filterRef.name), filterRef.nonCommitType));
+        }
+        // Keep the published history and its pagination cursor intact until the seek succeeds.
+        const result = append ? commits.slice() : [];
+        const seen = new Set(result.map(c => c.hash));
+        let count = append ? loadedCount : 0;
+        let offset = append ? nextWindow : undefined;
+        let hasMore = true;
+        while (!target || !seen.has(target)) {
+          let continuation: number | undefined;
+          const page = filterRef?.nonCommitType ? [] : initial && !focusHash ? await initial : await git.log({
+            ...scope, limit: limit + 1, skip: offset === undefined ? count : 0,
+            scanOffset: offset, onNextWindow: value => { continuation = value; }
+          });
+          if (signal.aborted) return;
+          offset = continuation;
+          hasMore = offset !== undefined || page.length > limit;
+          const batch = page.slice(0, limit);
+          count += batch.length;
           for (const commit of batch) {
-            if (!seen.has(commit.hash)) commits.push(commit);
+            if (!seen.has(commit.hash)) result.push(commit);
             seen.add(commit.hash);
           }
-        } else commits = batch;
+          // Sparse filters and new commits can move the selection beyond the first window.
+          if (hasMore && retain.some(hash => !seen.has(hash))) continue;
+          if (!jump || !target || seen.has(target)) break;
+          if (!hasMore) {
+            // A filtered log can omit a valid parent. Reveal just that row without changing filters.
+            const [commit] = await git.log({ signal, revision: target, limit: 1 });
+            if (signal.aborted) return;
+            if (commit) result.push({ ...commit, outsideScope: true });
+            break;
+          }
+          await send({ type: 'jumpProgress', jumpId: jump.jumpId, count: result.length });
+          if (signal.aborted) return;
+        }
+        for (const commit of deep) {
+          if (seen.has(commit.hash)) continue;
+          if (commit.outsideScope) result.push(commit);
+          else selection = selection.filter(hash => hash !== commit.hash);
+        }
+        // A deferred refresh can start before the webview echoes the jump selection.
+        if (target) selection = [target];
+        else if (mode === 'filter' || focusHash || (!append && commits.length < 4096 && !hasMore)) selection = [];
+        nextWindow = offset;
+        loadedCount = count;
+        refs = allRefs;
+        refsByHash = byHash;
+        commits = result;
         if (focusHash && !commits.some(c => c.hash === focusHash)) finishReveal(false);
         loadedFilters = filterKey;
         displayedSidebar = snapshot;
         const state = selectedRepository.state;
         await send({ type: 'state', state: {
-          focusHash, selection, bisectActive: bisect.active,
+          jumpId: jump?.jumpId, jumpHash: target, focusHash, selection, bisectActive: bisect.active,
           commits: commits.map(commit => ({ ...commit, bisect: bisect.marks.get(commit.hash), refs: byHash.get(commit.hash) || [] })),
           ...(changed ? { refs: tree, dirty: state.indexChanges.length + state.workingTreeChanges.length + state.untrackedChanges.length > 0,
             branch: state.HEAD?.name || tree.head, headHash: state.HEAD?.commit || head?.hash || '' } : {}),
-          hasMore: continuation !== undefined || page.length > limit, filters, reloadDetails: !append
+          hasMore, filters, reloadDetails: !append
         } });
       } catch (error) {
         if (signal.aborted) return;
@@ -422,10 +517,20 @@ export function activate(context: vscode.ExtensionContext): void {
           sidebarRequest?.abort();
           sidebar = undefined;
         }
-        if (mode === 'more') await send({ type: 'pageError', message: errorMessage(error) });
+        if (jump) await send({ type: 'jumpError', jumpId: jump.jumpId, message: errorMessage(error) });
+        else if (mode === 'more') await send({ type: 'pageError', message: errorMessage(error) });
         else throw error;
       } finally {
-        if (logRequest?.signal === signal) logRequest = undefined;
+        if (logRequest?.signal === signal) {
+          logRequest = undefined;
+          activeJump = undefined;
+          refreshing = false;
+          if (pendingRefresh && panel === currentPanel) {
+            pendingRefresh = false;
+            scheduleRefresh();
+          }
+        }
+        if (jump && signal.aborted) void send({ type: 'jumpCancelled', jumpId: jump.jumpId });
       }
     };
     const refresh = async () => {
@@ -434,18 +539,7 @@ export function activate(context: vscode.ExtensionContext): void {
       finally { await load(); }
     };
     refreshGraph = () => load();
-    let lastHead = { ...selectedRepository.state.HEAD };
-    const repositoryListener = selectedRepository.state.onDidChange(() => {
-      const head = selectedRepository.state.HEAD;
-      if (head?.name !== lastHead?.name || head?.commit !== lastHead?.commit) {
-        lastHead = { ...head };
-        details.clear();
-        loadedFilters = '';
-        logRequest?.abort();
-        cancelDetails();
-        sidebarRequest?.abort();
-        sidebar = undefined;
-      }
+    function scheduleRefresh() {
       clearTimeout(refreshTimer);
       refreshTimer = setTimeout(() => {
         refreshTimer = undefined;
@@ -455,9 +549,35 @@ export function activate(context: vscode.ExtensionContext): void {
           void vscode.window.showErrorMessage(text);
         });
       }, 200);
+    }
+    let lastHead = { ...selectedRepository.state.HEAD };
+    const repositoryListener = selectedRepository.state.onDidChange(() => {
+      const head = selectedRepository.state.HEAD;
+      const headChanged = head?.name !== lastHead?.name || head?.commit !== lastHead?.commit;
+      if (headChanged) lastHead = { ...head };
+      if (activeJump !== undefined) {
+        pendingRefresh = true;
+        return;
+      }
+      if (headChanged) {
+        details.clear();
+        loadedFilters = '';
+        logRequest?.abort();
+        cancelDetails();
+        sidebarRequest?.abort();
+        sidebar = undefined;
+      }
+      scheduleRefresh();
     });
     const panelDisposables: vscode.Disposable[] = [repositoryListener, viewListener];
     syncTreeIndent(currentPanel.webview, panelDisposables);
+    const edgeKey = 'graph.collapseLongEdges';
+    const graphConfig = () => vscode.workspace.getConfiguration('ideaGitGraph', selectedRepository.rootUri);
+    const collapseLongEdges = () => graphConfig().get<boolean>(edgeKey, true);
+    panelDisposables.push(vscode.workspace.onDidChangeConfiguration(event => {
+      if (event.affectsConfiguration('ideaGitGraph.graph.collapseLongEdges', selectedRepository.rootUri))
+        void send({ type: 'graphConfig', collapseLongEdges: collapseLongEdges() });
+    }));
     currentPanel.onDidDispose(() => {
       finishReveal(false);
       logRequest?.abort();
@@ -497,8 +617,21 @@ export function activate(context: vscode.ExtensionContext): void {
       const git = service;
       try {
         if (!vscode.workspace.isTrusted) throw new Error(t('Workspace trust is required'));
+        if (debug && isRecord(raw) && raw.type === 'firstFrame') { mark('total'); return; }
         const message = parseGraphMessage(raw);
         if (!message) return;
+        if (message.type === 'setCollapseLongEdges') {
+          const config = graphConfig();
+          const setting = config.inspect<boolean>(edgeKey);
+          const target = setting?.workspaceFolderValue !== undefined ? vscode.ConfigurationTarget.WorkspaceFolder
+            : setting?.workspaceValue !== undefined ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+          try { await config.update(edgeKey, message.collapseLongEdges, target); }
+          catch (error) {
+            await send({ type: 'graphConfig', collapseLongEdges: collapseLongEdges() });
+            throw error;
+          }
+          return;
+        }
         if (isRecord(raw) && ['ready', 'refresh', 'filter', 'loadMore'].includes(message.type)
           && typeof raw.pageSize === 'number' && Number.isInteger(raw.pageSize)) {
           viewportPageSize = Math.min(250, Math.max(50, raw.pageSize));
@@ -508,7 +641,12 @@ export function activate(context: vscode.ExtensionContext): void {
           if (!known(message.hash) || (message.compare && !known(message.compare))) return;
         }
         if (message.type === 'ready' || message.type === 'refresh') {
-          if (message.type === 'ready') await send({ type: 'init' });
+          if (message.type === 'ready') {
+            mark('webviewInit');
+            ready = true;
+            await send({ type: 'init', refs: pendingTree, collapseLongEdges: collapseLongEdges() });
+            pendingTree = undefined;
+          }
           await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: t('Loading Git history') }, () => load(message.type === 'ready' ? 'ready' : 'refresh'));
         }
         else if (message.type === 'showReflog') await showReflog(git, refresh, openComparison);
@@ -533,6 +671,10 @@ export function activate(context: vscode.ExtensionContext): void {
           await vscode.window.showTextDocument(await vscode.workspace.openTextDocument({ language: 'diff', content }));
         }
         else if (message.type === 'reviewPublicKey' || message.type === 'importPublicKey' || message.type === 'trustPublicKey' || message.type === 'deletePublicKey') await keyAction(message.type, git.repository, message.keyId, message.fingerprint);
+        else if (message.type === 'jump') await load('more', message);
+        else if (message.type === 'cancelJump') {
+          if (activeJump === message.jumpId) logRequest?.abort();
+        }
         else if (message.type === 'loadMore') await load('more');
         else if (message.type === 'pickFilter') {
           const key = message.filter;
@@ -578,7 +720,7 @@ export function activate(context: vscode.ExtensionContext): void {
               if (token === request && !signal.aborted)
                 void send({ type: 'allFiles', request, files: files.slice(1000).map(displayFile) });
             };
-            await send({ type: 'details', request, details: { hash, message: `${detail.subject}\n${detail.body}`, author: detail.author, email: detail.email, date: detail.date, committer: detail.committer, refs: names.map(short), files: files.slice(0, 1000).map(displayFile), total: files.length } });
+            await send({ type: 'details', request, details: { hash, parents: detail.parents, message: `${detail.subject}\n${detail.body}`, author: detail.author, email: detail.email, date: detail.date, committer: detail.committer, refs: names.map(short), files: files.slice(0, 1000).map(displayFile), total: files.length } });
             if (signal.aborted) return;
             const signature = await git.commitSignature(hash, signal);
             if (signal.aborted) return;

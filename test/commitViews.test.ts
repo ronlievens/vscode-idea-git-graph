@@ -36,6 +36,8 @@ test('Changes Plus mirrors Git status, keeps cancelled drafts and checks only se
   const uri = (fsPath: string) => ({scheme:'file', fsPath});
   type Change = { uri: ReturnType<typeof uri>; originalUri?: ReturnType<typeof uri>; status: number };
   let changed = () => {};
+  let diagnostics!: (event: { uris: ReturnType<typeof uri>[] }) => void;
+  const reads: string[] = [];
   const repo = {
     rootUri: uri(root),
     state: {
@@ -54,6 +56,7 @@ test('Changes Plus mirrors Git status, keeps cancelled drafts and checks only se
       changed();
     }
   };
+  let available = true;
   const gitApi = {
     toGitUri:(file: ReturnType<typeof uri>, ref: string) => ({...file, scheme:'git', ref}),
     repositories:[repo], onDidOpenRepository:() => disposable, onDidCloseRepository:() => disposable
@@ -78,11 +81,13 @@ test('Changes Plus mirrors Git status, keeps cancelled drafts and checks only se
     },
     Uri: {file:uri, from:(uri:unknown) => uri, joinPath: (base: {fsPath:string}, ...parts:string[]) => uri(join(base.fsPath,...parts))},
     ConfigurationTarget:{Workspace:2},
-    languages: { getDiagnostics: () => [], onDidChangeDiagnostics: () => disposable },
+    languages: { getDiagnostics(file: {fsPath:string}) { reads.push(file.fsPath); return []; },
+      onDidChangeDiagnostics(fn: typeof diagnostics) { diagnostics = fn; return disposable; } },
     workspace: { onDidChangeConfiguration: () => disposable, isTrusted:true, fs: { async delete(file: {fsPath:string}, options: unknown) {
         assert.deepEqual(options, { recursive:false, useTrash:true });
         await rm(file.fsPath);
-      } }, workspaceFolders:[{}], textDocuments:[],
+      } }, workspaceFolders:[{uri: uri(root)}],
+      createFileSystemWatcher: () => ({ ...disposable, onDidChange: () => disposable, onDidCreate: () => disposable, onDidDelete: () => disposable }), textDocuments:[],
       async openTextDocument(target:any) {
         assert.equal(target.fsPath, join(root,'file'));
         text = await readFile(target.fsPath,'utf8');
@@ -143,7 +148,7 @@ test('Changes Plus mirrors Git status, keeps cancelled drafts and checks only se
   try {
     loader._load = function(id, ...args) {
       if (id === 'vscode') return mock;
-      if (id === './gitApi') return { getGitApi:async () => gitApi, errorMessage:(e:Error) => e.message };
+      if (id === './gitApi') return { getGitApi:async () => available ? gitApi : undefined, errorMessage:(e:Error) => e.message };
       return original.call(this,id,...args);
     };
     views = require('../src/commitViews');
@@ -154,16 +159,17 @@ test('Changes Plus mirrors Git status, keeps cancelled drafts and checks only se
     async () => repo.status());
   async function resolve(id:string) {
     const states:any[] = [];
+    let state: any = {};
     let receive!: (message:object) => Promise<void>;
     const webview = {
-      html:'', asWebviewUri:() => 'icons', postMessage:(value:any) => { states.push(value); },
+      html:'', asWebviewUri:() => 'icons', postMessage:(value:any) => { states.push(value); state = { ...state, ...value }; },
       onDidReceiveMessage(handler:typeof receive) {receive = handler; return disposable;}
     };
     providers.get(id).resolveWebviewView({webview,onDidDispose:() => disposable});
     const send = (type:string, data = {}) => receive({root,type,...data});
     await send('ready');
     assert.doesNotThrow(() => new Function(webview.html.split(/<script[^>]*>/)[1].split('</script>')[0]));
-    return {send, states, state:() => states.at(-1), change:(key:string,value:unknown) => send('option',{key,value})};
+    return {send, states, state:() => state, change:(key:string,value:unknown) => send('option',{key,value})};
   }
   const main = await resolve(changesPlusView);
   const refresh = commands.get('ideaGitGraph.refreshChangesPlus');
@@ -181,7 +187,9 @@ test('Changes Plus mirrors Git status, keeps cancelled drafts and checks only se
   const before = main.states.length;
   for (let i = 0; i < 20; i++) changed();
   assert.equal(main.states.length, before);
-  await new Promise(resolve => setTimeout(resolve, 200));
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(main.states.at(-1).type, 'updateState');
+  assert.equal(main.states.at(-1).files, undefined);
   assert.equal(main.states.length, before + 1);
   assert.equal(main.state().isLoading, false);
   assert.equal(main.state().branch, 'feature/test');
@@ -198,6 +206,17 @@ test('Changes Plus mirrors Git status, keeps cancelled drafts and checks only se
   await expectLoading(refresh);
   assert.equal(main.state().branch,'feature/test');
   assert.deepEqual(main.state().files.map((f:any) => [f.path,f.staged]), [['file',false],['new',false]]);
+  await ctx.test('diagnostics only patch matching local paths once per burst', async () => {
+    reads.length = 0;
+    const count = main.states.length;
+    diagnostics({ uris: [uri(join(root, 'other')), { ...uri(join(root, 'file')), scheme: 'git' }] });
+    for (let i = 0; i < 5; i++) diagnostics({ uris: [uri(join(root, 'file'))] });
+    assert.equal(main.states.length, count);
+    await new Promise(resolve => setTimeout(resolve, 180));
+    assert.deepEqual(reads, [join(root, 'file')]);
+    assert.equal(main.states.length, count + 1);
+    assert.deepEqual(main.states.at(-1), { type: 'updateState', root, badges: [{path:'file', severity:0, problems:0}] });
+  });
   await ctx.test('manual refresh blocks duplicate operations and unlocks after an error', async t => {
     const status = t.mock.method(repo, 'status', async () => { throw new Error('refresh failed'); });
     const pending = refresh();
@@ -408,6 +427,15 @@ test('Changes Plus mirrors Git status, keeps cancelled drafts and checks only se
       [revision('new', head), index('renamed'), 'renamed (HEAD ↔ Index)', {preview:false}],
       [revision('added'), index('added'), 'added (HEAD ↔ Index)', {preview:false}]
     ]);
+  });
+  await ctx.test('without vscode.git, refresh reads porcelain from the workspace root', async () => {
+    available = false;
+    await writeFile(join(root,'fallback.txt'), 'new');
+    const fallback = await resolve(changesPlusView);
+    assert.ok(fallback.state().files.some((f:any) => f.path === 'fallback.txt' && f.status === '?'));
+    await rm(join(root,'fallback.txt'));
+    await refresh();
+    assert.ok(!fallback.state().files.some((f:any) => f.path === 'fallback.txt'));
   });
   assert.deepEqual(errors,[]);
 });

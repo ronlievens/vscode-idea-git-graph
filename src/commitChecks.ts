@@ -45,7 +45,7 @@ async function updateDocument(uri: vscode.Uri, options: CommitOptions) {
   return true;
 }
 
-async function editFiles(repo: GitRepository, git: GitService, files: string[], options: CommitOptions, tree: string) {
+async function editFiles(repo: Pick<GitRepository, 'rootUri'>, git: GitService, files: string[], options: CommitOptions, tree: string) {
   const unstaged = new Set((await git.status(false)).filter(entry => entry.workingTree !== ' ').map(entry => entry.path));
   const text = await git.stagedTextFiles();
   const candidates: string[] = [];
@@ -66,7 +66,7 @@ async function editFiles(repo: GitRepository, git: GitService, files: string[], 
   if (changed.length) await git.stageChanges(changed, false);
 }
 
-export async function checkCommit(repo: GitRepository, git: GitService, options: CommitOptions, files: string[]) {
+export async function checkCommit(repo: Pick<GitRepository, 'rootUri'>, git: GitService, options: CommitOptions, files: string[]) {
   const tree = await git.stagedTree();
   if (options.format || options.organize) await editFiles(repo, git, files, options, tree);
   const checked = options.format || options.organize ? await git.stagedTree() : tree;

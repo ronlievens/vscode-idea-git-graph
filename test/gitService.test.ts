@@ -146,11 +146,62 @@ test('remote symbolic refs are not listed as branches', async t => {
   assert.ok(refs.some(ref => ref.name === 'refs/remotes/origin/feature/HEAD'));
 });
 
-test('refs are sorted by the target commit date, including annotated tags', async t => {
+test('sidebar caches lightweight refs across services and notices nested, packed and HEAD changes', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'git-ref-cache-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main');
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '--no-gpg-sign', '-qm', 'one');
+  git('branch', 'other');
+  git('update-ref', 'refs/remotes/origin/team/a', 'HEAD');
+  git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/team/a');
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'tag.gpgSign=false', 'tag', '-a', 'v1', '-m', 'tag');
+  let reads = 0;
+  const load = () => {
+    const service = new GitService(dir);
+    const runner = service as unknown as { run(...args: unknown[]): Promise<string> };
+    const run = runner.run.bind(service);
+    Object.assign(service, { run(args: string[], ...rest: unknown[]) {
+      if (args[0] === 'for-each-ref') {
+        reads++;
+        assert.ok(args.includes('--sort=-committerdate') && args.includes('--sort=-creatordate'));
+        assert.doesNotMatch(args.join(' '), /%\(\*|upstream:track/);
+      }
+      return run(args, ...rest);
+    } });
+    return service.refs(undefined, refs => assert.ok(!refs.some(r => r.name.endsWith('/HEAD'))));
+  };
+  assert.equal((await load()).find(r => r.name === 'refs/tags/v1')?.hash, git('rev-parse', 'HEAD'));
+  await load();
+  assert.equal(reads, 1);
+  git('update-ref', 'refs/remotes/origin/team/b', 'HEAD');
+  assert.ok((await load()).some(r => r.name.endsWith('/team/b')));
+  git('pack-refs', '--all');
+  await load();
+  git('symbolic-ref', 'HEAD', 'refs/heads/other');
+  assert.equal((await load()).find(r => r.head)?.name, 'refs/heads/other');
+  assert.equal(reads, 4);
+});
+
+test('reftable updates invalidate cached sidebar refs', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'git-ref-table-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, stdio: 'pipe' });
+  try { git('init', '-q', '--ref-format=reftable'); }
+  catch { return t.skip('Git lacks reftable support'); }
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '--no-gpg-sign', '-qm', 'one');
+  const load = () => new GitService(dir).refs(undefined, () => {});
+  const refs = await load();
+  assert.equal(await load(), refs);
+  git('branch', 'new-topic');
+  assert.ok((await load()).some(ref => ref.name === 'refs/heads/new-topic'));
+});
+
+test('sidebar and pickers order refs, worktrees and stashes newest first', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'git-ref-order-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
-  git('init', '-q');
+  git('init', '-q', '-b', 'main');
   git('config', 'user.name', 'Test');
   git('config', 'user.email', 'test@example.com');
   git('config', 'commit.gpgsign', 'false');
@@ -158,13 +209,54 @@ test('refs are sorted by the target commit date, including annotated tags', asyn
   const commit = (date: string) => execFileSync('git', ['commit', '--allow-empty', '-qm', date], { cwd: dir, env: { ...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } });
   commit('2020-01-01T12:00:00Z');
   git('branch', 'a-old');
-  git('tag', '-a', 'z-old', '-m', 'old');
+  git('tag', 'a-old');
+  git('update-ref', 'refs/remotes/origin/a-old', 'HEAD');
+  git('worktree', 'add', '-q', 'a-old', 'a-old');
   commit('2022-01-01T12:00:00Z');
   git('branch', 'z-new');
-  git('tag', 'a-new');
-  const refs = await new GitService(dir).refs();
-  assert.ok(refs.findIndex(ref => ref.name === 'refs/heads/z-new') < refs.findIndex(ref => ref.name === 'refs/heads/a-old'));
-  assert.ok(refs.findIndex(ref => ref.name === 'refs/tags/a-new') < refs.findIndex(ref => ref.name === 'refs/tags/z-old'));
+  git('tag', 'middle');
+  git('update-ref', 'refs/remotes/origin/z-new', 'HEAD');
+  git('worktree', 'add', '-q', 'z-new', 'z-new');
+  execFileSync('git', ['tag', '-a', 'z-new', '-m', 'recent tag', 'a-old^{commit}'],
+    { cwd: dir, env: { ...process.env, GIT_COMMITTER_DATE: '2024-01-01T12:00:00Z' } });
+  for (const name of ['old', 'new']) {
+    await writeFile(join(dir, 'file'), name);
+    git('add', 'file');
+    git('stash', 'push', '-qm', name);
+  }
+  const service = new GitService(dir);
+  const refs = service.refs(undefined, items => {
+    const names = (prefix: string) => items.map(r => r.name).filter(n => n.startsWith(prefix)).map(n => n.slice(prefix.length));
+    assert.deepEqual(names('refs/heads/').filter(n => n !== 'main'), ['z-new', 'a-old']);
+    assert.deepEqual(names('refs/remotes/origin/'), ['z-new', 'a-old']);
+    assert.deepEqual(names('refs/tags/'), ['z-new', 'middle', 'a-old']);
+  });
+  const trees = await service.worktrees(undefined, refs);
+  assert.deepEqual(trees.map(t => t.branch).filter(n => n !== 'main'), ['z-new', 'a-old']);
+  assert.deepEqual(await service.refs(), await refs);
+  assert.deepEqual(await service.stashes(), ['stash@{0}: On main: new', 'stash@{1}: On main: old']);
+});
+
+test('deep selection checks reject missing, amended-away and filtered commits', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'git-deep-selection-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main');
+  const commit = (...args: string[]) => git('-c', 'user.name=Test', '-c', 'user.email=test@example.com',
+    'commit', '--allow-empty', '--no-gpg-sign', '-q', ...args);
+  commit('-m', 'old');
+  const checkHash = git('rev-parse', 'HEAD');
+  const service = new GitService(dir);
+  const scope = { checkHash, all: true };
+  assert.equal((await service.log(scope))[0].hash, checkHash);
+  assert.deepEqual(await service.log({ ...scope, text: 'absent' }), []);
+  assert.deepEqual(await service.log({ ...scope, checkHash: 'f'.repeat(40) }), []);
+  commit('--amend', '-m', 'replacement');
+  assert.equal(await service.verifyCommit(checkHash), checkHash);
+  assert.deepEqual(await service.log(scope), []);
+  git('branch', 'other', checkHash);
+  assert.deepEqual(await service.log({ checkHash, revision: 'main' }), []);
+  assert.equal((await service.log(scope))[0].hash, checkHash);
 });
 
 test('tag refs resolve annotated and nested tags to their targets', async t => {
@@ -192,6 +284,9 @@ test('tag refs resolve annotated and nested tags to their targets', async t => {
   git('-c', 'advice.nestedTag=false', 'tag', '-a', 'nested-tree', '-m', 'nested', 'v2.6.11');
   const service = new GitService(dir);
   const refs = await service.refs();
+  assert.equal(await service.verifyCommit(first), first);
+  await assert.rejects(service.verifyCommit('f'.repeat(40)), /does not exist/);
+  await assert.rejects(service.verifyCommit(blob), /does not exist/);
   for (const name of ['v2.6.11', 'light-tree', 'nested-tree', 'blob-tag']) {
     const revision = 'refs/tags/' + name;
     assert.equal(refs.find(ref => ref.name === revision)?.nonCommitType, name === 'blob-tag' ? 'blob' : 'tree');

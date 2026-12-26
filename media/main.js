@@ -153,7 +153,12 @@
   const detailsSplitter = splitter(detailsPanel, 'right', t('Resize details panel'));
   layout.append(sidebar, splitter(sidebar, 'left', t('Resize branches panel')), center, detailsSplitter, detailsPanel);
   window.addEventListener('keydown', event => {
-    if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || !selectedHashes.length) return;
+    if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+    if (!presentationMenu.hidden) {
+      event.preventDefault();
+      return showPresentation(false);
+    }
+    if (!selectedHashes.length) return;
     if (event.target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target.tagName)) return;
     if (document.body.querySelector('dialog[open], [aria-modal="true"]:not([hidden]), [aria-haspopup][aria-expanded="true"], :popover-open')) return;
     event.preventDefault();
@@ -171,11 +176,13 @@
   ];
   const searchOptions = { regex: false, caseSensitive: false };
   let filterTimer;
+  const activeBranchFilter = () => state.filters.branch || '';
   const emitFilters = () => {
+    endJump(true);
     clearTimeout(filterTimer);
     filterTimer = undefined;
     const values = { ...searchOptions };
-    for (const [key] of filterDefinitions) values[key] = filterInputs[key].value;
+    for (const [key] of filterDefinitions) values[key] = key === 'branch' ? activeBranchFilter() : filterInputs[key].value;
     state.filters = values;
     state.hasMore = false;
     pageStatus.hidden = retry.hidden = true;
@@ -195,6 +202,7 @@
     input.placeholder = t(placeholder);
     input.setAttribute('aria-label', t(placeholder));
     input.addEventListener('input', () => {
+      endJump(true);
       if (filterTimer === undefined) {
         detailRequest++;
         send({ type: 'cancelSearch' });
@@ -235,6 +243,47 @@
   reflog.setAttribute('aria-label', reflog.title);
   reflog.append(icon('history'));
   filters.prepend(reflog);
+  const toolbar = el('div', 'graph-toolbar');
+  const presentationMenu = el('div', 'presentation-menu');
+  presentationMenu.hidden = true;
+  presentationMenu.setAttribute('role', 'menu');
+  const presentation = button('', t('Presentation Settings'), () => showPresentation(presentationMenu.hidden), 'presentation-button');
+  presentation.setAttribute('aria-label', presentation.title);
+  presentation.setAttribute('aria-haspopup', 'menu');
+  presentation.setAttribute('aria-expanded', 'false');
+  presentation.append(icon('eye'), icon('chevron-down'));
+  presentationMenu.setAttribute('aria-label', presentation.title);
+  let collapseLongEdges = true;
+  const edgeToggle = button('', '', () => {
+    setEdgeMode(!collapseLongEdges);
+    send({ type: 'setCollapseLongEdges', collapseLongEdges });
+    showPresentation(false);
+  }, 'presentation-option');
+  edgeToggle.setAttribute('role', 'menuitemcheckbox');
+  edgeToggle.setAttribute('aria-checked', 'true');
+  edgeToggle.append(icon('check'), document.createTextNode(t('Collapse Long Edges (Jump Arrows)')));
+  presentationMenu.append(edgeToggle);
+  toolbar.append(filters, presentation, presentationMenu);
+  function showPresentation(open, focus = true) {
+    presentationMenu.hidden = !open;
+    presentation.setAttribute('aria-expanded', String(open));
+    if (focus) (open ? edgeToggle : presentation).focus();
+  }
+  window.addEventListener('pointerdown', event => {
+    if (!presentationMenu.hidden && !presentation.contains(event.target) && !presentationMenu.contains(event.target))
+      showPresentation(false, false);
+  });
+  toolbar.addEventListener('focusout', event => {
+    if (!presentationMenu.hidden && !presentationMenu.contains(event.relatedTarget) && event.relatedTarget !== presentation)
+      showPresentation(false, false);
+  });
+  function setEdgeMode(collapse) {
+    if (collapse === collapseLongEdges) return;
+    collapseLongEdges = collapse;
+    edgeToggle.setAttribute('aria-checked', String(collapse));
+    prepareGraph();
+    renderCommits();
+  }
   updateFilterLabels();
   const commitList = el('div', 'commit-list');
   commitList.setAttribute('role', 'list');
@@ -246,33 +295,46 @@
   retry.href = '#';
   retry.addEventListener('click', event => { event.preventDefault(); loadMore(); });
   pageStatus.hidden = retry.hidden = true;
-  center.append(filters, commitList, pageStatus, retry);
+  const jumpBanner = el('div', 'jump-banner');
+  const jumpLabel = el('span', 'jump-label');
+  jumpLabel.setAttribute('role', 'status');
+  jumpBanner.hidden = true;
+  jumpBanner.append(icon('loading codicon-modifier-spin'), jumpLabel,
+    button(t('Cancel'), t('Cancel jump'), () => endJump(true), 'text-button jump-cancel'));
+  center.append(toolbar, jumpBanner, commitList, pageStatus, retry);
 
   function showError(message) {
     error.textContent = message || '';
     error.hidden = !message;
   }
 
-  let refClickTimer;
   const refRows = new Map();
-  let highlightedRef;
+  let highlightedRef, selectedSidebarRef;
   function highlightRef() {
-    const next = filterInputs.branch.value;
+    const next = selectedSidebarRef ?? activeBranchFilter();
     if (highlightedRef === next) return;
     for (const row of refRows.get(highlightedRef) || []) row.classList.remove('selected');
     for (const row of refRows.get(next) || []) row.classList.add('selected');
     highlightedRef = next;
   }
+  const expandedRefs = new Set();
   function renderRefs() {
     clearTimeout(refSearchTimer);
-    clear(refTree);
+    const fragment = document.createDocumentFragment();
     refRows.clear();
     highlightedRef = undefined;
     const query = refSearch.value.trim().toLowerCase();
     const groups = [['local', 'Local'], ['remote', 'Remote'], ['tags', 'Tags'], ['stashes', 'Stashes']];
     for (const [key, label] of groups) {
       const allValues = Array.isArray(state.refs[key]) ? state.refs[key] : [];
-      const values = query ? allValues.filter((ref) => key !== 'stashes' && ref.toLowerCase().includes(query)) : allValues;
+      const matches = query ? allValues.filter((ref) => key !== 'stashes' && ref.toLowerCase().includes(query)) : allValues;
+      const counts = new Map();
+      const values = key !== 'remote' ? (expandedRefs.has(key) ? matches : matches.slice(0, 100)) : matches.filter(ref => {
+        const remote = ref.split('/', 1)[0];
+        const count = (counts.get(remote) || 0) + 1;
+        counts.set(remote, count);
+        return count <= 50 || expandedRefs.has('remote:' + remote);
+      });
       if (!values.length && (query || key === 'tags' || key === 'stashes')) continue;
       const section = group('refs:' + key, t(label), '');
       section.classList.add('ref-group');
@@ -284,6 +346,8 @@
         const row = el('div', 'ref-row');
         const isHead = key === 'local' && Boolean(ref) && (ref === state.refs.head || ref === state.branch);
         const filterRef = key === 'tags' ? 'refs/tags/' + ref : ref;
+        const fullRef = key === 'local' ? 'refs/heads/' + ref : key === 'remote' ? 'refs/remotes/' + ref : filterRef;
+        if (fullRef !== filterRef) refRows.set(fullRef, [row]);
         if (!refRows.has(filterRef)) refRows.set(filterRef, []);
         refRows.get(filterRef).push(row);
         if (isHead) row.classList.add('current-ref');
@@ -301,22 +365,10 @@
           parent.append(row);
           return;
         }
-        const filter = () => {
-          clearSelection();
-          filterInputs.branch.value = filterRef;
-          updateFilterLabels();
-          emitFilters();
+        const checkout = () => send({ type: 'action', action: 'checkout', target: ref, kind: key });
+        const pick = button('', t('Select {ref}', { ref }), () => {
+          selectedSidebarRef = fullRef;
           highlightRef();
-        };
-        const checkout = () => {
-          clearTimeout(refClickTimer);
-          send({ type: 'action', action: 'checkout', target: ref, kind: key });
-        };
-        const pick = button('', t('Filter by {ref}', { ref }), event => {
-          // Filtering rebuilds the tree, so keep the target alive for a second click.
-          clearTimeout(refClickTimer);
-          if (!event?.detail) filter();
-          else if (event.detail === 1) refClickTimer = setTimeout(filter, 350);
         }, 'ref-name');
         pick.addEventListener('dblclick', checkout);
         pick.append(icon(key === 'tags' || isHead ? 'tag' : 'git-branch'), document.createTextNode(' ' + displayName));
@@ -335,13 +387,24 @@
             if (query) folder.open = true;
             parent.append(folder);
             renderBranchTree(child, folder);
+            const count = key === 'remote' && counts.get(child.path);
+            if (count > child.count) folder.append(expand('remote:' + child.path, count));
           }
         }
         renderBranchTree(pathTree(values, true), section);
       } else {
         for (const ref of values) renderRef(ref, section);
       }
-      refTree.append(section);
+      function expand(id, count) {
+        return button(t('Show all ({count})', { count }), '', () => {
+          expandedRefs.add(id);
+          renderRefs();
+        }, 'text-button');
+      }
+      if (key === 'remote') {
+        if (!query) for (const name of state.refs.emptyRemotes || []) section.append(group('refs:remote:' + name, name, 0));
+      } else if (matches.length > values.length) section.append(expand(key, matches.length));
+      fragment.append(section);
     }
     // Appended right after the ref groups so it stays directly below Stashes.
     const trees = state.refs.worktrees || [];
@@ -362,7 +425,7 @@
         row.append(pick);
         section.append(row);
       }
-      refTree.append(section);
+      fragment.append(section);
     }
     const modules = (state.refs.submodules || []).filter(item => item.path.toLowerCase().includes(query));
     if (modules.length) {
@@ -378,9 +441,10 @@
         }
         section.append(row);
       }
-      refTree.append(section);
+      fragment.append(section);
     }
-    if (state.dirty && !query) refTree.append(el('div', 'dirty', t('●  Uncommitted changes')));
+    if (state.dirty && !query) fragment.append(el('div', 'dirty', t('●  Uncommitted changes')));
+    refTree.replaceChildren(fragment);
     highlightRef();
   }
 
@@ -399,12 +463,14 @@
   }
 
   function clearSelection() {
+    endJump(true);
     resetSelection();
     renderCommits();
     renderDetails();
   }
 
   function select(hash) {
+    endJump(true);
     state.selected = hash;
     state.details = null;
     send({ type: 'select', request: ++detailRequest, hash, ...(state.compare ? { compare: state.compare } : {}) });
@@ -426,7 +492,7 @@
     return Math.min(250, Math.max(50, Math.ceil(commitList.clientHeight / rowHeight * 2.5)));
   }
   function loadMore() {
-    if (!state.hasMore || !pageStatus.hidden || filterTimer !== undefined) return;
+    if (pendingJump || !state.hasMore || !pageStatus.hidden || filterTimer !== undefined) return;
     retry.hidden = true;
     pageStatus.hidden = false;
     send({ type: 'loadMore', pageSize: viewportPageSize() });
@@ -436,7 +502,11 @@
     if (!state.hasMore || !retry.hidden || !clientHeight) return;
     if (scrollHeight <= clientHeight || (scrolled && scrollTop + clientHeight >= scrollHeight - 150)) loadMore();
   }
-  const laneSpacing = 11;
+  const LONG_EDGE_THRESHOLD = 16;
+  const laneSpacing = 15;
+  const laneX = lane => 8 + lane * laneSpacing;
+  const mid = rowHeight / 2;
+  let graphWidth = 16;
   const overscan = 10;
   let graphRows = [];
   let visibleRows = new Map();
@@ -448,7 +518,7 @@
     for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, String(value));
     return node;
   }
-  const colors = ['var(--vscode-charts-blue)', 'var(--vscode-charts-purple)', 'var(--vscode-charts-yellow)', 'var(--vscode-charts-green)', 'var(--vscode-charts-orange)', 'var(--vscode-charts-red)'];
+  const colors = ['purple', 'blue', 'green', 'orange', 'yellow', 'red'].map(name => `var(--lane-${name})`);
   function refBadge(refs) {
     const locals = [], remotes = [], tags = [];
     for (const ref of refs) {
@@ -470,46 +540,156 @@
     }
     return badge;
   }
+  const jumpTip = el('div', 'jump-tip');
+  jumpTip.hidden = true;
+  jumpTip.setAttribute('role', 'tooltip');
+  app.append(jumpTip);
+  let positions = new Map(), pendingJump, flashHash, jumpSequence = 0;
+
+  function endJump(cancel = false) {
+    if (cancel && pendingJump) send({ type: 'cancelJump', jumpId: pendingJump.jumpId });
+    pendingJump = undefined;
+    jumpBanner.hidden = true;
+  }
+  function jumpProgress(count) {
+    jumpLabel.textContent = t('Loading history to jump to {hash}… ({count} commits loaded)', {
+      hash: pendingJump.hash.slice(0, 8), count: count.toLocaleString()
+    });
+    jumpBanner.hidden = false;
+  }
+  function scrollToCommit(hash) {
+    jumpTip.hidden = true;
+    endJump(true);
+    showError('');
+    const index = positions.get(hash);
+    if (index === undefined) {
+      pageStatus.hidden = retry.hidden = true;
+      pendingJump = { hash, jumpId: ++jumpSequence };
+      jumpProgress(state.commits.length);
+      send({ type: 'jump', ...pendingJump });
+      return;
+    }
+    selectedHashes = [hash];
+    selectionAnchor = flashHash = hash;
+    state.compare = null;
+    select(hash);
+    const top = Math.max(0, (index + .5) * rowHeight - commitList.clientHeight / 2);
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    commitList.scrollTo({ top, behavior: reducedMotion ? 'auto' : 'smooth' });
+  }
+
+  function jumpArrow(cx, { hash, stroke }, slot, up) {
+    const target = state.commits[positions.get(hash)];
+    const label = target?.subject && target.author
+      ? t('Jump to "{subject}" by {author}', { subject: target.subject, author: target.author })
+      : t('Jump to {hash}', { hash: hash.slice(0, 8) });
+    const dx = (slot + .5) * laneSpacing;
+    const direction = up ? -1 : 1;
+    const stem = `M ${cx} ${mid} l ${dx} ${direction * (mid - 8)} v ${direction * 5}`;
+    const d = `M ${cx + dx} ${up ? 3 : rowHeight - 3} ` + (up ? 'm -3 3 l 3 -3 3 3' : 'm -3 -3 l 3 3 3 -3');
+    const group = svgNode('g', { class: 'graph-jump-target', color: stroke, 'data-target': hash,
+      role: 'button', tabindex: 0, 'aria-label': label });
+    const hit = svgNode('rect', { x: cx + dx - 8, y: up ? 0 : rowHeight - 16, width: 16, height: 16, fill: 'transparent' });
+    group.append(svgNode('path', { class: 'edge-break', d: stem, stroke }), hit,
+      svgNode('path', { class: 'jump-halo', d }), svgNode('path', { class: 'jump-chevron', d }));
+    function showTip() {
+      const box = hit.getBoundingClientRect();
+      jumpTip.textContent = label;
+      jumpTip.hidden = false;
+      const width = jumpTip.offsetWidth, height = jumpTip.offsetHeight;
+      const left = box.right + 8 + width <= window.innerWidth ? box.right + 8 : box.left - width - 8;
+      jumpTip.style.left = Math.max(4, left) + 'px';
+      jumpTip.style.top = Math.max(4, Math.min(box.top + 8 - height / 2, window.innerHeight - height - 4)) + 'px';
+    }
+    function hideTip() {
+      if (!group.matches(':hover, :focus-visible')) jumpTip.hidden = true;
+    }
+    group.addEventListener('pointerenter', showTip);
+    group.addEventListener('focus', showTip);
+    group.addEventListener('pointerleave', hideTip);
+    group.addEventListener('blur', hideTip);
+    function jump(event) {
+      event.stopPropagation();
+      scrollToCommit(hash);
+    }
+    group.addEventListener('click', jump);
+    group.addEventListener('keydown', event => {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      event.preventDefault();
+      if (!event.repeat) jump(event);
+    });
+    return group;
+  }
+
   function prepareGraph() {
-    // Pending parent hashes carry their chain colour independently of lane reuse.
+    positions = new Map();
+    state.commits.forEach((commit, i) => positions.set(commit.hash, i));
+    // Broken edges retain their segment color but never occupy a lane.
     const pending = new Map();
+    const lanes = new Map();
+    let free = 0;
+    function leftmost() {
+      while (lanes.has(free)) free++;
+      return free;
+    }
     let next = 0;
     const fresh = (avoid) => {
       let color = colors[next++ % colors.length];
       if (color === avoid) color = colors[next++ % colors.length];
       return color;
     };
-    const lanes = [];
-    graphRows = state.commits.map((commit) => {
+    graphWidth = 16;
+    graphRows = state.commits.map((commit, row) => {
       const parents = Array.isArray(commit.parents) ? commit.parents : [];
-      let lane = lanes.indexOf(commit.hash);
-      const incoming = lane >= 0;
-      if (lane < 0) { lane = lanes.indexOf(null); if (lane < 0) lane = lanes.length; lanes[lane] = commit.hash; }
-      const before = lanes.map(hash => pending.get(hash)?.color);
       const segment = pending.get(commit.hash);
-      const branch = Array.isArray(commit.refs) && commit.refs.some(ref => /^refs\/(heads|remotes)\//.test(ref));
-      const color = !segment || segment.shared || (branch && !segment.split) ? fresh(before[lane]) : before[lane];
       pending.delete(commit.hash);
-      lanes[lane] = null;
+      const lane = segment?.lane ?? leftmost();
+      lanes.delete(lane);
+      free = Math.min(free, lane);
+      // Continuous edges can span the whole history. Only snapshot lanes inside the SVG width cap.
+      const before = [];
+      for (let i = 0; laneX(i) < 140; i++) {
+        if (lanes.has(i)) before.push([i, lanes.get(i)]);
+      }
+      const branch = Array.isArray(commit.refs) && commit.refs.some(ref => /^refs\/(heads|remotes)\//.test(ref));
+      const color = !segment || segment.shared || (branch && !segment.split) ? fresh(segment?.color) : segment.color;
       const edges = [];
+      const outgoing = [];
+      const reconnect = segment?.children ?? [];
       parents.forEach((parent, index) => {
-        let target = lanes.indexOf(parent);
-        if (target < 0) {
-          target = index === 0 && lanes[lane] === null ? lane : lanes.indexOf(null);
-          if (target < 0) target = lanes.length;
-          lanes[target] = parent;
-          const split = parents.length > 1;
-          pending.set(parent, { color: split ? fresh(color) : color, split });
-        } else {
-          pending.get(parent).shared = true;
+        const distance = (positions.get(parent) ?? state.commits.length) - row;
+        // A clock-skewed parent already passed its row and cannot close a new lane.
+        if (distance <= 0) {
+          if (distance < 0) reconnect.push({ hash: parent, stroke: color });
+          return;
         }
-        edges.push({ target, stroke: pending.get(parent).color });
+        let edge = pending.get(parent);
+        if (edge) edge.shared = true;
+        else {
+          const split = parents.length > 1;
+          edge = { color: split ? fresh(color) : color, split };
+          pending.set(parent, edge);
+        }
+        if (collapseLongEdges && distance > LONG_EDGE_THRESHOLD) {
+          (edge.children ??= []).push({ hash: commit.hash, stroke: edge.color });
+          outgoing.push({ hash: parent, stroke: edge.color });
+          return;
+        }
+        if (edge.lane === undefined) {
+          edge.lane = index === 0 ? lane : leftmost();
+          lanes.set(edge.lane, edge.color);
+        }
+        edges.push({ target: edge.lane, stroke: edge.color });
+        graphWidth = Math.max(graphWidth, laneX(edge.lane) + 8);
       });
-      while (lanes.length && lanes[lanes.length - 1] === null) lanes.pop();
-      return { lane, color, before, widthAfter: lanes.length, edges, incoming };
+      const slots = Math.max(outgoing.length, reconnect.length);
+      graphWidth = Math.max(graphWidth, laneX(lane) + (slots ? slots * laneSpacing + 1 : 8));
+      return { lane, color, before, edges, incoming: segment?.lane !== undefined && segment.color, outgoing, reconnect };
     });
+    return positions;
   }
   function renderCommits() {
+    jumpTip.hidden = true;
     const focused = document.activeElement && document.activeElement.classList.contains('commit-main') ? document.activeElement.dataset.index : null;
     visibleRows.clear();
     visibleStart = visibleEnd = -1;
@@ -538,18 +718,26 @@
         continue;
       }
       const commit = state.commits[index];
-      const { lane, color, before, widthAfter, edges, incoming } = graphRows[index];
-      const width = Math.max(1, before.length, widthAfter) * laneSpacing + 5;
-      // Without a viewBox the CSS width cap clips lanes without rescaling adjacent rows.
-      const graph = svgNode('svg', { width, height: rowHeight, 'aria-hidden': 'true', class: 'graph' });
-      const x = (n) => 8 + n * laneSpacing;
-      before.forEach((stroke, i) => {
-        if (stroke && i !== lane) graph.append(svgNode('path', { d: `M ${x(i)} 0 V 32`, stroke, fill: 'none' }));
-      });
-      if (incoming) graph.append(svgNode('path', { d: `M ${x(lane)} 0 V 16`, stroke: before[lane], fill: 'none' }));
-      edges.forEach(({ target, stroke }) => graph.append(svgNode('path', { d: `M ${x(lane)} 16 C ${x(lane)} 24 ${x(target)} 24 ${x(target)} 32`, stroke, fill: 'none' })));
-      graph.append(svgNode('circle', { cx: x(lane), cy: 16, r: 4, fill: color }));
+      const { lane, color, before, edges, incoming, outgoing, reconnect } = graphRows[index];
+      // A shared width aligns subjects. Without a viewBox narrow columns clip instead of scaling lanes.
+      const graph = svgNode('svg', { width: graphWidth, height: rowHeight, 'aria-hidden': !outgoing.length && !reconnect.length, class: 'graph' });
+      const cx = laneX(lane);
+      for (const [i, stroke] of before) {
+        graph.append(svgNode('path', { d: `M ${laneX(i)} 0 V ${rowHeight}`, stroke }));
+      }
+      if (incoming) graph.append(svgNode('path', { d: `M ${cx} 0 V ${mid}`, stroke: incoming }));
+      for (const { target, stroke } of edges) {
+        const line = target === lane ? `v ${mid}` : `l ${laneX(target) - cx} ${mid}`;
+        graph.append(svgNode('path', { d: `M ${cx} ${mid} ${line}`, stroke }));
+      }
+      reconnect.forEach((edge, slot) => graph.append(jumpArrow(cx, edge, slot, true)));
+      outgoing.forEach((edge, slot) => graph.append(jumpArrow(cx, edge, slot, false)));
+      graph.append(svgNode('circle', { cx, cy: mid, r: 4, fill: color }));
       const row = el('div', 'commit-row' + (selectedHashes.includes(commit.hash) ? ' selected' : '') + (state.compare === commit.hash ? ' comparing' : ''));
+      if (flashHash === commit.hash && state.selected === flashHash) {
+        row.classList.add('jump-flash');
+        flashHash = undefined;
+      }
       row.setAttribute('role', 'listitem');
       row.setAttribute('aria-setsize', String(state.commits.length));
       row.setAttribute('aria-posinset', String(index + 1));
@@ -587,17 +775,21 @@
         summary.append(badge);
       }
       summary.append(title);
+      if (commit.outsideScope) summary.append(el('span', 'ref-badge', t('Outside current history')));
       if (state.compare === commit.hash) summary.append(el('span', 'compare-badge', t('COMPARE')));
       if (Array.isArray(commit.refs) && commit.refs.length) summary.append(refBadge(commit.refs));
       const date = el('span', 'commit-date', relativeDate(commit.date));
       date.title = displayDate(commit.date);
       const content = el('span', 'commit-content');
-      content.append(graph, summary);
+      // Keep focusable SVG controls beside the row button, aligned with its graph spacer.
+      const spacer = el('span', 'graph-space');
+      spacer.style.width = graphWidth + 'px';
+      content.append(spacer, summary);
       const author = el('span', 'commit-author', commit.author);
       author.title = commit.author;
       title.title = title.textContent;
       main.append(content, author, date);
-      row.append(main);
+      row.append(main, graph);
       nextRows.set(index, row);
       fragment.append(row);
     }
@@ -611,6 +803,7 @@
   }
 
   commitList.addEventListener('scroll', () => {
+    jumpTip.hidden = true;
     if (!scrollFrame) scrollFrame = requestAnimationFrame(() => { scrollFrame = 0; renderVisibleCommits(); checkBottom(true); });
   });
   new ResizeObserver(() => { renderVisibleCommits(); checkBottom(); }).observe(commitList);
@@ -705,6 +898,7 @@
   }
 
   function renderSignature(meta, detail) {
+    clear(meta);
     if (signedCommit(detail)) {
       const { status, signer, key } = detail.signature;
       const labels = {
@@ -723,6 +917,42 @@
     }
   }
 
+  const detailSash = el('div', 'details-sash');
+  detailSash.tabIndex = 0;
+  detailSash.setAttribute('role', 'separator');
+  detailSash.setAttribute('aria-orientation', 'horizontal');
+  detailSash.setAttribute('aria-label', t('Resize changed files'));
+  detailSash.setAttribute('aria-valuemin', '15');
+  detailSash.setAttribute('aria-valuemax', '85');
+  let filesPercent;
+  function splitDetails(value, save = true) {
+    filesPercent = Math.max(15, Math.min(85, Math.round(value)));
+    detailsPanel.style.gridTemplateRows = `${filesPercent}fr 5px ${100 - filesPercent}fr`;
+    detailSash.setAttribute('aria-valuenow', String(filesPercent));
+    if (save) vscode.setState({ ...vscode.getState(), filesPercent });
+  }
+  splitDetails(vscode.getState?.()?.filesPercent ?? 55, false);
+  detailSash.addEventListener('pointerdown', event => {
+    if (event.button !== 0) return;
+    detailSash.setPointerCapture(event.pointerId);
+    detailSash.classList.add('dragging');
+    event.preventDefault();
+  });
+  detailSash.addEventListener('pointermove', event => {
+    if (!detailSash.hasPointerCapture(event.pointerId)) return;
+    const { top, height } = detailsPanel.getBoundingClientRect();
+    splitDetails(100 * (event.clientY - top - 2.5) / (height - 5), false);
+  });
+  detailSash.addEventListener('lostpointercapture', () => {
+    detailSash.classList.remove('dragging');
+    splitDetails(filesPercent);
+  });
+  detailSash.addEventListener('keydown', event => {
+    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+    event.preventDefault();
+    splitDetails(filesPercent + (event.key === 'ArrowUp' ? -5 : 5));
+  });
+
   function renderDetails() {
     clear(detailsPanel);
     detailsPanel.hidden = detailsSplitter.hidden = selectedHashes.length === 0;
@@ -733,16 +963,22 @@
     const close = button('', t('Close commit details (Esc)'), clearSelection, 'details-close');
     close.setAttribute('aria-label', t('Close commit details'));
     close.append(icon('close'));
-    heading.append(el('h2', 'details-title', subject), close);
-    detailsPanel.append(heading);
+    const list = Array.isArray(detail?.files) ? detail.files : [];
+    const total = detail?.total ?? list.length;
+    const top = el('div', 'details-files');
+    const content = el('div', 'files-content');
+    const info = el('div', 'details-content');
+    heading.append(el('h2', 'files-heading', detail ? t('CHANGED FILES · {count}', { count: total }) : subject), close);
+    top.append(heading);
+    detailsPanel.append(top, detailSash, info);
     if (state.compare) {
       const comparison = el('div', 'comparison', t('Comparing with {hash}', { hash: state.compare.slice(0, 12) }));
       comparison.append(button(t('Clear comparison'), '', () => setCompare(null), 'text-button'));
-      detailsPanel.append(comparison);
+      top.append(comparison);
     }
     if (!detail) return;
-    const content = el('div', 'details-content');
-    content.append(el('div', 'detail-hash', detail.hash));
+    top.append(content);
+    info.append(el('div', 'detail-hash', detail.hash));
     const meta = el('div', 'metadata');
     const field = (label, value) => {
       if (value) meta.append(el('span', 'meta-label', t(label)), el('span', 'meta-value', value));
@@ -752,27 +988,31 @@
     const committer = detail.committer;
     if (committer) {
       const otherDate = Date.parse(committer.date) !== Date.parse(detail.date);
-      if (committer.name !== detail.author || committer.email !== detail.email || otherDate) {
-        field('Committer', [person(committer.name, committer.email), otherDate && displayDate(committer.date)].filter(Boolean).join(' · '));
-      }
+      field('Committer', [person(committer.name, committer.email), otherDate && displayDate(committer.date)].filter(Boolean).join(' · '));
     }
     field('Date', displayDate(detail.date));
+    if (detail.parents?.length) {
+      const parents = el('span', 'meta-value parent-links');
+      for (const hash of detail.parents) {
+        parents.append(button(hash, t('Jump to {hash}', { hash }), () => scrollToCommit(hash), 'text-button parent-link'));
+      }
+      meta.append(el('span', 'meta-label', t('Parents')), parents);
+    }
     field('Refs', (Array.isArray(detail.refs) ? detail.refs : []).join(', '));
-    renderSignature(meta, detail);
+    const signatureBox = el('div', 'commit-signature');
+    renderSignature(signatureBox, detail);
     const tagBox = el('div', 'tag-signatures');
     renderTagSignatures(tagBox, detail);
-    meta.append(tagBox);
-    content.append(meta);
+    meta.append(signatureBox, tagBox);
+    info.append(meta);
+    info.append(el('h2', 'details-title', subject));
     // Drop blank lines around the body, but keep the indentation of its first line.
     const body = (detail.message || '').split('\n').slice(1).join('\n').replace(/^(?:[ \t\r]*\n)+/, '').trimEnd();
-    if (body) content.append(el('pre', 'message-body', body));
-    const list = Array.isArray(detail.files) ? detail.files : [];
+    if (body) info.append(el('pre', 'message-body', body));
     const files = detail.expanded ? list : list.slice(0, 1000);
     if (state.compare && files.length) {
       content.append(button(t('Open multi-file diff'), t('Show all changes'), () => send({ type: 'multiDiff', hash: detail.hash, compare: state.compare }), 'text-button multi-diff'));
     }
-    const total = detail.total || list.length;
-    if (files.length) content.append(el('div', 'files-heading', t('CHANGED FILES · {count}', { count: total })));
     if (total > files.length) {
       const banner = el('div', 'file-page', t('Showing {count} of {total} files', {
         count: files.length.toLocaleString(), total: total.toLocaleString()
@@ -813,7 +1053,6 @@
       }
     }
     const rows = renderFolder(pathTree(files), content);
-    detailsPanel.append(content);
     function drawBatch() {
       if (content.isConnected === false) return;
       const batch = files.length > 1000 ? 250 : files.length + 1;
@@ -823,18 +1062,34 @@
     drawBatch();
   }
 
+  let frameReported = false;
   window.addEventListener('message', (event) => {
     const message = event.data;
     if (!message || typeof message !== 'object') return;
     if (message.request !== undefined && message.request !== detailRequest) return;
     if (message.type === 'treeIndent') return document.documentElement.style.setProperty('--idea-tree-indent', message.indent + 'px');
+    if (message.type === 'jumpProgress' || message.type === 'jumpCancelled' || message.type === 'jumpError') {
+      if (message.jumpId !== pendingJump?.jumpId) return;
+      if (message.type === 'jumpProgress') return jumpProgress(message.count);
+      endJump();
+      if (message.type === 'jumpError') showError(message.message);
+      return;
+    }
     if (message.type === 'pageError') {
       pageStatus.hidden = true;
       retry.hidden = false;
       retry.title = message.message;
       return;
     }
+    if (message.type === 'refList') {
+      state.refs = message.refs;
+      return renderRefs();
+    }
+    if (message.type === 'graphConfig') return setEdgeMode(message.collapseLongEdges);
     if (message.type === 'init') {
+      setEdgeMode(message.collapseLongEdges !== false);
+      if (message.refs) state.refs = message.refs;
+      selectedSidebarRef = undefined;
       for (const [key, placeholder] of filterDefinitions) {
         filterInputs[key].placeholder = t(placeholder);
         filterInputs[key].setAttribute('aria-label', t(placeholder));
@@ -844,13 +1099,24 @@
         }
       }
       renderRefs(); renderCommits(); renderDetails();
+    } else if (message.type === 'preview') {
+      state.commits = message.commits;
+      prepareGraph();
+      renderCommits();
+      if (message.debug && !frameReported) {
+        frameReported = true;
+        requestAnimationFrame(() => requestAnimationFrame(() => send({ type: 'firstFrame' })));
+      }
     } else if (message.type === 'state' && message.state) {
       pageStatus.hidden = retry.hidden = true;
       const incoming = message.state;
+      const destination = pendingJump && incoming.jumpId === pendingJump.jumpId ? incoming.jumpHash : undefined;
+      if (incoming.jumpId !== undefined && !destination) return;
+      endJump();
       state.bisectActive = Boolean(incoming.bisectActive);
       state.commits = Array.isArray(incoming.commits) ? incoming.commits : [];
       if (incoming.filters && (incoming.filters.branch || '') !== (state.filters.branch || '')) resetSelection();
-      const loadedHashes = new Set(state.commits.map(commit => commit.hash));
+      const loadedHashes = prepareGraph();
       selectedHashes = selectedHashes.filter(hash => loadedHashes.has(hash) || incoming.selection?.includes(hash));
       if (!selectedHashes.length) resetSelection();
       const active = selectedHashes.includes(state.selected) ? state.selected : selectedHashes[0];
@@ -858,7 +1124,6 @@
       const selectionChanged = active && (active !== state.selected || compare !== state.compare);
       state.compare = compare;
       if (!loadedHashes.has(selectionAnchor)) selectionAnchor = active || null;
-      prepareGraph();
       if (incoming.refs) {
         state.refs = incoming.refs;
         state.branch = incoming.branch || '';
@@ -875,6 +1140,7 @@
       showError(incoming.error);
       if (incoming.refs) renderRefs();
       else highlightRef();
+      if (destination && loadedHashes.has(destination)) return scrollToCommit(destination);
       if (incoming.focusHash && loadedHashes.has(incoming.focusHash)) {
         const hash = incoming.focusHash;
         selectedHashes = [hash];
@@ -905,8 +1171,10 @@
       renderDetails();
     } else if (message.type === 'commitSignature' && state.details && message.hash === state.selected) {
       state.details.signature = message.signature;
-      const meta = detailsPanel.querySelector('.metadata');
-      if (meta) renderSignature(meta, state.details);
+      const box = detailsPanel.querySelector('.commit-signature');
+      if (box) renderSignature(box, state.details);
+      const tags = detailsPanel.querySelector('.tag-signatures');
+      if (tags?.firstChild) tags.firstChild.textContent = signedCommit(state.details) ? '' : t('Signature');
     } else if (message.type === 'tagSignatures' && state.details && message.hash === state.details.hash) {
       state.details.verifyingTags = false;
       state.details.tags = message.tags;

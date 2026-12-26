@@ -13,6 +13,12 @@ import { pullWithSettings } from './updateProject';
 import { isRecord, isRepositoryPath } from './validation';
 import { lstat } from 'node:fs/promises';
 
+type Repository = GitRepository | { rootUri: vscode.Uri; state: Pick<GitRepository['state'], 'HEAD'> };
+
+function hasGitState(repo: Repository): repo is GitRepository {
+  return 'indexChanges' in repo.state;
+}
+
 function isAdded(row: ChangeRow) {
   return row.status === 'A' || row.status === '?';
 }
@@ -21,7 +27,7 @@ function diffTitle(row: ChangeRow) {
   return row.path + (row.staged ? ' (HEAD ↔ Index)' : ' (Working Tree)');
 }
 
-async function diffResources(repo: GitRepository, git: GitService, selected: ChangeRow[]) {
+async function diffResources(repo: Repository, git: GitService, selected: ChangeRow[]) {
   const api = await getGitApi();
   if (!api) throw new Error('Git is unavailable.');
   const needsHead = selected.some(row => (row.staged && !isAdded(row)) || row.status === 'U');
@@ -57,8 +63,8 @@ export function registerCommitViews(context: vscode.ExtensionContext, refresh: (
   let history: AbortController | undefined;
   const listeners: vscode.Disposable[] = [];
   const drafts = new Map<string, CommitDraft>();
-  let repositories: GitRepository[] = [];
-  let active: GitRepository | undefined;
+  let repositories: Repository[] = [];
+  let active: Repository | undefined;
   let listener: vscode.Disposable | undefined;
   let isLoading = false;
   const treeContext = 'ideaGitGraph.changesPlusTreeView';
@@ -83,69 +89,107 @@ export function registerCommitViews(context: vscode.ExtensionContext, refresh: (
     return tree ? [...rows].sort(compareChangePaths) : rows;
   }
 
-  function publish(includeMessage = false) {
-    const root = active?.rootUri.fsPath ?? '';
-    const draft = active && draftFor(root);
-    const head = active?.state.HEAD;
+  const visible = new Map<string, string>();
+  const pending = new Set<string>();
+  let diagnosticsTimer: ReturnType<typeof setTimeout> | undefined;
+  let scan: AbortController | undefined;
+
+  function problems(path: string) {
+    let errors = 0, warnings = 0;
+    for (const diagnostic of vscode.languages.getDiagnostics(vscode.Uri.file(path))) {
+      if (diagnostic.severity === vscode.DiagnosticSeverity.Error) errors++;
+      if (diagnostic.severity === vscode.DiagnosticSeverity.Warning) warnings++;
+    }
+    return { severity: errors ? 2 : warnings ? 1 : 0, problems: errors + warnings };
+  }
+
+  function resetDiagnostics() {
+    clearTimeout(diagnosticsTimer);
+    visible.clear();
+    pending.clear();
+  }
+
+  function fileState(root: string) {
+    resetDiagnostics();
     const folders = new Map<string, { icon?: string; severity: number }>();
+    const badges = new Map<string, ReturnType<typeof problems>>();
     const files = displayRows().map(row => {
       const parts = row.path.split('/');
       const icon = theme?.icon(parts.pop()!);
-      const diagnostics = active?.rootUri.scheme === 'file'
-        ? vscode.languages.getDiagnostics(vscode.Uri.file(join(root, row.path))) : [];
-      let errors = 0, warnings = 0;
-      for (const diagnostic of diagnostics) {
-        if (diagnostic.severity === vscode.DiagnosticSeverity.Error) errors++;
-        if (diagnostic.severity === vscode.DiagnosticSeverity.Warning) warnings++;
-      }
-      const severity = errors ? 2 : warnings ? 1 : 0;
+      const path = join(root, row.path);
+      visible.set(path, row.path);
+      const badge = badges.get(path) ?? problems(path);
+      badges.set(path, badge);
       let key = String(row.staged);
       if (tree) for (const part of parts) {
         key += '/' + part;
         const folder = folders.get(key) ?? { icon: theme?.icon(part, true), severity: 0 };
-        folder.severity = Math.max(folder.severity, severity);
+        folder.severity = Math.max(folder.severity, badge.severity);
         folders.set(key, folder);
       }
-      return { ...row, icon, severity, problems: errors + warnings };
+      return { ...row, icon, ...badge };
     });
+    return { files, folders: Object.fromEntries(folders) };
+  }
+
+  function publish(includeMessage = false, includeFiles = false) {
+    const root = active?.rootUri.fsPath ?? '';
+    const draft = active && draftFor(root);
+    const head = active?.state.HEAD;
     const state = {
-      root, isLoading, tree, branch: head?.name, upstream: !!head?.upstream, ahead: head?.ahead ?? 0, behind: head?.behind ?? 0,
+      type: 'updateState', root, isLoading, tree, branch: head?.name, upstream: !!head?.upstream, ahead: head?.ahead ?? 0, behind: head?.behind ?? 0,
       repositories: repositories.map(repo => repo.rootUri.fsPath),
-      options: draft?.options, files, folders: Object.fromEntries(folders),
+      options: draft?.options, ...(includeFiles && fileState(root)),
       message: includeMessage ? draft?.message : undefined
     };
     void view?.webview.postMessage(state);
   }
 
-  function reload() {
+  async function reload(full = false) {
     clearTimeout(timer);
     if (!view || disposed) return;
-    rows = active ? repositoryRows(active) : [];
-    publish();
+    const repo = active;
+    let next: ChangeRow[] = [];
+    if (repo && hasGitState(repo)) next = repositoryRows(repo);
+    else if (repo) {
+      scan?.abort();
+      scan = new AbortController();
+      const { signal } = scan;
+      next = changeRows(await new GitService(repo.rootUri.fsPath).status(true, signal));
+      if (signal.aborted || repo !== active) return;
+    }
+    const changed = full || rows.length !== next.length || next.some((row, i) => {
+      const old = rows[i];
+      return row.path !== old.path || row.oldPath !== old.oldPath || row.status !== old.status || row.staged !== old.staged;
+    });
+    rows = next;
+    publish(full, changed);
   }
 
-  async function runOperation(repo: GitRepository, operation?: () => Promise<void>) {
+  async function runOperation(repo: Repository, operation?: () => Promise<void>) {
     if (isLoading) return;
     isLoading = true;
     try {
       publish();
       if (operation) await operation();
     } finally {
-      try { await refresh(repo); }
+      try { if (hasGitState(repo)) await refresh(repo); }
       finally {
         isLoading = false;
-        reload();
+        await reload();
       }
     }
   }
 
   function schedule() {
     clearTimeout(timer);
-    timer = setTimeout(reload, 150);
+    timer = setTimeout(() => { void reload().catch(report); }, active && hasGitState(active) ? 0 : 150);
   }
 
   function detach() {
     clearTimeout(timer);
+    resetDiagnostics();
+    scan?.abort();
     history?.abort();
     listener?.dispose();
     listener = history = timer = undefined;
@@ -168,16 +212,18 @@ export function registerCommitViews(context: vscode.ExtensionContext, refresh: (
     }
   }
 
-  async function select(repo?: GitRepository) {
+  async function select(repo?: Repository) {
     if (active === repo) { publish(); return; }
     listener?.dispose();
     active = repo;
+    rows = [];
     history?.abort();
     clearTimeout(timer);
-    rows = repo ? repositoryRows(repo) : [];
+    scan?.abort();
+    resetDiagnostics();
     let head = repo?.state.HEAD?.commit;
     let branch = repo?.state.HEAD?.name;
-    listener = repo?.state.onDidChange(() => {
+    listener = repo && hasGitState(repo) ? repo.state.onDidChange(() => {
       const next = repo.state.HEAD;
       if (next?.commit !== head || next?.name !== branch) {
         history?.abort();
@@ -185,9 +231,9 @@ export function registerCommitViews(context: vscode.ExtensionContext, refresh: (
         branch = next?.name;
       }
       schedule();
-    });
-    publish(true);
-    if (!repo) return;
+    }) : undefined;
+    await reload(true);
+    if (!repo || repo !== active) return;
     const draft = draftFor(repo.rootUri.fsPath);
     if (draft.options.amend && !draft.message.trim()) {
       const git = new GitService(repo.rootUri.fsPath);
@@ -202,8 +248,21 @@ export function registerCommitViews(context: vscode.ExtensionContext, refresh: (
   };
   async function start() {
     const current = view;
-    const api = await getGitApi();
-    if (!api || disposed || view !== current) return;
+    const api = await getGitApi().catch(() => undefined);
+    if (disposed || view !== current) return;
+    if (!api) {
+      const folders = (vscode.workspace.workspaceFolders ?? []).filter(f => f.uri.scheme === 'file');
+      const roots = await Promise.all(folders.map(f => lstat(join(f.uri.fsPath, '.git')).then(() => f.uri, () => undefined)));
+      if (disposed || view !== current) return;
+      repositories = roots.flatMap(rootUri => rootUri ? [{ rootUri, state: {} }] : []);
+      if (!repositories.length) return publish(true, true);
+      const watcher = vscode.workspace.createFileSystemWatcher('**/*');
+      const changed = (uri: vscode.Uri) => {
+        if (active && vscode.workspace.getWorkspaceFolder(uri)?.uri.fsPath === active.rootUri.fsPath) schedule();
+      };
+      listeners.push(watcher, watcher.onDidChange(changed), watcher.onDidCreate(changed), watcher.onDidDelete(changed));
+      return select(repositories[0]);
+    }
     const update = () => {
       repositories = api.repositories.filter(repo => repo.rootUri.scheme === 'file');
       const uri = vscode.window.activeTextEditor?.document.uri;
@@ -216,9 +275,9 @@ export function registerCommitViews(context: vscode.ExtensionContext, refresh: (
     await update();
   }
 
-  async function branchAction(repo: GitRepository, git: GitService, branch: string, action: 'publish' | 'sync' | 'push' | 'pull') {
+  async function branchAction(repo: Repository, git: GitService, branch: string, action: 'publish' | 'sync' | 'push' | 'pull') {
     const head = repo.state.HEAD;
-    if (!head?.name || head.name !== branch || repositoryRows(repo).length || draftFor(git.repository).options.amend) return;
+    if (!hasGitState(repo) || !head?.name || head.name !== branch || repositoryRows(repo).length || draftFor(git.repository).options.amend) return;
     if (action === 'publish' ? head.upstream : !head.upstream || (!head.ahead && !head.behind)) return;
     return runOperation(repo, async () => {
       if (action === 'publish') {
@@ -237,7 +296,7 @@ export function registerCommitViews(context: vscode.ExtensionContext, refresh: (
     });
   }
 
-  async function commit(repo: GitRepository, draft: CommitDraft, git: GitService, action: 'commit' | 'push' | 'sync') {
+  async function commit(repo: Repository, draft: CommitDraft, git: GitService, action: 'commit' | 'push' | 'sync') {
     const staged = rows.filter(row => row.staged);
     const messageOnly = !rows.length;
     if (rows.some(row => row.status === 'U')) throw new Error('Resolve conflicts before committing.');
@@ -284,10 +343,10 @@ export function registerCommitViews(context: vscode.ExtensionContext, refresh: (
       }
       if (active === repo) rows = [];
       await draft.committed();
-      publish(true);
+      publish(true, true);
       if (action === 'sync') {
         try {
-          await repo.status();
+          if (hasGitState(repo)) await repo.status();
           await vscode.commands.executeCommand('git.sync', repo.rootUri);
         } catch (error) { throw new Error('Commit succeeded, but sync failed. ' + errorMessage(error)); }
       } else if (target) {
@@ -297,7 +356,13 @@ export function registerCommitViews(context: vscode.ExtensionContext, refresh: (
     });
   }
 
-  async function checkDiscard(repo: GitRepository, paths: string[]) {
+  async function confirmedRows(repo: Repository, git: GitService) {
+    if (!hasGitState(repo)) return changeRows(await git.status());
+    await repo.status();
+    return repositoryRows(repo);
+  }
+
+  async function checkDiscard(repo: Repository, paths: string[]) {
     for (const path of paths) {
       const file = vscode.Uri.joinPath(repo.rootUri, path);
       if (vscode.workspace.textDocuments.some(doc => doc.isDirty && doc.uri.fsPath === file.fsPath))
@@ -307,7 +372,7 @@ export function registerCommitViews(context: vscode.ExtensionContext, refresh: (
     }
   }
 
-  async function bulkAction(repo: GitRepository, git: GitService, action: BulkAction, folder: string) {
+  async function bulkAction(repo: Repository, git: GitService, action: BulkAction, folder: string) {
     const inScope = (row: ChangeRow) => row.staged === (action === 'unstage')
       && (!folder || row.path.startsWith(folder + '/'));
     const selected = rows.filter(inScope);
@@ -326,7 +391,7 @@ export function registerCommitViews(context: vscode.ExtensionContext, refresh: (
       if (repo !== active || disposed || !vscode.workspace.isTrusted) return;
 
       // A folder pathspec also matches files created while the dialog was open.
-      const current = changeRows(await git.status()).filter(inScope);
+      const current = (await confirmedRows(repo, git)).filter(inScope);
       const expected = new Map(selected.map(row => [row.path, row.status]));
       if (current.length !== selected.length || current.some(row => expected.get(row.path) !== row.status))
         throw new Error('The file list changed. Refresh and retry.');
@@ -342,7 +407,7 @@ export function registerCommitViews(context: vscode.ExtensionContext, refresh: (
     });
   }
 
-  async function openChanges(repo: GitRepository, git: GitService, staged: boolean) {
+  async function openChanges(repo: Repository, git: GitService, staged: boolean) {
     const selected = rows.filter(row => row.staged === staged);
     if (!selected.length) return;
     const resources = await diffResources(repo, git, selected);
@@ -356,10 +421,11 @@ export function registerCommitViews(context: vscode.ExtensionContext, refresh: (
     }
   }
 
-  async function fileAction(repo: GitRepository, git: GitService, row: ChangeRow, action: string) {
+  async function fileAction(repo: Repository, git: GitService, row: ChangeRow, action: string) {
+    if (action === 'open' && row.status !== 'D') return vscode.window.showTextDocument(vscode.Uri.joinPath(repo.rootUri, row.path));
     if (action === 'diff' || action === 'open') {
-      const [[uri, before, after]] = await diffResources(repo, git, [row]);
-      if (action === 'open') return vscode.window.showTextDocument(row.status === 'D' ? before : uri);
+      const [[, before, after]] = await diffResources(repo, git, [row]);
+      if (action === 'open') return vscode.window.showTextDocument(before);
       return vscode.commands.executeCommand('vscode.diff', before, after, diffTitle(row));
     }
     const paths = changePaths([row]);
@@ -375,7 +441,7 @@ export function registerCommitViews(context: vscode.ExtensionContext, refresh: (
     return runOperation(repo, async () => {
       if (await vscode.window.showWarningMessage(label + ' — ' + row.path + '?', { modal:true, detail }, label) !== label) return;
       if (repo !== active) return;
-      const changes = changeRows(await git.status());
+      const changes = await confirmedRows(repo, git);
       if (row.oldPath && changes.some(item => item.path === row.oldPath))
         throw new Error('Move the recreated original file before rolling back this rename.');
       if (row.staged && changes.some(item => item.path === row.path && !item.staged))
@@ -397,8 +463,7 @@ export function registerCommitViews(context: vscode.ExtensionContext, refresh: (
     if (disposed || !view || !vscode.workspace.isTrusted || !isRecord(msg) || typeof msg.type !== 'string') return;
     if (msg.type === 'ready') {
       if (!started) await (started = start());
-      else { await started; reload(); }
-      publish(true);
+      else { await started; await reload(true); }
       return;
     }
     const repo = active;
@@ -461,7 +526,7 @@ export function registerCommitViews(context: vscode.ExtensionContext, refresh: (
   for (const [command, value] of [['changesPlusTree', true], ['changesPlusList', false]] as const) {
     context.subscriptions.push(vscode.commands.registerCommand('ideaGitGraph.' + command, async () => {
       tree = value;
-      publish();
+      publish(false, true);
       await vscode.commands.executeCommand('setContext', treeContext, tree);
       await context.workspaceState.update(treeKey, tree);
     }));
@@ -485,7 +550,7 @@ export function registerCommitViews(context: vscode.ExtensionContext, refresh: (
         if (version !== themeVersion) return;
         theme = next;
         current.webview.options = { enableScripts: true, localResourceRoots: next ? [icons, next.root] : [icons] };
-        publish();
+        if (active) publish(false, true);
       }
       syncTreeIndent(current.webview, listeners);
       void loadTheme();
@@ -493,9 +558,19 @@ export function registerCommitViews(context: vscode.ExtensionContext, refresh: (
         if (event.affectsConfiguration('workbench.iconTheme')) void loadTheme();
       }), vscode.languages.onDidChangeDiagnostics(event => {
         if (!active) return;
-        const paths = new Set(event.uris.map(uri => uri.fsPath));
-        const root = active.rootUri.fsPath;
-        if (rows.some(row => paths.has(join(root, row.path)))) publish();
+        let relevant = false;
+        for (const uri of event.uris) {
+          if (uri.scheme !== 'file' || !visible.has(uri.fsPath)) continue;
+          pending.add(uri.fsPath);
+          relevant = true;
+        }
+        if (!relevant) return;
+        clearTimeout(diagnosticsTimer);
+        diagnosticsTimer = setTimeout(() => {
+          const badges = Array.from(pending, path => ({ path: visible.get(path), ...problems(path) }));
+          pending.clear();
+          void current.webview.postMessage({ type: 'updateState', root: active?.rootUri.fsPath, badges });
+        }, 150);
       }));
       listeners.push(current.webview.onDidReceiveMessage(msg => receive(msg).catch(report)),
         current.onDidDispose(() => { if (view === current) detach(); }));

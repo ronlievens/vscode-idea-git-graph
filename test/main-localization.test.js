@@ -170,6 +170,30 @@ test('scrolling reuses overlapping graph rows and drops offscreen rows', () => {
   assert.ok(after.length < commits.length);
 });
 
+test('startup paints commits before refs and bounds large sidebar groups', () => {
+  const { send, all, byClass } = setup();
+  const commits = [{ hash: 'abc', parents: [], subject: 'preview' }];
+  send({ type: 'preview', commits });
+  assert.ok(byClass('commit-row'));
+  const tags = Array.from({ length: 101 }, (_, i) => 'v' + i);
+  send({ type: 'state', state: { commits, refs: { tags } } });
+  const rows = () => all().filter(node => node.classList.contains('ref-row'));
+  assert.equal(rows().length, 100);
+  all().find(node => node.textContent === 'Show all (101)').events.click();
+  assert.equal(rows().length, 101);
+});
+
+test('remote previews expand independently and include unfetched remotes', () => {
+  const { send, all } = setup();
+  const remote = ['origin', 'upstream'].flatMap(name => Array.from({ length: 60 }, (_, i) => name + '/team/b' + i));
+  send({ type: 'refList', refs: { remote, emptyRemotes: ['empty'] } });
+  const rows = () => all().filter(node => node.classList.contains('ref-row'));
+  assert.equal(rows().length, 100);
+  assert.ok(all().some(node => node.textContent === 'empty'));
+  all().find(node => node.textContent === 'Show all (60)').events.click();
+  assert.equal(rows().length, 110);
+});
+
 test('large ref searches cancel the preceding timer', () => {
   const timers = new Set();
   const { send, byClass, all } = setup({
@@ -331,11 +355,12 @@ test('a 20-parent merge keeps compact lanes inside the message column', () => {
   ] } });
   const row = byClass('commit-main');
   assert.deepEqual(row.children.map(child => child.className), ['commit-content', 'commit-author', 'commit-date']);
-  const [graph, summary] = row.firstChild.children;
+  const graph = byClass('commit-row').children[1];
+  const summary = byClass('commit-summary');
   assert.equal(summary.firstChild.textContent, subject);
   assert.equal(graph.attributes.viewBox, undefined);
   assert.equal(graph.children.filter(child => child.tag === 'path').length, 20);
-  assert.equal(Number(graph.attributes.width), 20 * 11 + 5);
+  assert.equal(Number(graph.attributes.width), 19 * 15 + 16);
 });
 
 test('details and splitter follow selection, branch filters and Escape without losing the resized width', () => {
@@ -359,11 +384,12 @@ test('details and splitter follow selection, branch filters and Escape without l
   hidden(false);
   assert.ok(byClass('comparison'));
   byClass('ref-name').events.click({});
+  hidden(false);
+  send({ type: 'state', state: { ...state, filters: { branch: 'main' } } });
   hidden(true);
   send({ type: 'details', details: { hash: 'a', message: 'late' } });
   hidden(true);
   assert.equal(panel.children.length, 0);
-  send({ type: 'state', state: { ...state, filters: { branch: 'main' } } });
   click(1);
   hidden(false);
   assert.equal(layout.style['--details-width'], '350px');
@@ -391,7 +417,31 @@ test('filtering a comparison down to one commit requests its own details', () =>
   assert.equal(byClass('details').hidden, true);
 });
 
-test('close button shares the subject header and dismisses single commits and comparisons', () => {
+test('details split persists drag and keyboard changes alongside other webview state', () => {
+  let saved = { filesPercent: 40, other: true };
+  const { send, byClass, all } = setup({ setTimeout, clearTimeout, acquireVsCodeApi: () => ({
+    postMessage() {}, getState: () => saved, setState: value => { saved = value; }
+  }) });
+  send({ type: 'state', state: { commits: [{ hash: 'a', parents: [] }] } });
+  byClass('commit-main').events.click({});
+  send({ type: 'details', details: { hash: 'a', parents: ['p1', 'p2'], message: 'Title' } });
+  const panel = byClass('details');
+  const sash = byClass('details-sash');
+  assert.deepEqual(panel.children.map(n => n.className), ['details-files', 'details-sash', 'details-content']);
+  assert.deepEqual(all(panel.children[2]).filter(n => n.classList.contains('parent-link')).map(n => n.textContent), ['p1', 'p2']);
+  assert.equal(sash.attributes['aria-valuenow'], '40');
+  panel.getBoundingClientRect = () => ({ top: 10, height: 405 });
+  sash.setPointerCapture = id => { sash.hasPointerCapture = pointer => pointer === id; };
+  sash.events.pointerdown({ button: 0, pointerId: 1, preventDefault() {} });
+  sash.events.pointermove({ pointerId: 1, clientY: 252.5 });
+  sash.events.lostpointercapture();
+  assert.equal(saved.filesPercent, 60);
+  sash.events.keydown({ key: 'ArrowUp', preventDefault() {} });
+  assert.equal(saved.filesPercent, 55);
+  assert.equal(saved.other, true);
+});
+
+test('close button shares the files header and dismisses single commits and comparisons', () => {
   const { send, byClass, all, messages } = setup();
   send({ type: 'state', state: { commits: ['a', 'b'].map(hash => ({ hash, parents: [] })) } });
   for (const compare of [false, true]) {
@@ -401,9 +451,11 @@ test('close button shares the subject header and dismisses single commits and co
     send({ type: 'details', details: { hash: 'a', message: 'Subject\nBody', files: [] } });
     if (compare) assert.equal(byClass('comparison').firstChild.textContent, 'Clear comparison');
     const heading = byClass('details-heading');
-    assert.equal(byClass('details').firstChild, heading);
+    assert.equal(byClass('details-files').firstChild, heading);
     assert.equal(heading.firstChild.tag, 'h2');
-    assert.equal(heading.firstChild.textContent, 'Subject');
+    assert.deepEqual(byClass('details-content').children.map(node => node.className),
+      ['detail-hash', 'metadata', 'details-title', 'message-body']);
+    assert.equal(byClass('details-title').textContent, 'Subject');
     const close = byClass('details-close');
     assert.equal(close.title, 'Close commit details (Esc)');
     assert.equal(close.attributes['aria-label'], 'Close commit details');
@@ -432,6 +484,44 @@ test('Escape respects editing and open controls, then dismisses from the webview
   body.querySelector = () => null;
   window.keydown({ ...escape, preventDefault() {} });
   assert.equal(byClass('details').hidden, true);
+});
+
+test('sidebar selection keeps subsequent log queries on all branches', () => {
+  const { send, messages, byClass } = setup();
+  send({ type: 'init' });
+  send({ type: 'state', state: { refs: { local: ['topic'] }, filters: { branch: '' } } });
+  messages.length = 0;
+  byClass('ref-name').events.click({ detail: 1 });
+  assert.ok(byClass('ref-row').classList.contains('selected'));
+  assert.equal(messages.length, 0);
+  byClass('search-toggle').events.click({});
+  assert.equal(messages.at(-1).type, 'filter');
+  assert.equal(messages.at(-1).filters.branch, '');
+});
+
+test('sidebar clicks preserve the branch chosen in the top filter bar', () => {
+  const { send, all, messages, byClass } = setup();
+  const refs = { local: ['main'], remote: ['origin/main'], tags: ['v1'] };
+  const rows = () => all().filter(node => node.classList.contains('ref-row'));
+  send({ type: 'init' });
+  send({ type: 'state', state: { refs, filters: { branch: 'main' } } });
+  messages.length = 0;
+  for (const row of rows()) {
+    row.children[0].events.click({ detail: 1 });
+    assert.ok(row.classList.contains('selected'));
+    assert.equal(rows().filter(r => r.classList.contains('selected')).length, 1);
+  }
+  assert.equal(messages.length, 0);
+  assert.equal(byClass('filter-picker').children[0].textContent, 'main');
+  byClass('search-toggle').events.click({});
+  assert.equal(messages.at(-1).filters.branch, 'main');
+  byClass('filter-picker').events.click();
+  assert.equal(messages.at(-1).type, 'pickFilter');
+  assert.equal(messages.at(-1).filter, 'branch');
+  send({ type: 'state', state: { filters: { branch: '' } } });
+  byClass('search-toggle').events.click({});
+  assert.equal(messages.at(-1).filters.branch, '');
+  assert.ok(rows()[2].classList.contains('selected'));
 });
 
 test('double-click and inline checkout preserve the full sidebar name and ref kind', () => {
@@ -487,6 +577,186 @@ test('bisect marks, context menus and focused result follow graph state', () => 
   assert.equal(JSON.parse(byClass('commit-row').attributes['data-vscode-context']).bisectActive, false);
 });
 
+test('toolbar and live settings switch long edges without requesting history', () => {
+  const { send, all, byClass, messages, window } = setup();
+  const commits = Array.from({ length: 18 }, (_, i) => ({ hash: String(i), parents: i ? [] : ['17'] }));
+  const graphs = () => all().filter(node => node.attributes.class === 'graph');
+  const arrows = () => all().filter(node => node.attributes.class === 'graph-jump-target');
+  const toggle = byClass('presentation-option');
+  const eye = byClass('presentation-button');
+  const menu = byClass('presentation-menu');
+  let focused;
+  eye.focus = () => { focused = eye; };
+  toggle.focus = () => { focused = toggle; };
+  eye.contains = node => all(eye).includes(node);
+  menu.contains = node => all(menu).includes(node);
+  assert.equal(toggle.attributes['aria-checked'], 'true');
+  assert.equal(menu.hidden, true);
+  eye.events.click();
+  assert.equal(menu.hidden, false);
+  assert.equal(focused, toggle);
+  window.keydown({ key: 'Escape', preventDefault() {} });
+  assert.equal(menu.hidden, true);
+  assert.equal(focused, eye);
+  eye.events.click();
+  window.pointerdown({ target: byClass('commit-list') });
+  assert.equal(menu.hidden, true);
+  send({ type: 'init', collapseLongEdges: false });
+  send({ type: 'state', state: { commits } });
+  messages.length = 0;
+  assert.equal(toggle.attributes['aria-checked'], 'false');
+  assert.equal(arrows().length, 0);
+  assert.equal(graphs()[0].firstChild.attributes.d, 'M 8 16 v 16');
+  for (const graph of graphs().slice(1, -1)) assert.equal(graph.firstChild.attributes.d, 'M 8 0 V 32');
+  assert.equal(graphs()[17].firstChild.attributes.d, 'M 8 0 V 16');
+  eye.events.click();
+  toggle.events.click();
+  assert.equal(menu.hidden, true);
+  assert.deepEqual({ ...messages.pop() }, { type: 'setCollapseLongEdges', collapseLongEdges: true });
+  assert.equal(toggle.attributes['aria-checked'], 'true');
+  assert.equal(arrows().length, 2);
+  assert.equal(graphs()[1].firstChild.tag, 'circle');
+  send({ type: 'graphConfig', collapseLongEdges: false });
+  assert.equal(arrows().length, 0);
+  send({ type: 'graphConfig', collapseLongEdges: true });
+  assert.equal(arrows().length, 2);
+  assert.equal(messages.length, 0);
+});
+
+test('clock-skewed parents above their children never leave phantom lanes in either mode', () => {
+  const { send, all } = setup();
+  const commits = [
+    { hash: 'parent', parents: [] },
+    { hash: 'child', parents: ['parent'] },
+    { hash: 'next', parents: [] },
+    { hash: 'last', parents: [] }
+  ];
+  send({ type: 'state', state: { commits } });
+  for (const collapseLongEdges of [true, false]) {
+    send({ type: 'graphConfig', collapseLongEdges });
+    const graphs = all().filter(node => node.attributes.class === 'graph');
+    const arrow = graphs[1].firstChild;
+    assert.equal(arrow.attributes['data-target'], 'parent');
+    assert.ok(arrow.firstChild.attributes.d.endsWith('v -5'));
+    for (const graph of graphs.slice(2)) {
+      assert.equal(graph.children.length, 1);
+      assert.equal(graph.firstChild.tag, 'circle');
+      assert.equal(graph.firstChild.attributes.cx, '8');
+    }
+  }
+});
+
+test('long edges release lanes immediately and reconnect with bidirectional chevrons', () => {
+  const { send, all, byClass } = setup();
+  byClass('commit-list').clientHeight = 1600;
+  const commits = Array.from({ length: 40 }, (_, i) => ({
+    hash: String(i), parents: i < 20 ? [String(i + 20)] : []
+  }));
+  send({ type: 'state', state: { commits } });
+  const graphs = all().filter(node => node.attributes.class === 'graph');
+  assert.equal(graphs.length, 40);
+  for (const row of all().filter(node => node.classList.contains('commit-row'))) {
+    assert.equal(row.firstChild.tag, 'button');
+    assert.equal(row.children[1].tag, 'svg');
+    assert.ok(!all(row.firstChild).some(node => node.attributes.role === 'button'));
+  }
+  for (const [i, graph] of graphs.entries()) {
+    assert.equal(graph.attributes.width, '24');
+    assert.equal(graph.children.length, 2);
+    const [arrow, dot] = graph.children;
+    const [stub, hit, halo, glyph] = arrow.children;
+    assert.equal(hit.attributes.width, '16');
+    assert.equal(hit.attributes.height, '16');
+    assert.equal(hit.attributes.fill, 'transparent');
+    assert.equal(arrow.attributes.tabindex, '0');
+    assert.equal(halo.attributes.d, glyph.attributes.d);
+    assert.equal(arrow.attributes.color, dot.attributes.fill);
+    assert.equal(arrow.attributes['data-target'], String((i + 20) % 40));
+    assert.equal(dot.attributes.cx, '8');
+    assert.equal(stub.attributes.class, 'edge-break');
+    assert.equal(stub.attributes.stroke, dot.attributes.fill);
+    assert.equal(stub.attributes.stroke, graphs[i % 20].firstChild.firstChild.attributes.stroke);
+    assert.ok(stub.attributes.d.startsWith('M 8 16 l 7.5 '));
+    assert.ok(glyph.attributes.d.endsWith(i < 20 ? 'l 3 3 3 -3' : 'l 3 -3 3 3'));
+  }
+});
+
+test('16-row edges stay continuous and a nearby child can share a broken parent', () => {
+  const { send, all } = setup();
+  const commits = Array.from({ length: 18 }, (_, i) => ({
+    hash: String(i), parents: i < 2 ? ['17'] : []
+  }));
+  send({ type: 'state', state: { commits } });
+  const graphs = all().filter(node => node.attributes.class === 'graph');
+  assert.equal(graphs[0].firstChild.attributes.class, 'graph-jump-target');
+  assert.equal(graphs[1].firstChild.attributes.d, 'M 8 16 v 16');
+  assert.equal(graphs[2].firstChild.attributes.d, 'M 8 0 V 32');
+  assert.equal(graphs[17].firstChild.attributes.d, 'M 8 0 V 16');
+  assert.equal(graphs[17].children[1].attributes.class, 'graph-jump-target');
+  assert.equal(graphs[17].children[1].firstChild.attributes.stroke, graphs[0].firstChild.firstChild.attributes.stroke);
+});
+
+test('jump arrows load missing parents, select and scroll both ways without selecting the source', () => {
+  const { send, all, byClass, messages, window } = setup();
+  Object.assign(window, { innerWidth: 600, innerHeight: 400 });
+  const commits = Array.from({ length: 18 }, (_, i) => ({ hash: String(i), parents: [] }));
+  commits[0] = { hash: 'child', subject: 'Fix', author: 'Sam', parents: ['abcdef1234'] };
+  const list = byClass('commit-list');
+  let reduced = false;
+  window.matchMedia = query => ({ matches: reduced && query === '(prefers-reduced-motion: reduce)' });
+  const scrolls = [];
+  list.scrollTo = options => scrolls.push({ ...options });
+  const arrow = hash => all().find(node => node.attributes['data-target'] === hash);
+  let stopped = 0;
+  const click = hash => arrow(hash).events.click({ stopPropagation() { stopped++; } });
+  send({ type: 'state', state: { commits, hasMore: true } });
+  const tip = byClass('jump-tip');
+  Object.assign(tip, { offsetWidth: 100, offsetHeight: 24 });
+  const bounds = () => ({ left: 40, right: 56, top: 100 });
+  arrow('abcdef1234').children[1].getBoundingClientRect = bounds;
+  arrow('abcdef1234').events.pointerenter();
+  assert.equal(tip.style.left, '64px');
+  assert.equal(tip.style.top, '96px');
+  assert.equal(byClass('jump-tip').textContent, 'Jump to abcdef12');
+  click('abcdef1234');
+  const { jumpId } = messages.at(-1);
+  assert.equal(messages.at(-1).type, 'jump');
+  assert.equal(byClass('jump-banner').hidden, false);
+  assert.match(byClass('jump-label').textContent, /abcdef12… .*18 commits loaded/);
+  send({ type: 'jumpProgress', jumpId, count: 918 });
+  assert.match(byClass('jump-label').textContent, /918 commits loaded/);
+  send({ type: 'state', state: { jumpId, jumpHash: 'abcdef1234', commits: [...commits, { hash: 'abcdef1234', parents: [] }] } });
+  assert.equal(byClass('jump-banner').hidden, true);
+  assert.equal(messages.at(-1).hash, 'abcdef1234');
+  assert.equal(byClass('jump-flash').classList.contains('selected'), true);
+  arrow('child').children[1].getBoundingClientRect = bounds;
+  arrow('child').events.focus();
+  assert.equal(tip.hidden, false);
+  assert.equal(byClass('jump-tip').textContent, 'Jump to "Fix" by Sam');
+  reduced = true;
+  arrow('child').events.keydown({ key: 'Enter', preventDefault() {}, stopPropagation() { stopped++; } });
+  assert.equal(stopped, 2);
+  assert.deepEqual(messages.filter(m => m.type === 'select').map(m => m.hash), ['abcdef1234', 'child']);
+  assert.deepEqual(scrolls, [{ top: 432, behavior: 'smooth' }, { top: 0, behavior: 'auto' }]);
+});
+
+test('parent links seek even without more pages and cancellation ignores late results', () => {
+  const { send, byClass, messages } = setup();
+  const commits = [{ hash: 'child', parents: [] }];
+  send({ type: 'state', state: { commits, hasMore: false } });
+  byClass('commit-main').events.click({});
+  send({ type: 'details', details: { hash: 'child', parents: ['parent'] } });
+  byClass('parent-link').events.click();
+  const { jumpId } = messages.at(-1);
+  assert.deepEqual({ ...messages.at(-1) }, { type: 'jump', jumpId, hash: 'parent' });
+  byClass('jump-cancel').events.click();
+  assert.deepEqual({ ...messages.at(-1) }, { type: 'cancelJump', jumpId });
+  send({ type: 'jumpProgress', jumpId, count: 500 });
+  send({ type: 'state', state: { jumpId, jumpHash: 'parent', commits: [...commits, { hash: 'parent' }] } });
+  assert.equal(byClass('jump-banner').hidden, true);
+  assert.deepEqual(messages.filter(m => m.type === 'select').map(m => m.hash), ['child']);
+});
+
 test('segment colors follow merge edges and change at a shared base', () => {
   const { send, all } = setup();
   send({ type: 'state', state: { commits: [
@@ -498,6 +768,13 @@ test('segment colors follow merge edges and change at a shared base', () => {
   ] } });
   const dots = all().filter(node => node.tag === 'circle').map(node => node.attributes.fill);
   const edges = all().filter(node => node.tag === 'path');
+  const graphs = all().filter(node => node.tag === 'svg' && node.attributes.class === 'graph');
+  assert.equal(graphs.length, 5);
+  assert.ok(graphs.every(node => node.attributes.width === '31'));
+  assert.ok(all().filter(node => node.tag === 'circle').every(node => node.attributes.r === '4' && node.attributes.cy === '16'));
+  assert.equal(edges[0].attributes.d, 'M 8 16 v 16');
+  assert.equal(edges[1].attributes.d, 'M 8 16 l 15 16');
+  assert.ok(edges.some(edge => edge.attributes.d === 'M 23 16 l -15 16'));
   assert.equal(edges[0].attributes.stroke, dots[1]);
   assert.equal(edges[1].attributes.stroke, dots[2]);
   assert.notEqual(dots[1], dots[2]);
@@ -524,7 +801,7 @@ test('details cap files, expand on demand and reject stale replies', () => {
   const details = { hash: 'a', message: 'Current', total: 1001, files: Array.from({ length: 1000 }, (_, i) => ({ path: String(i) })) };
   send({ type: 'details', request, details });
   send({ type: 'details', request: request - 1, details: { ...details, message: 'Old' } });
-  assert.equal(byClass('details-heading').firstChild.textContent, 'Current');
+  assert.equal(byClass('details-title').textContent, 'Current');
   const count = () => all().filter(node => node.classList.contains('file-row')).length;
   assert.equal(count(), 1000);
   all().find(node => node.title === 'Show all').events.click();

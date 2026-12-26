@@ -7,7 +7,7 @@ import { errorMessage } from './gitApi';
 import { t } from './l10n';
 
 const maskRemote = (url: string) => url.replace(/(:\/\/)[^/?#]*@/, '$1…@')
-  .replace(/([?&](?:access_token|token|signature|sig|secret|password|api_?key)=)[^&#]+/gi, '$1…');
+  .replace(/([?&](?:access_token|private_token|client_secret|oauth_token|auth|token|signature|sig|secret|password|api_?key)=)[^&#]+/gi, '$1…');
 
 export type RefAction = 'stash' | 'stashApply' | 'stashPop' | 'stashDrop' | 'stashBranch' | 'fetch' | 'fetchAllPrune' | 'pull' | 'push' | 'pullBranch' | 'pushBranch' | 'remoteAdd' | 'remoteRemove' | 'remoteManage' | 'createTag' | 'deleteTag' | 'pushTag' | 'deleteRemoteTag' | 'deleteRemoteBranch' | 'fetchRemoteBranch' | 'pullRemoteBranch' | 'pushRemoteBranch';
 

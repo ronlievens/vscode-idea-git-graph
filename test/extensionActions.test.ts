@@ -20,6 +20,7 @@ test('graph context commands use the displayed comparison and dispose with the p
   const saved: Uint8Array[] = [];
   let receive: (message: any) => Promise<void> = async () => {};
   const states: any[] = [];
+  const startup: string[] = [];
   let probes = 0, ringReads = 0, refsReads = 0, stashReads = 0, disabled = 0;
   let logCalls = 0, pageLimit = 0, override: number | undefined;
   let staleSignal: AbortSignal | undefined;
@@ -32,7 +33,23 @@ test('graph context commands use the displayed comparison and dispose with the p
   const one = '1'.repeat(40), two = '2'.repeat(40);
   const culprit = 'c'.repeat(40);
   let reveal!: (repo: typeof repository, hash: string) => Promise<boolean>;
+  const jumps: string[] = [];
+  let seekStart = 0;
+  let seekSignal: AbortSignal | undefined;
+  let resumeSeek!: () => void;
+  const pausedSeek = new Promise<void>(resolve => { resumeSeek = resolve; });
+  let deepHistory = false, missing = false, pauseRefresh = false;
+  let interrupted: AbortSignal | undefined;
   class GitService {
+    async verifyCommit(hash: string, signal: AbortSignal) {
+      if (hash === '0'.repeat(40)) {
+        changed();
+        throw new Error('Missing commit');
+      }
+      jumps.push(hash);
+      seekSignal = signal;
+      return hash;
+    }
     async hasLocalBranch() { return false; }
     async checkoutRef(...args: string[]) { checkouts.push(args); }
     constructor(public repository: string) { gitService = this; }
@@ -45,7 +62,39 @@ test('graph context commands use the displayed comparison and dispose with the p
     async restoreFile(...args: string[]) { restored.push(args); }
     async log(options: any) {
       logCalls++;
+      scope = [options.all, options.revision];
+      if (options.checkHash) {
+        assert.equal(options.checkHash, one);
+        return missing ? [] : [{ hash: one }];
+      }
+      if (pauseRefresh) {
+        pauseRefresh = false;
+        interrupted = options.signal;
+        await new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(new Error('aborted'))));
+      }
       pageLimit = options.limit;
+      if (options.signal === seekSignal && seekSignal) {
+        if (jumps.at(-1) === culprit) {
+          if (options.revision === culprit) return [{ hash: culprit, parents: [] }];
+          assert.equal(options.text, 'filtered');
+          return [];
+        }
+        if (jumps.at(-1) === two) {
+          await new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(new Error('aborted'))));
+        }
+        if (options.skip === 2) await pausedSeek;
+        assert.equal(options.limit, 1001);
+        assert.equal(options.skip, 2 + 1000 * (logCalls - seekStart - 1));
+        if (options.skip === 9002) return [{ hash: one, parents: [] }];
+        return Array.from({length: 1001}, (_, i) => ({ hash: String(options.skip + i), parents: [] }));
+      }
+      if (deepHistory) {
+        // A newly inserted commit shifts the selected row one past the previous window.
+        return Array.from({ length: Math.min(options.limit, 9004 - options.skip) }, (_, i) => {
+          const index = options.skip + i;
+          return { hash: index === 9003 ? one : String(index), parents: [] };
+        });
+      }
       if (options.revision === culprit) return [{ hash: culprit, parents: [], subject: 'first bad' }];
       if (options.text === 'slow') {
         staleSignal = options.signal;
@@ -60,14 +109,18 @@ test('graph context commands use the displayed comparison and dispose with the p
     async submodules() { return []; }
     async stashes() { stashReads++; return ['stash@{0}: On main: my saved changes']; }
   }
+  let scope: [boolean | undefined, string | undefined] = [undefined, undefined];
+  let branchChoice = 'origin/feature';
   const other = { ...repository, rootUri: { scheme: 'file', fsPath: '/other' } };
   const targeted: string[] = [];
-  const panel = { dispose() { for (const dispose of disposers.splice(0)) dispose(); }, webview: { asWebviewUri: (uri: any) => uri, cspSource: 'test', html: '', postMessage: async (message: any) => { if (message.type === 'state') states.push(message.state); if (message.type === 'gpgUnavailable') disabled++; }, onDidReceiveMessage: (fn: typeof receive) => { receive = fn; return { dispose() { } }; } }, onDidChangeViewState() { return { dispose() { } }; }, onDidDispose: (fn: () => void) => disposers.push(fn), reveal() { } };
+  const panel = { dispose() { for (const dispose of disposers.splice(0)) dispose(); }, webview: { asWebviewUri: (uri: any) => uri, cspSource: 'test', html: '', postMessage: async (message: any) => { startup.push(message.type); if (message.type === 'state') states.push(message.state); if (message.type === 'gpgUnavailable') disabled++; }, onDidReceiveMessage: (fn: typeof receive) => { receive = fn; return { dispose() { } }; } }, onDidChangeViewState() { return { dispose() { } }; }, onDidDispose: (fn: () => void) => disposers.push(fn), reveal() { } };
+  const settings: unknown[][] = [];
   const vscode = {
+    ConfigurationTarget: { Global: 1, Workspace: 2, WorkspaceFolder: 3 },
     commands: { registerCommand: (id: string, fn: (...args: any[]) => any) => { assert.ok(!commands.has(id)); commands.set(id, fn); return { dispose: () => commands.delete(id) }; }, executeCommand: async (...args: unknown[]) => { contexts.push(args); } },
-    workspace: { onDidChangeConfiguration: () => ({ dispose() {} }), isTrusted: true, fs: { writeFile: async (_uri: any, data: Uint8Array) => { saved.push(data); } }, registerTextDocumentContentProvider: () => ({ dispose() {} }), getConfiguration: () => ({ inspect: () => ({ globalValue: override }), get: (_key: string, value: number) => value }) },
+    workspace: { onDidChangeConfiguration: () => ({ dispose() {} }), isTrusted: true, fs: { writeFile: async (_uri: any, data: Uint8Array) => { saved.push(data); } }, registerTextDocumentContentProvider: () => ({ dispose() {} }), getConfiguration: () => ({ update: async (...args: unknown[]) => { settings.push(args); }, inspect: () => ({ globalValue: override }), get: (_key: string, value: number) => value }) },
     ProgressLocation: { Window: 10 },
-    window: { showOpenDialog: async (options: any) => { targeted.push(options.defaultUri.fsPath); }, withProgress: (_: unknown, task: () => unknown) => task(), createWebviewPanel: () => panel, showSaveDialog: async () => destination, showTextDocument: async (uri: any) => { shown.push(uri); }, showErrorMessage: async (message: string) => { errors.push(message); }, showInformationMessage: async (message: string) => { information.push(message); }, showWarningMessage: async (_message: string, _options: any, action: string) => confirmed ? action : undefined },
+    window: { showQuickPick: async (items: string[]) => items.find(item => item === branchChoice), showOpenDialog: async (options: any) => { targeted.push(options.defaultUri.fsPath); }, withProgress: (_: unknown, task: () => unknown) => task(), createWebviewPanel: () => panel, showSaveDialog: async () => destination, showTextDocument: async (uri: any) => { shown.push(uri); }, showErrorMessage: async (message: string) => { errors.push(message); }, showInformationMessage: async (message: string) => { information.push(message); }, showWarningMessage: async (_message: string, _options: any, action: string) => confirmed ? action : undefined },
     Uri: { joinPath: (...args: any[]) => args.join('/'), file: (path: string) => path, from: (uri: any) => uri }, ViewColumn: { One: 1 }, env: { clipboard: { writeText: async (text: string) => { clipboard = text; } } },
   };
   const loader = Module as unknown as { _load: (...args: any[]) => any };
@@ -119,7 +172,11 @@ test('graph context commands use the displayed comparison and dispose with the p
   const started = logCalls;
   const sidebarReads = refsReads;
   await receive({ type: 'ready', pageSize: 64 });
+  await receive({ type: 'setCollapseLongEdges', collapseLongEdges: false });
+  await receive({ type: 'setCollapseLongEdges', collapseLongEdges: 'false' });
+  assert.deepEqual(settings, [['graph.collapseLongEdges', false, vscode.ConfigurationTarget.Global]]);
   assert.equal(logCalls, started);
+  assert.ok(startup.includes('preview') && startup.indexOf('preview') < startup.indexOf('state'));
   assert.deepEqual(states.at(-1).refs.stashes, ['stash@{0}: On main: my saved changes']);
   const slow = receive({ type: 'filter', filters: { text: 'slow' } });
   await new Promise(resolve => setImmediate(resolve));
@@ -138,6 +195,11 @@ test('graph context commands use the displayed comparison and dispose with the p
   assert.equal(refsReads, sidebarReads);
   assert.equal(stashReads, sidebarReads);
   assert.ok(states.at(-1).commits.length);
+  await receive({ type: 'pickFilter', filter: 'branch' });
+  assert.deepEqual(scope, [undefined, 'refs/remotes/origin/feature']);
+  branchChoice = 'All branches';
+  await receive({ type: 'pickFilter', filter: 'branch' });
+  assert.deepEqual(scope, [true, undefined]);
   await receive({ type: 'filter', filters: { branch: 'refs/tags/origin/feature' } });
   assert.equal(states.at(-1).commits.length, 0);
   assert.equal(information.pop(), "Tag 'origin/feature' points to a tree object and has no commit history.");
@@ -149,6 +211,79 @@ test('graph context commands use the displayed comparison and dispose with the p
   changed();
   assert.equal(staleSignal?.aborted, true);
   await pending;
+  await receive({ type: 'filter', filters: {} });
+  await testContext.test('repository changes defer until the seek finishes and refresh retains the shifted deep target', async () => {
+    seekStart = logCalls;
+    const jump = receive({ type: 'jump', hash: one, jumpId: 1 });
+    await new Promise(resolve => setImmediate(resolve));
+    repository.state.HEAD.name = 'during-seek';
+    changed();
+    changed();
+    await new Promise(resolve => setTimeout(resolve, 250));
+    assert.equal(seekSignal?.aborted, false);
+    assert.equal(logCalls, seekStart + 1);
+    deepHistory = true;
+    resumeSeek();
+    await jump;
+    assert.deepEqual(jumps, [one]);
+    assert.equal(startup.filter(type => type === 'jumpProgress').length, 9);
+    assert.equal(states.at(-1).jumpHash, one);
+    assert.equal(states.at(-1).commits.length, 9003);
+    const before = states.length;
+    await new Promise(resolve => setTimeout(resolve, 250));
+    assert.equal(states.length, before + 1);
+    assert.equal(states.at(-1).commits[9003].hash, one);
+    assert.deepEqual(states.at(-1).selection, [one]);
+  });
+  await testContext.test('cancelling a seek releases a pending background refresh', async () => {
+    const before = states.length;
+    const seeking = receive({ type: 'jump', hash: two, jumpId: 2 });
+    await new Promise(resolve => setImmediate(resolve));
+    changed();
+    await receive({ type: 'cancelJump', jumpId: 2 });
+    await seeking;
+    assert.equal(seekSignal?.aborted, true);
+    await new Promise(resolve => setTimeout(resolve, 250));
+    assert.equal(states.length, before + 1);
+    assert.equal(states.at(-1).commits[9003].hash, one);
+  });
+  await testContext.test('a missing deep selection stops at the normal refresh window', async () => {
+    missing = true;
+    const before = logCalls;
+    await receive({ type: 'refresh' });
+    assert.equal(logCalls - before, 2); // One membership check and one bounded page.
+    assert.equal(pageLimit, 4097);
+    assert.equal(states.at(-1).commits.length, 4096);
+    assert.deepEqual(states.at(-1).selection, []);
+    assert.equal(states.at(-1).hasMore, true);
+    deepHistory = missing = false;
+  });
+  await testContext.test('a jump interrupting an in-flight refresh queues exactly one replacement', async () => {
+    pauseRefresh = true;
+    const before = states.length;
+    const refresh = receive({ type: 'refresh' });
+    await new Promise(resolve => setImmediate(resolve));
+    const jump = receive({ type: 'jump', hash: two, jumpId: 4 });
+    await refresh;
+    assert.equal(interrupted?.aborted, true);
+    await receive({ type: 'cancelJump', jumpId: 4 });
+    await jump;
+    await new Promise(resolve => setTimeout(resolve, 250));
+    assert.equal(states.length, before + 1);
+    assert.equal(states.at(-1).reloadDetails, true);
+  });
+  await testContext.test('a failed seek also releases the deferred refresh', async () => {
+    const before = states.length;
+    await receive({ type: 'jump', hash: '0'.repeat(40), jumpId: 0 });
+    assert.equal(startup.at(-1), 'jumpError');
+    await new Promise(resolve => setTimeout(resolve, 250));
+    assert.equal(states.length, before + 1);
+  });
+  await receive({ type: 'filter', filters: { text: 'filtered' } });
+  await receive({ type: 'jump', hash: culprit, jumpId: 3 });
+  assert.equal(states.at(-1).filters.text, 'filtered');
+  assert.equal(states.at(-1).commits.at(-1).hash, culprit);
+  assert.equal(states.at(-1).commits.at(-1).outsideScope, true);
   await receive({ type: 'filter', filters: {} });
   assert.deepEqual(verified, []);
   await receive({ type: 'select', hash: selected });

@@ -37,6 +37,16 @@ export function parseGraphMessage(raw: unknown) {
   switch (type) {
     case 'cancelSearch': case 'cancelDetails': case 'ready': case 'refresh': case 'loadMore': case 'showReflog':
       return { type } as const;
+    case 'setCollapseLongEdges':
+      if (typeof raw.collapseLongEdges === 'boolean') return { type, collapseLongEdges: raw.collapseLongEdges } as const;
+      return;
+    case 'jump':
+      if (isHash(hash) && typeof raw.jumpId === 'number' && Number.isSafeInteger(raw.jumpId))
+        return { type, hash, jumpId: raw.jumpId } as const;
+      return;
+    case 'cancelJump':
+      if (typeof raw.jumpId === 'number') return { type, jumpId: raw.jumpId } as const;
+      return;
     case 'filter': {
       const filters = parseFilters(raw.filters);
       if (filters) return { type, filters } as const;

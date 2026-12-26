@@ -2,7 +2,7 @@
   "name": "idea-git-graph",
   "displayName": "%extension.displayName%",
   "description": "%extension.description%",
-  "version": "1.4.2",
+  "version": "1.4.3",
   "publisher": "ronlievens",
   "license": "MIT",
   "repository": {
@@ -324,6 +324,12 @@
           "type": "boolean",
           "default": false,
           "description": "%configuration.inlineBlame.description%"
+        },
+        "ideaGitGraph.graph.collapseLongEdges": {
+          "type": "boolean",
+          "scope": "resource",
+          "default": true,
+          "description": "%configuration.graph.collapseLongEdges.description%"
         },
         "ideaGitGraph.pageSize": {
           "type": "number",
