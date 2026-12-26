@@ -1,40 +1,67 @@
-import type { CommitDetails, GitService } from './gitService';
+import type { CommitDetails, CommitMetadata, GitService } from './gitService';
 import { isHash } from './validation';
+
+export const detailPageSize = 500;
 
 /** One graph owns this cache. Only immutable revisions can be reused. */
 export class CommitDetailsCache {
   private entries = new Map<string, CommitDetails>();
   private files = 0;
+  private bytes = 0;
+  private sizes = new Map<string, number>();
+  private displayed?: { hash: string; compare?: string; detail: CommitDetails };
 
-  constructor(private readonly git: Pick<GitService, 'repository' | 'commitDetails'>) {}
-
-  clear() {
-    this.entries.clear();
-    this.files = 0;
+  display(detail: CommitDetails, compare?: string) {
+    this.displayed = { hash: detail.hash, compare, detail };
   }
 
-  async load(hash: string, compare?: string, signal?: AbortSignal, debounce = false) {
+  current(hash: string, compare?: string) {
+    const page = this.displayed;
+    if (page && page.hash === hash && page.compare === compare) return page.detail;
+  }
+
+  hide() { this.displayed = undefined; }
+
+  constructor(private readonly git: Pick<GitService, 'repository' | 'commitDetails'>, private readonly maxBytes = 16 * 1024 * 1024) {}
+
+  clear() {
+    this.hide();
+    this.entries = new Map();
+    this.files = 0;
+    this.bytes = 0;
+    this.sizes.clear();
+  }
+
+  async load(hash: string, compare?: string, signal?: AbortSignal, onMetadata?: (detail: CommitMetadata) => void) {
     signal?.throwIfAborted();
     const key = this.git.repository + '\0' + hash + ':' + (compare ?? '');
-    const cached = this.entries.get(key);
-    if (cached) {
+    const entries = this.entries;
+    const cached = entries.get(key);
+    if (cached && (!onMetadata || cached.diff.files.length <= detailPageSize)) {
       this.entries.delete(key);
       this.entries.set(key, cached);
       return cached;
     }
-    if (debounce) {
-      await new Promise(resolve => setTimeout(resolve, 12));
-      signal?.throwIfAborted();
-    }
-    const detail = await this.git.commitDetails(hash, false, { signal, patch: false, refs: false, compare });
+    const detail = await this.git.commitDetails(hash, { signal, patch: false, refs: false, compare, onMetadata, ...(onMetadata && { fileLimit: detailPageSize, countFiles: true }) });
     signal?.throwIfAborted();
     const count = detail.diff.files.length;
-    if (!isHash(hash) || (compare && !isHash(compare)) || count > 15_000 || this.entries.has(key)) return detail;
+    if (detail.diff.more || entries !== this.entries || !isHash(hash) || (compare && !isHash(compare)) || count > 15_000 || this.entries.has(key)) return detail;
+    // Estimate UTF-16 storage without serializing an entire large diff at once.
+    let bytes = 2 * (key.length + JSON.stringify({ ...detail, diff: { ...detail.diff, files: [] } }).length);
+    for (const file of detail.diff.files) {
+      bytes += 96 + 2 * (JSON.stringify(file)?.length ?? 0);
+      if (bytes > this.maxBytes) return detail;
+    }
+    if (bytes > this.maxBytes) return detail;
+    this.sizes.set(key, bytes);
+    this.bytes += bytes;
     this.entries.set(key, detail);
     this.files += count;
-    while (this.entries.size > 50 || this.files > 15_000) {
+    while (this.entries.size > 50 || this.files > 15_000 || this.bytes > this.maxBytes) {
       const oldest = this.entries.keys().next().value!;
       this.files -= this.entries.get(oldest)!.diff.files.length;
+      this.bytes -= this.sizes.get(oldest)!;
+      this.sizes.delete(oldest);
       this.entries.delete(oldest);
     }
     return detail;

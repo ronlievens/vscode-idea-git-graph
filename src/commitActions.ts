@@ -1,3 +1,4 @@
+import { firstParentScan, linearSelection } from './commitSelection';
 import { gitText } from './gitProcess';
 import { isHash } from './validation';
 import { access, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -7,7 +8,8 @@ import { GitService } from './gitService';
 import { t } from './l10n';
 import { askCommitMessage } from './messageDialog';
 
-export type RebaseStep = { commit: string; action: 'pick' | 'fixup' | 'squash' | 'drop' | 'reword' | 'edit'; message?: string };
+import { planRebase, RebaseStep } from './rebasePlan';
+import { publishedWarning } from './published';
 export class RebaseEditStopped extends Error {
   constructor() { super(t('Rebase stopped for edit. Amend the commit with git commit --amend, then continue with git rebase --continue.')); }
 }
@@ -19,10 +21,10 @@ export type CommitAction =
   | { type: 'multiSquash'; hashes: string[]; message: string }
   | { type: 'editMessage'; target: string; message: string }
   | { type: 'multiCherryPick' | 'multiRevert' | 'multiDrop'; hashes: string[] }
-  | { type: 'interactiveRebase'; upstream: string; steps: RebaseStep[] };
+  | { type: 'interactiveRebase'; upstream: string; steps: RebaseStep[]; mode?: 'preserve' | 'flatten' };
 
 /** The caller must display a modal confirmation and return true only on explicit approval. */
-export async function executeCommitAction(repository: string, action: CommitAction, confirm: (message: string) => Promise<boolean>): Promise<boolean> {
+export async function executeCommitAction(repository: string, action: CommitAction, confirm: (message: string, warning: string) => Promise<boolean>): Promise<boolean> {
   if (!repository || repository.includes('\0')) throw new Error(t('Invalid repository path'));
   const git = new GitService(repository);
   const run = (args: string[], env?: NodeJS.ProcessEnv) => gitText(repository, args, { env });
@@ -40,6 +42,8 @@ export async function executeCommitAction(repository: string, action: CommitActi
     return selected;
   }
   const head = await revision('HEAD');
+  let publishedRoot: string | undefined;
+  let exclude: string | undefined;
   let args: string[];
   let stagedTree: string | undefined;
   let todo: string | undefined;
@@ -51,7 +55,10 @@ export async function executeCommitAction(repository: string, action: CommitActi
     if ((await run(['rev-parse', '--is-shallow-repository'])).trim() !== 'false') throw new Error(t('Multi-commit actions do not support shallow repositories'));
     const branch = (await run(['symbolic-ref', '-q', 'HEAD']).catch(() => '')).trim();
     if (!branch.startsWith('refs/heads/')) throw new Error(t('Multi-commit actions require an attached branch'));
-    if ((await run(['status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none'])).trim()) throw new Error(t('Multi-commit actions require a clean working tree and index'));
+    let dirty = false;
+    await gitText(repository, ['status', '--porcelain', '-z', '--untracked-files=normal', '--ignore-submodules=none'],
+      { consume: () => { dirty = true; return true; } });
+    if (dirty) throw new Error(t('Multi-commit actions require a clean working tree and index'));
     for (const name of ['rebase-merge', 'rebase-apply', 'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'sequencer', 'BISECT_LOG']) {
       const path = resolve(repository, (await run(['rev-parse', '--git-path', name])).trim());
       if (await access(path).then(() => true, () => false)) throw new Error(t('Another Git operation is in progress'));
@@ -61,7 +68,7 @@ export async function executeCommitAction(repository: string, action: CommitActi
   const linearTarget = async (target: string): Promise<string[]> => {
     await run(['merge-base', '--is-ancestor', target, head]);
     const parents = (await run(['rev-list', '--parents', '-n', '1', target])).trim().split(' ');
-    if (parents.length > 2 || (await run(['rev-list', '--count', '--merges', `${target}..${head}`])).trim() !== '0') throw new Error(t('Merge commits are not supported'));
+    if (parents.length > 2 || (await run(['rev-list', '--max-count=1', '--merges', `${target}..${head}`])).trim()) throw new Error(t('Merge commits are not supported'));
     return parents;
   };
   switch (action.type) {
@@ -72,10 +79,12 @@ export async function executeCommitAction(repository: string, action: CommitActi
     }
     case 'reset': {
       if (!['soft', 'mixed', 'hard', 'keep'].includes(action.mode)) throw new Error(t('Invalid reset mode'));
+      exclude = await revision(action.target);
       args = ['reset', `--${action.mode}`, await revision(action.target)];
       break;
     }
     case 'amendHead': {
+      publishedRoot = head;
       if (await revision(action.target) !== head) throw new Error(t('Amend target must be HEAD'));
       stagedTree = await run(['write-tree']);
       if (stagedTree === await run(['rev-parse', head + '^{tree}'])) throw new Error(t('Stage changes before amending HEAD.'));
@@ -83,6 +92,7 @@ export async function executeCommitAction(repository: string, action: CommitActi
       break;
     }
     case 'undo': {
+      publishedRoot = head;
       if (await revision(action.target) !== head) throw new Error(t('Undo target must be HEAD'));
       const parents = (await run(['rev-list', '--parents', '-n', '1', head])).trim().split(' ');
       if (parents.length !== 2) throw new Error(t('Undo requires a commit with exactly one parent'));
@@ -91,6 +101,7 @@ export async function executeCommitAction(repository: string, action: CommitActi
     }
     case 'drop': {
       const target = await revision(action.target);
+      publishedRoot = target;
       const parents = await linearTarget(target);
       if (parents.length !== 2) throw new Error(t('Drop requires a commit with exactly one parent'));
       args = ['-c', 'rebase.updateRefs=false', 'rebase', '--no-autostash', '--onto', parents[1], target];
@@ -100,6 +111,7 @@ export async function executeCommitAction(repository: string, action: CommitActi
       const target = await revision(action.target);
       if (!(await run(['diff', '--cached', '--name-only', '--'])).trim()) throw new Error(t('Staged changes required'));
       if (action.autosquash) {
+        publishedRoot = target;
         const parents = await linearTarget(target);
         if ((await run(['diff', '--name-only', '--'])).trim()) throw new Error(t('Autosquash requires a clean working tree'));
         autosquash = ['-c', 'rebase.updateRefs=false', 'rebase', '-i', '--autosquash', '--no-autostash', ...(parents[1] ? [parents[1]] : ['--root'])];
@@ -110,15 +122,7 @@ export async function executeCommitAction(repository: string, action: CommitActi
     case 'multiCherryPick': {
       const selected = await resolveSelection(action.hashes);
       multiBranch = await checkMultiState();
-      for (const hash of selected) {
-        const parents = (await run(['rev-list', '--parents', '-n', '1', hash])).trim().split(' ');
-        if (parents.length > 2) throw new Error(t('Merge commits are not supported'));
-      }
-      const selection = new Set(selected);
-      const ordered = (await run(['rev-list', '--reverse', '--topo-order', ...selected])).trim().split('\n').filter(hash => selection.has(hash));
-      for (let i = 1; i < ordered.length; i++) {
-        if (!await run(['merge-base', '--is-ancestor', ordered[i - 1], ordered[i]]).then(() => true, () => false)) throw new Error(t('Commits must form a linear ancestor chain'));
-      }
+      const ordered = await linearSelection(repository, selected);
       args = ['cherry-pick', ...ordered];
       break;
     }
@@ -126,20 +130,19 @@ export async function executeCommitAction(repository: string, action: CommitActi
       if (action.type === 'multiSquash' && (typeof action.message !== 'string' || !action.message.trim() || action.message.includes('\0'))) throw new Error(t('Enter a valid message'));
       const selected = await resolveSelection(action.hashes);
       multiBranch = await checkMultiState();
-      const history = (await run(['rev-list', '--first-parent', '--parents', head])).trim().split('\n').map(line => line.split(' '));
-      const indices = selected.map(hash => history.findIndex(entry => entry[0] === hash)).sort((a, b) => a - b);
-      if (indices[0] < 0 || (action.type === 'multiSquash' && indices.some((index, i) => i > 0 && index !== indices[0] + i))) throw new Error(t('Commits must be on the current HEAD history, consecutive for squash'));
-      const oldest = indices[indices.length - 1];
-      if (history.slice(0, oldest + 1).some(entry => entry.length > 2)) throw new Error(t('Merge commits are not supported'));
-      if (history[oldest].length !== 2) throw new Error(t('Selecting the root commit is not supported'));
-      const commits = history.slice(0, oldest + 1).reverse();
-      const selection = new Set(selected);
+      const scan = firstParentScan(selected);
+      await gitText(repository, ['rev-list', '--first-parent', '--parents', head], { consume: scan.consume });
+      const { hits, count, parent } = scan.result(action.type === 'multiSquash');
       if (action.type === 'multiRevert') {
-        args = ['revert', '--no-edit', ...history.filter(entry => selection.has(entry[0])).map(entry => entry[0])];
+        args = ['revert', '--no-edit', ...hits];
       } else {
-        todo = commits.map((entry, index) => `${selection.has(entry[0]) && action.type === 'multiDrop' ? 'drop' : index > 0 && selection.has(entry[0]) ? 'fixup' : 'pick'} ${entry[0]}`).join('\n') + '\n';
-        if (action.type === 'multiSquash') squashMessage = { message: action.message, after: history[indices[0]][0] };
-        args = ['-c', 'rebase.updateRefs=false', 'rebase', '-i', '--no-rebase-merges', '--no-autosquash', '--no-autostash', '--no-fork-point', '--reapply-cherry-picks', '--keep-empty', '--empty=keep', ...(action.type === 'multiSquash' ? ['--reschedule-failed-exec'] : []), history[oldest][1]];
+        publishedRoot = hits[hits.length - 1];
+        const selection = new Set(selected);
+        // Only a rewrite needs the intervening picks. Use the validated span, never the entire ref.
+        const commits = (await run(['rev-list', '--first-parent', '--max-count=' + count, head])).trim().split('\n').reverse();
+        todo = commits.map((hash, index) => `${selection.has(hash) && action.type === 'multiDrop' ? 'drop' : index > 0 && selection.has(hash) ? 'fixup' : 'pick'} ${hash}`).join('\n') + '\n';
+        if (action.type === 'multiSquash') squashMessage = { message: action.message, after: hits[0] };
+        args = ['-c', 'rebase.updateRefs=false', 'rebase', '-i', '--no-rebase-merges', '--no-autosquash', '--no-autostash', '--no-fork-point', '--reapply-cherry-picks', '--keep-empty', '--empty=keep', ...(action.type === 'multiSquash' ? ['--reschedule-failed-exec'] : []), parent];
       }
       break;
     }
@@ -147,6 +150,7 @@ export async function executeCommitAction(repository: string, action: CommitActi
       if (typeof action.message !== 'string' || !action.message.trim() || action.message.includes('\0')) throw new Error(t('Enter a valid message'));
       const target = await revision(action.target);
       multiBranch = await checkMultiState();
+      publishedRoot = target;
       const parents = await linearTarget(target);
       const commits = (await run(['rev-list', '--reverse', '--first-parent', ...(parents[1] ? [`${parents[1]}..${head}`] : [head])])).trim().split('\n');
       rewordSteps = commits.map(commit => ({ commit, action: commit === target ? 'reword' : 'pick', message: commit === target ? action.message : undefined }));
@@ -156,15 +160,19 @@ export async function executeCommitAction(repository: string, action: CommitActi
     }
     case 'interactiveRebase': {
       const upstream = await revision(action.upstream);
-      const commits = (await run(['rev-list', '--reverse', '--topo-order', `${upstream}..${head}`])).trim().split('\n').filter(Boolean);
+      exclude = upstream;
+      const merges = (await run(['rev-list', '--max-count=1', '--merges', upstream + '..' + head])).trim();
+      if (merges && !['preserve', 'flatten'].includes(action.mode ?? '')) throw new Error(t('Choose how to handle merge commits.'));
+      const commits = (await run(['rev-list', '--reverse', '--topo-order', '--no-merges', upstream + '..' + head])).trim().split('\n').filter(Boolean);
       if (!commits.length || !Array.isArray(action.steps) || action.steps.length !== commits.length) throw new Error(t('Rebase plan must contain every commit exactly once'));
-      if ((await run(['rev-list', '--count', '--merges', `${upstream}..${head}`])).trim() !== '0') throw new Error(t('Rebase of merge commits is not supported'));
+      if (action.mode === 'preserve' && action.steps.some((step, i) => step?.commit !== commits[i] || !['pick', 'edit', 'drop'].includes(step.action)))
+        throw new Error(t('Preserving merges requires pick, edit or drop in topological order.'));
       await run(['merge-base', '--is-ancestor', upstream, head]);
       const steps: RebaseStep[] = [];
       for (const step of action.steps) {
         if (!step || !['pick', 'fixup', 'squash', 'drop', 'reword', 'edit'].includes(step.action)) throw new Error(t('Invalid rebase action'));
         if (step.action === 'reword' && (typeof step.message !== 'string' || !step.message.trim() || step.message.includes('\0'))) throw new Error(t('Reword requires a valid message'));
-        steps.push({ commit: await revision(step.commit), action: step.action, message: step.message });
+        steps.push({ commit: isHash(step.commit) ? step.commit : await revision(step.commit), action: step.action, message: step.message });
       }
       if (steps.some(step => step.action === 'reword') && steps.some(step => step.action === 'squash' || step.action === 'edit')) throw new Error(t('Reword cannot be combined with squash or edit'));
       rewordSteps = steps;
@@ -175,12 +183,15 @@ export async function executeCommitAction(repository: string, action: CommitActi
         else if ((step.action === 'fixup' || step.action === 'squash') && !picked) throw new Error(t('Fixup or squash requires a preceding pick'));
       }
       todo = steps.map(step => `${step.action} ${step.commit}`).join('\n') + '\n';
-      args = ['-c', 'rebase.updateRefs=false', 'rebase', '-i', '--no-autosquash', '--no-autostash', upstream];
+      args = ['-c', 'rebase.updateRefs=false', '-c', 'rebase.abbreviateCommands=false', 'rebase', '-i', action.mode === 'preserve' ? '--rebase-merges' : '--no-rebase-merges', '--reapply-cherry-picks', '--no-autosquash', '--no-autostash', upstream];
       break;
     }
     default: throw new Error(t('Unsupported commit action'));
   }
-  if (!await confirm(t('Run {0} on HEAD {1}?\n{2}\nThis may change history or working files.', action.type, head, `${todo ?? args.join(' ')}${autosquash ? `\n${autosquash.join(' ')}` : ''}${action.type === 'editMessage' || action.type === 'multiSquash' ? `\nMessage:\n${action.message}` : ''}`))) return false;
+  const checkPublished = () => publishedRoot || exclude ? publishedWarning(repository, publishedRoot ?? head, exclude) : Promise.resolve('');
+  const warning = await checkPublished();
+  if (!await confirm(warning + t('Run {0} on HEAD {1}?\n{2}\nThis may change history or working files.', action.type, head, `${todo ?? args.join(' ')}${autosquash ? `\n${autosquash.join(' ')}` : ''}${action.type === 'editMessage' || action.type === 'multiSquash' ? `\nMessage:\n${action.message}` : ''}`), warning)) return false;
+  if (await checkPublished() !== warning) throw new Error(t('Remote branches changed. Retry the operation.'));
   if (await revision('HEAD') !== head) throw new Error(t('HEAD changed while awaiting confirmation'));
   if (stagedTree && await run(['write-tree']) !== stagedTree) throw new Error(t('The index changed while awaiting confirmation'));
   if (multiBranch && await checkMultiState() !== multiBranch) throw new Error(t('Branch changed while awaiting confirmation'));
@@ -214,7 +225,7 @@ export async function executeCommitAction(repository: string, action: CommitActi
         todo = lines.join('\n') + '\n';
       }
       await writeFile(plan, todo, { mode: 0o600 });
-      await run(args, { GIT_SEQUENCE_EDITOR: `${quote(process.execPath)} ${quote(editor)} install ${quote(plan)}`, ELECTRON_RUN_AS_NODE: '1', GIT_EDITOR: 'true', GIT_MERGE_AUTOEDIT: 'no' });
+      await run(args, { GIT_SEQUENCE_EDITOR: `${quote(process.execPath)} ${quote(editor)} ${action.type === 'interactiveRebase' && action.mode === 'preserve' ? 'preserve' : 'install'} ${quote(plan)}`, ELECTRON_RUN_AS_NODE: '1', GIT_EDITOR: 'true', GIT_MERGE_AUTOEDIT: 'no' });
       if (action.type === 'interactiveRebase' && action.steps.some(step => step.action === 'edit')) {
         const stopped = await access(rebaseDir).then(() => true, () => false);
         if (stopped) throw new RebaseEditStopped();
@@ -225,11 +236,9 @@ export async function executeCommitAction(repository: string, action: CommitActi
 }
 
 /** IDEA-style default: the full messages, oldest commit first, separated by a blank line. */
-export async function commitMessages(repository: string, hashes: string[]): Promise<string> {
+async function commitMessages(repository: string, hashes: string[]): Promise<string> {
   if (!hashes.every(isHash)) throw new Error(t('Expected full commit hashes'));
-  const selection = new Set(hashes);
-  const ordered = (await gitText(repository, ['rev-list', '--reverse', '--topo-order', ...hashes])).trim().split('\n')
-    .filter(hash => selection.has(hash));
+  const ordered = hashes.length === 1 ? hashes : await linearSelection(repository, hashes);
   if (!ordered.length) return '';
   const messages = await gitText(repository, ['log', '--no-walk=unsorted', '--no-show-signature',
     '--encoding=UTF-8', '-z', '--format=%B', ...ordered, '--']);
@@ -261,16 +270,9 @@ export async function runCommitActionWorkflow(repository: string, type: CommitAc
     const git = new GitService(repository);
     const upstream = await git.revision(target);
     const head = await git.revision('HEAD');
-    const raw = (await gitText(repository, ['rev-list', '--reverse', '--topo-order', `${upstream}..${head}`])).trim();
-    const steps: RebaseStep[] = [];
-    for (const commit of raw ? raw.split('\n') : []) {
-      const choice = await pick(['pick', 'fixup', 'squash', 'drop', 'reword', 'edit'], t('Action for commit {0}', commit));
-      if (!choice) return false;
-      const message = choice === 'reword' ? await vscode.window.showInputBox({ prompt: t('New commit message for {0}', commit), validateInput: value => value.trim() && !value.includes('\0') ? undefined : t('Enter a valid message') }) : undefined;
-      if (choice === 'reword' && message === undefined) return false;
-      steps.push({ commit, action: choice as RebaseStep['action'], message });
-    }
-    action = { type, upstream, steps };
+    const plan = await planRebase(vscode.window, repository, upstream, head);
+    if (!plan) return false;
+    action = { type, upstream, ...plan };
   } else if (type === 'reset') {
     const mode = await pick(resetModes, t('Reset mode'));
     if (!mode) return false;

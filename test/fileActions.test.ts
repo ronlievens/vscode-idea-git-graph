@@ -164,3 +164,29 @@ for (const type of ['cherryPick', 'revert'] as const) {
     assert.equal(git('rev-parse', 'HEAD'), type === 'cherryPick' ? base : change);
   });
 }
+test('inline index edits preserve working content, reject stale input and quote patch-like lines', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'index-edit-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const run = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' });
+  const path = 'two words';
+  const file = join(root, path);
+  run('init', '-q');
+  await writeFile(file, 'a\nb\nc');
+  run('add', path);
+  run('-c', 'user.name=T', '-c', 'user.email=t@example.org', 'commit', '-qm', 'base', '--no-gpg-sign');
+  await writeFile(file, 'a\nchanged\nc');
+  run('add', path);
+  await writeFile(file, 'working');
+  const service = new GitService(root);
+  const signal = new AbortController().signal;
+  const { readPatch } = await import('../src/hunks');
+  const snapshot = () => readPatch(root, path, true, signal);
+  const { raw } = await snapshot();
+  await service.editStaged(path, raw, 0, 2, '+++ b/other\n@@', signal);
+  assert.equal(run('show', ':' + path), 'a\n+++ b/other\n@@\nc');
+  await assert.rejects(service.editStaged(path, raw, 0, undefined, 'stale', signal));
+  assert.equal(run('show', ':' + path), 'a\n+++ b/other\n@@\nc');
+  await service.editStaged(path, (await snapshot()).raw, 0, undefined, 'whole\n', signal);
+  assert.equal(run('show', ':' + path), 'whole\n');
+  assert.equal(await readFile(file, 'utf8'), 'working');
+});

@@ -1,0 +1,45 @@
+import { gitText } from './gitProcess';
+import { isArgument, isHash } from './validation';
+import { t } from './l10n';
+
+interface PushOptions {
+  remote: string;
+  source: string;
+  target: string;
+  upstream: boolean;
+  tags: boolean;
+  force: boolean;
+}
+
+export function leaseFlags(version: string) {
+  const match = /^git version (\d+)\.(\d+)/.exec(version);
+  const includes = !match || +match[1] > 2 || (+match[1] === 2 && +match[2] >= 30);
+  return includes ? ['--force-with-lease', '--force-if-includes'] : ['--force-with-lease'];
+}
+
+export function pushArguments(options: PushOptions, version = '') {
+  const { remote, source, target, force, tags, upstream } = options;
+  if (![remote, source, target].every(isArgument) || /[:*\s]/.test(source + target))
+    throw new Error(t('Invalid push destination'));
+  const flags = [];
+  if (upstream) flags.push('--set-upstream');
+  if (tags) flags.push('--follow-tags');
+  if (force) flags.push(...leaseFlags(version));
+  return ['push', ...flags, '--', remote, 'refs/heads/' + source + ':refs/heads/' + target];
+}
+
+export async function pushTips(root: string, remote: string, source: string, target: string, signal: AbortSignal) {
+  const local = 'refs/heads/' + source, tracking = 'refs/remotes/' + remote + '/' + target;
+  if (![remote, source, target].every(isArgument)) throw new Error(t('Invalid push destination'));
+  await gitText(root, ['check-ref-format', 'refs/heads/' + target], { signal });
+  const raw = await gitText(root, ['for-each-ref', '--format=%(refname)%00%(objectname)%00%(symref)', local, tracking], { signal });
+  const tips = new Map<string, string>();
+  for (const row of raw.split('\n')) {
+    const [name, hash, symbolic] = row.split('\0');
+    if ((name === tracking || name === local) && symbolic) throw new Error(t('Invalid push destination'));
+    if (isHash(hash)) tips.set(name, hash);
+  }
+  const revision = tips.get(local);
+  if (!revision) throw new Error(t('Unknown branch'));
+  return { revision, exclude: tips.get(tracking) };
+}

@@ -9,7 +9,7 @@ import { openFileHistory } from './fileHistory';
 import { t } from './l10n';
 
 export type FileAction = 'diff' | 'diffNewTab' | 'diffLocal' | 'compareBeforeLocal' | 'getFromRevision' | 'showChangesToParents' | 'before' | 'openRevision' | 'edit' | 'history' | 'patch' | 'cherryPick' | 'revert' | 'copyPath';
-export interface FileActionRequest { type: FileAction; hash: string; paths: string[]; compare?: string; }
+interface FileActionRequest { type: FileAction; hash: string; paths: string[]; compare?: string; }
 
 /** Uses the existing idea-git-graph content provider. The caller registers commands,
  * catches errors, and refreshes the graph and Git status after mutations. */
@@ -46,7 +46,7 @@ export function createFileActions(git: GitService, refresh: () => Promise<void>,
       if (new Set(request.paths).size !== request.paths.length) throw new Error(t('Duplicate paths are not supported'));
       const run = (args: string[], input?: Buffer) => runGit(git.repository, args, { input, signal });
       const compare = request.compare && !isHash(request.compare) ? await git.revision(request.compare, signal) : request.compare;
-      const detail = await details.load(request.hash, compare, signal);
+      const detail = details.current(request.hash, compare) ?? await details.load(request.hash, compare, signal);
       const base = compare || detail.parents[0];
       const { diff } = detail;
       const files = request.paths.map(path => {

@@ -20,7 +20,7 @@ async function resolveOperation(repo: GitRepository, git: GitService, state: Ope
   }
   const items: { label: string; action: Action }[] = [];
   if (conflicts.length) items.push({ label: t('Open Conflicted Files'), action: 'open' });
-  if (conflicts.length) items.push({ label: t('Open in 3-Way Merge Tool'), action: 'tool' });
+  if (conflicts.length) items.push({ label: t('Open in Merge Editor'), action: 'tool' });
   items.push({ label: t('Conflicts Dashboard'), action: 'dashboard' });
   if (operation) {
     const name = { rebase: t('Rebase'), 'cherry-pick': t('Cherry-pick'), merge: t('Merge'), revert: t('Revert') }[operation];
@@ -94,7 +94,7 @@ export function registerOperationIndicator(context: vscode.ExtensionContext, gra
         const path = await gitDirectory(git, signal);
         if (signal.aborted) return;
         const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(path,
-          '{index,BISECT_START,BISECT_LOG,refs/bisect/*,CHERRY_PICK_HEAD,MERGE_HEAD,REVERT_HEAD,rebase-merge,rebase-apply,rebase-merge/msgnum,rebase-merge/end,rebase-apply/msgnum,rebase-apply/end}'));
+          '{index,BISECT_START,BISECT_LOG,refs/bisect/*,CHERRY_PICK_HEAD,MERGE_HEAD,REVERT_HEAD,rebase-merge,rebase-apply,rebase-merge/idea-graph-split,rebase-merge/msgnum,rebase-merge/end,rebase-apply/msgnum,rebase-apply/end}'));
         listeners.push(watcher, watcher.onDidCreate(schedule), watcher.onDidDelete(schedule), watcher.onDidChange(schedule));
         directory = path;
       }
@@ -107,7 +107,8 @@ export function registerOperationIndicator(context: vscode.ExtensionContext, gra
       const error = state.conflicts.length > 0;
       item.text = (state.operation === 'bisect' ? '$(search) ' : error ? '$(error) ' : '$(warning) ') + state.label;
       item.backgroundColor = new vscode.ThemeColor(error ? 'statusBarItem.errorBackground' : 'statusBarItem.warningBackground');
-      item.tooltip = git.repository;
+      item.command = state.split ? { command: 'ideaGitGraph.continueSplit', title: state.label, arguments: [repo] } : 'ideaGitGraph.resolveGitOperation';
+      item.tooltip = state.split ? t('Commit the first part in Changes Plus, then stage the remainder and click to continue. {0}', git.repository) : git.repository;
       item.show();
       return state;
     } catch {

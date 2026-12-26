@@ -1,0 +1,85 @@
+import { gitText } from './gitProcess';
+import type { Memento } from 'vscode';
+
+export class BranchPins {
+  private readonly key: string;
+  private readonly names: Set<string>;
+
+  constructor(private readonly state: Memento, root: string) {
+    this.key = 'graph.pinnedBranches:' + root;
+    this.names = new Set(state.get<string[]>(this.key));
+  }
+
+  visible(refs: { name: string }[]) {
+    if (!this.names.size) return [];
+    return refs.filter(ref => this.names.has(ref.name)).map(ref => ref.name);
+  }
+
+  update(ref: string, replacement?: string) {
+    this.names.delete(ref);
+    if (replacement) this.names.add(replacement);
+    return this.state.update(this.key, [...this.names]);
+  }
+
+  rename(ref: string, replacement: string) {
+    if (this.names.has(ref)) return this.update(ref, replacement);
+  }
+}
+
+export function parseTracking(raw: string) {
+  const result = [];
+  for (const line of raw.split('\n')) {
+    const [ref, upstream, track] = line.split('\0');
+    if (!upstream || !track) continue;
+    const ahead = Number(/ahead (\d+)/.exec(track)?.[1] ?? 0);
+    const behind = Number(/behind (\d+)/.exec(track)?.[1] ?? 0);
+    if (ahead || behind) result.push({ ref, upstream, ahead, behind });
+  }
+  return result;
+}
+
+// A sidebar refresh replaces this index. Keep only a bounded first-parent prefix.
+export function localHistory(root: string, head: string) {
+  const known = new Set<string>();
+  let cursor = head;
+  let pending: Promise<void> | undefined;
+  async function find(page: { hash: string }[], signal: AbortSignal) {
+    const wanted = new Set(page.map(item => item.hash));
+    while (pending) await pending.catch(() => {});
+    signal.throwIfAborted();
+    const hashes: string[] = [];
+    for (const hash of wanted) if (known.has(hash)) { hashes.push(hash); wanted.delete(hash); }
+    if (!cursor || !wanted.size) return hashes;
+    let tail = '', next = '';
+    const prefix: string[] = [];
+    pending = gitText(root, ['rev-list', '--first-parent', '--parents', cursor, '--not', '--remotes', '--'], {
+      signal, consume(chunk) {
+        const lines = (tail + chunk).split('\n');
+        tail = lines.pop()!;
+        for (const line of lines) {
+          const [id, parent, merge] = line.split(' ');
+          if (merge || !parent) return true;
+          if (known.size + prefix.length < 4096) prefix.push(id);
+          else if (!next) next = id;
+          if (wanted.delete(id)) hashes.push(id);
+          if (!wanted.size) { next ||= parent; return true; }
+        }
+        return false;
+      }
+    }).then(() => {
+      signal.throwIfAborted();
+      for (const hash of prefix) known.add(hash);
+      cursor = next;
+    });
+    try { await pending; }
+    finally { pending = undefined; }
+    return hashes;
+  }
+  return { known, find, get complete() { return !cursor; } };
+}
+
+export function trackingTargets(names: unknown[]) {
+  return [...new Set(names.filter((name): name is string =>
+    typeof name === 'string' && name.startsWith('refs/heads/') && name.length > 11 &&
+    !/[\x00-\x20*?[]/.test(name)))].slice(0, 32);
+}

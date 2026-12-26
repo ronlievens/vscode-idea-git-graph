@@ -7,6 +7,7 @@ import { t } from './l10n';
 export type Operation = 'rebase' | 'cherry-pick' | 'merge' | 'revert' | 'bisect';
 export interface OperationState {
   operation?: Operation;
+  split?: boolean;
   label: string;
   conflicts: string[];
 }
@@ -27,7 +28,8 @@ export async function detectOperation(git: GitService, directory: string, signal
   const rebase = files.find(file => file === 'rebase-merge' || file === 'rebase-apply');
   if (rebase) {
     const step = (name: string) => readFile(join(directory, rebase, name), 'utf8').then(value => value.trim()).catch(() => '');
-    const [current, total] = await Promise.all([step('msgnum'), step('end')]);
+    const [current, total, split] = await Promise.all([step('msgnum'), step('end'), step('idea-graph-split')]);
+    if (split) return { operation: 'rebase', split: true, label: t('Continue Split (Rebase Continue)'), conflicts };
     const label = /^\d+$/.test(current) && /^\d+$/.test(total)
       ? t('Rebase in progress ({0}/{1})', current, total) : t('Rebase in progress');
     return { operation: 'rebase', label, conflicts };

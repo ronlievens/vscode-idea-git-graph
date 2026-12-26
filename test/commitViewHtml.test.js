@@ -12,7 +12,7 @@ test('Changes Plus orders the composer, split button, options and file list', ()
 
 test('Changes Plus derives colors and text sizes from the webview theme', () => {
   const html = commitViewHtml({ asWebviewUri: () => 'icons' }, {});
-  const css = html.match(/<style[^>]*>([\s\S]*?)<\/style>/)[1];
+  const css = [...html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map(match => match[1]).join('');
   assert.doesNotMatch(css, /#[\da-f]{3,8}\b|\b(?:rgba?|hsla?)\s*\(/i);
   assert.doesNotMatch(css, /font-size:\s*[\d.]+px/i);
   for (const token of ['font-family', 'font-size', 'input-placeholderForeground', 'focusBorder', 'button-separator']) {
@@ -29,6 +29,10 @@ test('Changes Plus derives colors and text sizes from the webview theme', () => 
 function webview() {
   class Node {
     children = [];
+    style = {};
+    dataset = {};
+    getBoundingClientRect() { return {top: -document.scrollingElement.scrollTop}; }
+    contains(node) { return this.descendants().includes(node); }
     hidden = false;
     disabled = false;
     get lastElementChild() { return this.children.at(-1); }
@@ -63,9 +67,10 @@ function webview() {
   };
   const sent = [];
   let receive;
-  const window = { addEventListener: (_,fn) => {receive = fn;} };
+  const window = { innerHeight: 500, addEventListener: (type,fn) => {if(type==='message') receive = fn; else document[type] = fn;} };
   vm.runInNewContext(html.match(/<script[^>]*>([\s\S]*?)<\/script>/)[1], {
-    navigator:{platform:'MacIntel'}, document, window, Option: class {}, acquireVsCodeApi: () => ({postMessage: msg => sent.push(msg)})
+    setTimeout, clearTimeout,
+    getComputedStyle: () => ({fontSize:'14px'}), requestAnimationFrame: fn => fn(), navigator:{platform:'MacIntel'}, document, window, Option: class {}, acquireVsCodeApi: () => ({postMessage: msg => sent.push(msg)})
   });
   const update = data => receive({data:{root:'/repo', repositories:['/repo'], branch:'main', options:{amend:false}, files:[], ...data}});
   return {html, nodes, toggle, document, sent, receive, update};
@@ -140,6 +145,12 @@ test('Changes Plus selects Commit or Amend before Publish Branch and Sync Change
   assert.deepEqual({...sent.at(-1)}, {type:'publish', root:'/repo', branch:'main'});
   update({upstream:true, ahead:1, options:{amend:true}});
   assert.equal(nodes.verb.textContent, 'Amend');
+});
+
+test('Commit menu keeps Create Patch and omits Apply Patch', () => {
+  const {nodes} = webview();
+  assert.ok(nodes.createPatch);
+  assert.equal(nodes.applyPatch, undefined);
 });
 
 test('Sync Changes updates counters on a clean tree and offers standalone Push and Pull', () => {
@@ -327,4 +338,131 @@ test('branch and badge patches preserve rows, draft selection and scroll', () =>
   assert.equal(nodes.message.value, 'draft');
   assert.equal(nodes.message.selectionStart, 2);
   assert.equal(document.scrollingElement.scrollTop, 90);
+});
+
+test('modified files offer hunk editing and the fixup action sends staged paths', () => {
+  const { nodes, update, sent } = webview();
+  update({files:[{path:'file', status:'M', staged:true}, {path:'new', status:'?', staged:false}]});
+  const buttons = nodes.files.descendants().filter(item => item.title?.startsWith('Stage, unstage'));
+  assert.equal(buttons.length, 1);
+  buttons[0].onclick();
+  assert.deepEqual({...sent.at(-1)}, {type:'hunks', root:'/repo', path:'file', staged:true});
+  nodes.fixup.onclick();
+  assert.equal(sent.at(-1).fixup, true);
+  assert.deepEqual([...sent.at(-1).paths], ['file']);
+});
+
+test('changelists group both columns in tree and list modes, drag a selection and preview a shelf file', () => {
+  const { nodes, update, sent } = webview();
+  const lists = [{ id:'default', name:'Default' }, { id:'feature', name:'Feature' }];
+  const files = [
+    { path:'src/a', status:'M', staged:true, listId:'default' },
+    { path:'src/a', status:'M', staged:false, listId:'default' },
+    { path:'src/b', status:'?', staged:false, listId:'feature' }
+  ];
+  for (const tree of [true, false]) {
+    update({ files, lists, activeList:'feature', tree, shelves:[{
+      id:'item', name:'Work', branchName:'main', timestamp:123, files:[{path:'src/a',status:'modified'}]
+    }] });
+    const children = nodes.files.descendants();
+    const headers = children.filter(node => node.className?.startsWith('list-header'));
+    assert.equal(headers.length, 2);
+    assert.equal(headers[1].className, 'list-header active');
+    assert.equal(headers[0].children.find(node => node.className === 'count').textContent, '1');
+    const rows = children.filter(node => node.className === 'row');
+    assert.equal(rows.length, 3);
+    for (const row of [rows[0],rows[2]]) row.children[0].onclick({ctrlKey:true});
+    rows[0].oncontextmenu();
+    assert.deepEqual(JSON.parse(rows[0].attributes['data-vscode-context']).paths, ['src/a','src/b']);
+    rows[0].ondragstart({dataTransfer:{setData(){}}});
+    const drop = headers[1];
+    drop.classList = {remove(){}};
+    drop.ondrop({preventDefault(){}});
+    assert.equal(sent.at(-1).type, 'moveList');
+    assert.equal(sent.at(-1).listId, 'feature');
+    assert.deepEqual([...sent.at(-1).paths], ['src/a','src/b']);
+  }
+  const entry = nodes.shelf.descendants().find(node => node.title?.startsWith('Work'));
+  entry.onclick();
+  nodes.shelf.descendants().find(node => node.className === 'shelf-file').onclick();
+  assert.deepEqual({...sent.at(-1)}, {type:'previewShelf', root:'/repo', shelfId:'item', path:'src/a'});
+});
+
+test('Changes Plus switches onboarding actions with the workspace and hides them for a repository', () => {
+  const { html, nodes, sent, update } = webview();
+  assert.match(html, /href="https:\/\/code\.visualstudio\.com\/docs\/sourcecontrol\/overview"/);
+  update({ root: '', hasFolder: false });
+  assert.equal(nodes.welcome.hidden, false);
+  assert.equal(nodes.noFolder.hidden, false);
+  assert.equal(nodes.openFolder.hidden, false);
+  assert.equal(nodes.initRepository.hidden, true);
+  nodes.openFolder.click();
+  update({ root: '', hasFolder: true });
+  assert.equal(nodes.noRepository.hidden, false);
+  assert.equal(nodes.openFolder.hidden, true);
+  assert.equal(nodes.initRepository.hidden, false);
+  nodes.initRepository.click();
+  assert.deepEqual(sent.slice(-2).map(msg => [msg.type, msg.root]), [
+    ['openFolder', ''], ['initRepository', '']
+  ]);
+  update({});
+  assert.equal(nodes.empty.hidden, true);
+});
+
+test('Changes Plus keeps only viewport rows for ten thousand changes in both presentations', () => {
+  for (const tree of [true,false]) {
+    const {update,nodes,document,sent} = webview();
+    const files = Array.from({length:10000}, (_,i) => ({path:'src/f'+i+'.ts',staged:false,status:'M'}));
+    update({tree,files});
+    const rows = () => nodes.files.descendants().filter(node => node.className === 'row');
+    assert.ok(rows().length > 0 && rows().length < 40);
+    rows()[0].children[0].onclick({ctrlKey:true});
+    document.scrollingElement.scrollTop = 135000;
+    document.scroll();
+    assert.ok(rows().length > 0 && rows().length < 40);
+    rows()[0].children.at(-2).click();
+    assert.equal(sent.at(-1).type,'stage');
+    assert.match(sent.at(-1).path,/src\/f49/);
+    document.scrollingElement.scrollTop = 0;
+    document.scroll();
+    assert.ok(nodes.files.descendants().some(node => node.className === 'row picked'));
+  }
+});
+
+test('Shelf sends separate file and whole-shelf selections and filters patch results', async () => {
+  const { nodes, update, sent, receive } = webview();
+  const shelves = ['Zebra','Alpha'].map(name => ({
+    name, id:name, branchName:'main', timestamp:123,
+    files:['src/a','src/b','src/c'].map(path => ({path,status:'modified'}))
+  }));
+  update({shelves});
+  const all = () => nodes.shelf.descendants();
+  const click = title => all().find(node => node.title === title).onclick({preventDefault(){},stopPropagation(){}});
+  const check = label => {
+    const box = all().find(node => node.type === 'checkbox' && node.attributes['aria-label'] === label);
+    box.checked = true;
+    box.onchange();
+  };
+  click('Sort by Name');
+  assert.equal(all().find(node => node.type === 'checkbox').attributes['aria-label'], 'Alpha');
+  check('Alpha');
+  check('Zebra');
+  click('Export Selected Shelves');
+  assert.deepEqual([...sent.at(-1).shelfIds], ['Alpha','Zebra']);
+  click('Delete Selected Shelves');
+  assert.equal(sent.at(-1).type, 'deleteShelf');
+  all().find(node => node.title?.startsWith('Alpha ·')).onclick();
+  check('src/a');
+  check('src/c');
+  click('Unshelve Selected Files');
+  assert.equal(sent.at(-1).shelfId, 'Alpha');
+  assert.deepEqual([...sent.at(-1).paths], ['src/a','src/c']);
+  const input = all().find(node => node.type === 'text');
+  input.value = 'needle';
+  input.oninput();
+  await new Promise(resolve => setTimeout(resolve, 180));
+  const {type,sequence} = sent.at(-1);
+  assert.equal(type, 'searchShelf');
+  receive({data:{type:'shelfResults',root:'/repo',sequence,results:[['Zebra',['src/b']]]}});
+  assert.deepEqual(all().filter(node => node.className === 'shelf-file').map(node => node.title), ['src/b']);
 });

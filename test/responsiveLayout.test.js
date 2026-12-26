@@ -14,6 +14,6 @@ test('responsive layout preserves splitter columns or hides splitters when stack
 test('commit columns stay visible and the graph clips at its width cap', () => {
   const css = fs.readFileSync(path.join(__dirname, '../media/style.css'), 'utf8');
   assert.match(css, /\.commit-main\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/);
-  assert.match(css, /\.graph\s*\{[^}]*max-width: min\(140px, 35%\)[^}]*overflow: hidden/);
+  assert.match(css, /\.graph\s*\{[^}]*max-width: 100%[^}]*overflow: hidden/);
   assert.doesNotMatch(css, /\.commit-author\s*\{[^}]*display: none/);
 });

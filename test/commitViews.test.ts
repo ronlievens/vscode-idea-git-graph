@@ -36,7 +36,10 @@ test('Changes Plus mirrors Git status, keeps cancelled drafts and checks only se
   const uri = (fsPath: string) => ({scheme:'file', fsPath});
   type Change = { uri: ReturnType<typeof uri>; originalUri?: ReturnType<typeof uri>; status: number };
   let changed = () => {};
+  let foldersChanged = () => {};
+  const onboarding: string[] = [];
   let diagnostics!: (event: { uris: ReturnType<typeof uri>[] }) => void;
+  let includeProblems = false;
   const reads: string[] = [];
   const repo = {
     rootUri: uri(root),
@@ -65,25 +68,36 @@ test('Changes Plus mirrors Git status, keeps cancelled drafts and checks only se
   const checks: string[] = [];
   let text = '';
   const document = {
-    version: 1, isDirty: false, getText: () => text, positionAt: (n:number) => n,
+    lineAt: () => ({range:{start:0,end:text.length}}), version: 1, isDirty: false, getText: () => text, positionAt: (n:number) => n,
     async save() { await writeFile(join(root,'file'), text); this.isDirty = false; return true; }
   };
   const organize = {value:'source.organizeImports', contains:(kind:any) => kind.value === 'source.organizeImports'};
+  let receiveHunk!: (message: object) => Promise<void>;
+  let diff: any;
+  const panel = {
+    onDidDispose: () => disposable, dispose() {},
+    webview: { html: '', cspSource: 'test',
+      onDidReceiveMessage(handler: typeof receiveHunk) { receiveHunk = handler; return disposable; },
+      postMessage(value: object) { diff = value; }
+    }
+  };
   const mock = {
-    Range: class {},
+    ViewColumn: { Active: 1 },
+    Range: class { contains() { return true; } },
     CodeActionKind: {SourceOrganizeImports:organize},
     WorkspaceEdit: class {
       value = '';
-      set(target:any, edits:string[]) {
+      set(target:any, edits:{newText:string}[]) {
         assert.equal(target.fsPath,join(root,'file'));
-        this.value = edits[0];
+        this.value = edits[0].newText;
       }
     },
     Uri: {file:uri, from:(uri:unknown) => uri, joinPath: (base: {fsPath:string}, ...parts:string[]) => uri(join(base.fsPath,...parts))},
     ConfigurationTarget:{Workspace:2},
-    languages: { getDiagnostics(file: {fsPath:string}) { reads.push(file.fsPath); return []; },
+    DiagnosticSeverity: { Error: 0, Warning: 1 },
+    languages: { getDiagnostics(file: {fsPath:string}) { reads.push(file.fsPath); return includeProblems ? [0,1,2].map(severity => ({severity,range:{start:{line:0},end:{line:0,character:1}}})) : []; },
       onDidChangeDiagnostics(fn: typeof diagnostics) { diagnostics = fn; return disposable; } },
-    workspace: { onDidChangeConfiguration: () => disposable, isTrusted:true, fs: { async delete(file: {fsPath:string}, options: unknown) {
+    workspace: { onDidChangeWorkspaceFolders(fn: typeof foldersChanged) { foldersChanged = fn; return disposable; }, onDidChangeConfiguration: () => disposable, isTrusted:true, fs: { async delete(file: {fsPath:string}, options: unknown) {
         assert.deepEqual(options, { recursive:false, useTrash:true });
         await rm(file.fsPath);
       } }, workspaceFolders:[{uri: uri(root)}],
@@ -105,6 +119,11 @@ test('Changes Plus mirrors Git status, keeps cancelled drafts and checks only se
     commands: {
       async getCommands() { return multiDiffAvailable ? ['vscode.changes', 'vscode.diff'] : ['vscode.diff']; },
       async executeCommand(id:string, target:any, after:any, ...args:unknown[]) {
+        if (['workbench.action.files.openFolder', 'git.init'].includes(id)) {
+          onboarding.push(id);
+          if (id === 'git.init') gitApi.repositories.push(repo);
+          return;
+        }
         if (id === 'setContext') {
           assert.equal(target, 'ideaGitGraph.changesPlusTreeView');
           treeModes.push(after);
@@ -125,13 +144,14 @@ test('Changes Plus mirrors Git status, keeps cancelled drafts and checks only se
         assert.equal(main.state().isLoading, true, id);
         assert.equal(target.fsPath, join(root,'file'));
         checks.push(id);
-        if (id === 'vscode.executeCodeActionProvider') return [{kind:organize, edit:{get:() => [text + ' organized']}}];
-        return [text + ' formatted'];
+        if (id === 'vscode.executeCodeActionProvider') return [{kind:organize, edit:{get:() => [{newText:text + ' organized',range:{start:{line:0},end:{line:0}}}]}}];
+        return [{newText:text + ' formatted',range:{start:{line:0},end:{line:0}}}];
       },
       registerCommand(id:string, handler:any) { commands.set(id,handler); return disposable; }},
     window: {
       showTextDocument:(file:unknown) => opened.push(file),
       registerWebviewViewProvider(id:string, provider:any) {providers.set(id,provider); return disposable;},
+      createWebviewPanel: () => panel,
       showWarningMessage:async (text:string, options:any, proceed:string) => {
         assert.ok(options.modal);
         warnings.push(text);
@@ -157,6 +177,8 @@ test('Changes Plus mirrors Git status, keeps cancelled drafts and checks only se
   ctx.after(() => subscriptions.forEach(d => d.dispose()));
   views.registerCommitViews({subscriptions, extensionUri:uri(root), workspaceState:{get() {},update:async () => {}}} as any,
     async () => repo.status());
+  const menus = require(`${process.cwd()}/package.json`).contributes.menus['webview/context'] as { command: string; when: string }[];
+  for (const { command, when } of menus) if (when.includes(changesPlusView)) assert.ok(commands.has(command), `${command} is registered`);
   async function resolve(id:string) {
     const states:any[] = [];
     let state: any = {};
@@ -252,10 +274,20 @@ test('Changes Plus mirrors Git status, keeps cancelled drafts and checks only se
   assert.equal(main.state().isLoading, false);
   assert.equal(run('rev-parse','HEAD'), initial);
   assert.equal(run('diff','--cached','--name-only'), 'file');
+  await ctx.test('a disk change after preview refreshes the selection and stops the commit', async () => {
+    await writeFile(join(root,'file'),'// TODO new\nextra\n');
+    await commit('stale preview');
+    assert.match(errors.pop()!, /refreshed selection/);
+    assert.equal(run('rev-parse','HEAD'), initial);
+    await writeFile(join(root,'file'),'// TODO new\n');
+    await refresh();
+  });
   await main.change('todo',true);
+  includeProblems = true;
   input = 'draft';
   await expectLoading(() => commit(''));
-  assert.match(warnings[0], /TODO/);
+  assert.match(warnings[0], /Errors: 1 · Warnings: 1 · New TODO.*: 1/);
+  includeProblems = false;
   assert.equal(run('rev-parse','HEAD'),initial);
   assert.equal(run('diff','--cached','--name-only'),'file');
   await main.send('ready');
@@ -273,7 +305,7 @@ test('Changes Plus mirrors Git status, keeps cancelled drafts and checks only se
   await main.change('format',true);
   await main.change('organize',true);
   await expectLoading(() => commit('run checks'));
-  assert.deepEqual(checks, ['vscode.executeCodeActionProvider','vscode.executeFormatDocumentProvider']);
+  assert.deepEqual(checks, ['vscode.executeCodeActionProvider','vscode.executeFormatRangeProvider']);
   assert.equal(run('show','HEAD:file'),'unstaged organized formatted');
   assert.equal(run('status','--porcelain'),'?? new');
   await writeFile(join(root,'file'),'discard me');
@@ -428,6 +460,26 @@ test('Changes Plus mirrors Git status, keeps cancelled drafts and checks only se
       [revision('added'), index('added'), 'added (HEAD ↔ Index)', {preview:false}]
     ]);
   });
+  await ctx.test('empty view validates onboarding actions and discovers the initialized repository', async () => {
+    gitApi.repositories.length = 0;
+    mock.workspace.workspaceFolders.length = 0;
+    const empty = await resolve(changesPlusView);
+    const send = (type: string) => empty.send(type, { root: '' });
+    assert.equal(empty.state().hasFolder, false);
+    await send('initRepository');
+    await send('openFolder');
+    mock.workspace.workspaceFolders.push({ uri: uri(root) });
+    foldersChanged();
+    assert.equal(empty.state().hasFolder, true);
+    await send('openFolder');
+    mock.workspace.isTrusted = false;
+    await send('initRepository');
+    mock.workspace.isTrusted = true;
+    await send('initRepository');
+    assert.equal(empty.state().root, root);
+    await send('initRepository');
+    assert.deepEqual(onboarding, ['workbench.action.files.openFolder', 'git.init']);
+  });
   await ctx.test('without vscode.git, refresh reads porcelain from the workspace root', async () => {
     available = false;
     await writeFile(join(root,'fallback.txt'), 'new');
@@ -436,6 +488,78 @@ test('Changes Plus mirrors Git status, keeps cancelled drafts and checks only se
     await rm(join(root,'fallback.txt'));
     await refresh();
     assert.ok(!fallback.state().files.some((f:any) => f.path === 'fallback.txt'));
+  });
+  await ctx.test('hunk editor rejects stale diffs, confirms revert and refreshes both groups', async () => {
+    const view = await resolve(changesPlusView);
+    const path = 'file';
+    await writeFile(join(root, path), 'first\nsecond\n');
+    await refresh();
+    await view.send('hunks', { path, staged:false });
+    assert.doesNotThrow(() => new Function(panel.webview.html.split(/<script[^>]*>/)[1].split('</script>')[0]));
+    await receiveHunk({ type:'load' });
+    assert.equal(diff.hunks.length, 1);
+    await writeFile(join(root, path), 'first\nchanged\n');
+    await receiveHunk({ type:'apply', version:diff.version, index:0 });
+    assert.match(errors.pop()!, /diff changed/);
+    await receiveHunk({ type:'load' });
+    const first = diff.hunks[0].lines.indexOf('+first');
+    assert.ok(first >= 0);
+    await receiveHunk({ type:'apply', version:diff.version, index:0, lines:[first] });
+    assert.equal(view.state().files.filter((f:any) => f.path === path).length, 2);
+    await receiveHunk({ type:'load', staged:true });
+    await receiveHunk({ type:'apply', version:diff.version, index:0 });
+    assert.equal(run('diff', '--cached', '--name-only'), '');
+    await receiveHunk({ type:'load', staged:false });
+    approve = false;
+    await receiveHunk({ type:'revert', version:diff.version, index:0 });
+    assert.match(run('diff'), /changed/);
+    approve = true;
+    await receiveHunk({ type:'revert', version:diff.version, index:0 });
+    assert.equal(run('diff'), '');
+  });
+  await ctx.test('Fixup uses the staged snapshot and offers an immediate autosquash', async () => {
+    const view = await resolve(changesPlusView);
+    const count = run('rev-list', '--count', 'HEAD');
+    const subject = run('log', '-1', '--format=%s');
+    await writeFile(join(root, 'file'), 'fixup content');
+    run('add', '--', 'file');
+    await refresh();
+    approve = true;
+    await view.send('commit', { fixup:true, message:'', paths:['file'] });
+    assert.deepEqual(errors, []);
+    assert.match(warnings.at(-1)!, /autosquash/);
+    assert.equal(run('rev-list', '--count', 'HEAD'), count);
+    assert.equal(run('log', '-1', '--format=%s'), subject);
+    assert.equal(run('show', 'HEAD:file'), 'fixup content');
+  });
+  await ctx.test('Changes Plus commits one list and shelves another from its context menu', async () => {
+    const view = await resolve(changesPlusView);
+    await writeFile(join(root,'file'), 'keep staged');
+    run('add', 'file');
+    await refresh();
+    input = 'Feature';
+    await view.send('newList');
+    const listId = view.state().activeList;
+    assert.notEqual(listId, 'default');
+    await writeFile(join(root,'feature'), 'only this');
+    await refresh();
+    const feature = view.state().files.find((item:any) => item.path === 'feature');
+    assert.equal(feature.listId, listId);
+    await commands.get('ideaGitGraph.changesPlus.commitList')({ root, listId });
+    assert.equal((prompts.at(-1) as unknown as {value:string}).value, 'Feature');
+    assert.equal(run('show', 'HEAD:feature'), 'only this');
+    assert.equal(run('show', ':file'), 'keep staged');
+    assert.equal(run('show', 'HEAD:file'), 'fixup content');
+    await commands.get('ideaGitGraph.changesPlus.shelve')({root, listId:'default'});
+    assert.deepEqual(errors, []);
+    assert.equal(view.state().shelves.length, 1);
+    assert.equal(run('diff','--cached','--name-only'), '');
+    const shelfId = view.state().shelves[0].id;
+    await view.send('unshelve', {shelfId, path:'file'});
+    assert.equal(run('show', ':file'), 'keep staged');
+    assert.equal(view.state().shelves.length, 1);
+    await view.send('deleteShelf', {shelfId});
+    assert.equal(view.state().shelves.length, 0);
   });
   assert.deepEqual(errors,[]);
 });

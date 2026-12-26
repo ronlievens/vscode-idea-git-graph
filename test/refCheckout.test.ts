@@ -90,3 +90,60 @@ test('commit checkout resolves unique tips and offers locals, remotes, then deta
   refs.splice(2, 1);
   assert.equal(await resolve(), local);
 });
+
+test('Smart Checkout preserves staged, unstaged and untracked changes and leaves older stashes alone', async t => {
+  const { writeFile, readFile } = await import('node:fs/promises');
+  const cwd = await mkdtemp(join(tmpdir(), 'smart-checkout-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  git('init', '-qb', 'main');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.com');
+  const file = join(cwd, 'file');
+  await writeFile(file, 'a\nb\nc\nd\ne\nf\ng\nh\n');
+  git('add', '.');
+  git('commit', '--no-gpg-sign', '-qm', 'base');
+  git('switch', '-qc', 'topic');
+  await writeFile(file, 'A\nb\nc\nd\ne\nf\ng\nh\n');
+  git('commit', '--no-gpg-sign', '-qam', 'topic');
+  git('switch', '-q', 'main');
+  await writeFile(file, 'old');
+  git('stash', 'push', '-qm', 'old');
+  const old = git('rev-parse', 'refs/stash');
+  await writeFile(file, 'a\nb\nc\nd\ne\nf\ng\nH\n');
+  git('add', 'file');
+  await writeFile(file, 'a\nb\nc\nd\ne\nf\ng\nHH\n');
+  await writeFile(join(cwd, 'new'), 'untracked');
+  const service = new GitService(cwd);
+  await checkoutRef({ showWarningMessage: async () => undefined } as any, service, 'refs/heads/topic');
+  assert.equal(git('branch', '--show-current'), 'main');
+  await checkoutRef({ showWarningMessage: async () => 'Smart Checkout' } as any, service, 'refs/heads/topic');
+  assert.equal(git('branch', '--show-current'), 'topic');
+  assert.equal(git('rev-parse', 'refs/stash'), old);
+  assert.match(git('show', ':file'), /^A[\s\S]*H$/);
+  assert.match(await readFile(file, 'utf8'), /^A[\s\S]*HH\n$/);
+  assert.equal(await readFile(join(cwd, 'new'), 'utf8'), 'untracked');
+});
+
+test('Smart Checkout keeps the recovery stash on a restore conflict', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'restore-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const run = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  const { writeFile } = await import('node:fs/promises');
+  run('init', '-qb', 'main');
+  run('config', 'user.name', 'Test');
+  run('config', 'user.email', 'test@example.com');
+  for (const value of ['base', 'topic']) {
+    if (value === 'topic') run('switch', '-qc', value);
+    await writeFile(join(cwd, 'file'), value + '\n');
+    run('add', 'file');
+    run('commit', '--no-gpg-sign', '-qm', value);
+  }
+  run('switch', '-q', 'main');
+  await writeFile(join(cwd, 'file'), 'local\n');
+  const git = new GitService(cwd);
+  await assert.rejects(checkoutRef({ showWarningMessage: async () => 'Smart Checkout' } as any,
+    git, 'refs/heads/topic'), /retained/);
+  assert.deepEqual(await git.unmergedPaths(), ['file']);
+  assert.equal(run('show', 'stash:file'), 'local');
+});

@@ -21,7 +21,7 @@ test('graph context commands use the displayed comparison and dispose with the p
   let receive: (message: any) => Promise<void> = async () => {};
   const states: any[] = [];
   const startup: string[] = [];
-  let probes = 0, ringReads = 0, refsReads = 0, stashReads = 0, disabled = 0;
+  let refsReads = 0, stashReads = 0;
   let logCalls = 0, pageLimit = 0, override: number | undefined;
   let staleSignal: AbortSignal | undefined;
   const verified: string[] = [];
@@ -40,6 +40,7 @@ test('graph context commands use the displayed comparison and dispose with the p
   const pausedSeek = new Promise<void>(resolve => { resumeSeek = resolve; });
   let deepHistory = false, missing = false, pauseRefresh = false;
   let interrupted: AbortSignal | undefined;
+  let holdDetails = false, pendingDetails: AbortSignal | undefined;
   class GitService {
     async verifyCommit(hash: string, signal: AbortSignal) {
       if (hash === '0'.repeat(40)) {
@@ -54,10 +55,16 @@ test('graph context commands use the displayed comparison and dispose with the p
     async checkoutRef(...args: string[]) { checkouts.push(args); }
     constructor(public repository: string) { gitService = this; }
     async commitSignature(hash: string) { verified.push(hash); return { status: 'G', key: '1234567890ABCDEF' }; }
-    async commitDetails(hash: string, verify: boolean, options: { compare?: string }) {
+    async containingBranches() { return ['refs/heads/main']; }
+    async commitDetails(hash: string, options: { compare?: string; signal: AbortSignal; onMetadata?: (data: object) => void }) {
+      if (holdDetails) {
+        pendingDetails = options.signal;
+        await new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true }));
+      }
       loaded.push(hash);
-      if (verify) verified.push(hash);
-      return { refs: [], committer: {}, signature: { status: '' }, hash: 'resolved-hash', parents: ['parent'], diff: options.compare ? await this.diff(hash, options.compare) : { files: [{ path: 'commit.txt', status: 'M' }] } }; }
+      const data = { subject: 'Fix #123 and TEAM-42', body: '\n    <script>alert(1)</script> & "quotes" #123\n\nSee TEAM-42.\n', refs: [], committer: {}, signature: { status: '' }, hash: 'resolved-hash', parents: ['parent'] };
+      options.onMetadata?.(data);
+      return { ...data, diff: options.compare ? await this.diff(hash, options.compare) : { files: [{ path: 'commit.txt', status: 'M' }] } }; }
     async diff(hash: string, compare: string) { diffs.push([hash, compare]); return { files: [{ path: 'comparison.txt', status: 'M' }] }; }
     async restoreFile(...args: string[]) { restored.push(args); }
     async log(options: any) {
@@ -101,27 +108,32 @@ test('graph context commands use the displayed comparison and dispose with the p
         await new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(new Error('aborted'))));
       }
       if (options.revision && !branchExists) throw new Error('fatal: Needed a single revision');
+      if (options.skip === 2) return [{ hash: base, parents: [] }, { hash: one, parents: [] }];
       return [{ hash: selected, parents: [base] }, { hash: base, parents: [] }]; }
     async refs() { refsReads++; return branchExists ? [{ name: 'refs/remotes/origin/feature', hash: 'abc', head: false }, { name: 'refs/tags/origin/feature', hash: 'def', head: false, nonCommitType: 'tree' }] : []; }
     async status() { return []; }
     async bisectState() { return { active: false, marks: new Map() }; }
     async worktrees() { return []; }
     async submodules() { return []; }
+    async branchTracking() { return []; }
     async stashes() { stashReads++; return ['stash@{0}: On main: my saved changes']; }
   }
   let scope: [boolean | undefined, string | undefined] = [undefined, undefined];
   let branchChoice = 'origin/feature';
   const other = { ...repository, rootUri: { scheme: 'file', fsPath: '/other' } };
   const targeted: string[] = [];
-  const panel = { dispose() { for (const dispose of disposers.splice(0)) dispose(); }, webview: { asWebviewUri: (uri: any) => uri, cspSource: 'test', html: '', postMessage: async (message: any) => { startup.push(message.type); if (message.type === 'state') states.push(message.state); if (message.type === 'gpgUnavailable') disabled++; }, onDidReceiveMessage: (fn: typeof receive) => { receive = fn; return { dispose() { } }; } }, onDidChangeViewState() { return { dispose() { } }; }, onDidDispose: (fn: () => void) => disposers.push(fn), reveal() { } };
+  const external: string[] = [];
+  let payload: any;
+  const panel = { dispose() { for (const dispose of disposers.splice(0)) dispose(); }, webview: { asWebviewUri: (uri: any) => uri, cspSource: 'test', html: '', postMessage: async (message: any) => { startup.push(message.type); if (message.type === 'details') payload = message.details; if (message.type === 'state') states.push(message.state); return true; }, onDidReceiveMessage: (fn: typeof receive) => { receive = fn; return { dispose() { } }; } }, onDidChangeViewState() { return { dispose() { } }; }, onDidDispose: (fn: () => void) => disposers.push(fn), reveal() { } };
   const settings: unknown[][] = [];
   const vscode = {
+    SymbolKind: {}, languages: { registerCodeLensProvider: () => ({ dispose() {} }) },
     ConfigurationTarget: { Global: 1, Workspace: 2, WorkspaceFolder: 3 },
     commands: { registerCommand: (id: string, fn: (...args: any[]) => any) => { assert.ok(!commands.has(id)); commands.set(id, fn); return { dispose: () => commands.delete(id) }; }, executeCommand: async (...args: unknown[]) => { contexts.push(args); } },
-    workspace: { onDidChangeConfiguration: () => ({ dispose() {} }), isTrusted: true, fs: { writeFile: async (_uri: any, data: Uint8Array) => { saved.push(data); } }, registerTextDocumentContentProvider: () => ({ dispose() {} }), getConfiguration: () => ({ update: async (...args: unknown[]) => { settings.push(args); }, inspect: () => ({ globalValue: override }), get: (_key: string, value: number) => value }) },
+    workspace: { onDidChangeConfiguration: () => ({ dispose() {} }), isTrusted: true, fs: { writeFile: async (_uri: any, data: Uint8Array) => { saved.push(data); } }, registerTextDocumentContentProvider: () => ({ dispose() {} }), getConfiguration: () => ({ update: async (...args: unknown[]) => { settings.push(args); }, inspect: () => ({ globalValue: override }), get: (key: string, value: unknown) => key === 'autolinks' ? [{ prefix: '#', url: 'https://tracker.test/issues/<num>' }, { prefix: 'TEAM-', url: 'https://tracker.test/<num>' }] : value }) },
     ProgressLocation: { Window: 10 },
     window: { showQuickPick: async (items: string[]) => items.find(item => item === branchChoice), showOpenDialog: async (options: any) => { targeted.push(options.defaultUri.fsPath); }, withProgress: (_: unknown, task: () => unknown) => task(), createWebviewPanel: () => panel, showSaveDialog: async () => destination, showTextDocument: async (uri: any) => { shown.push(uri); }, showErrorMessage: async (message: string) => { errors.push(message); }, showInformationMessage: async (message: string) => { information.push(message); }, showWarningMessage: async (_message: string, _options: any, action: string) => confirmed ? action : undefined },
-    Uri: { joinPath: (...args: any[]) => args.join('/'), file: (path: string) => path, from: (uri: any) => uri }, ViewColumn: { One: 1 }, env: { clipboard: { writeText: async (text: string) => { clipboard = text; } } },
+    Uri: { parse: (value: string) => value, joinPath: (...args: any[]) => args.join('/'), file: (path: string) => path, from: (uri: any) => uri }, ViewColumn: { One: 1 }, env: { openExternal: async (url: string) => external.push(url), clipboard: { writeText: async (text: string) => { clipboard = text; } } },
   };
   const loader = Module as unknown as { _load: (...args: any[]) => any };
   const original = loader._load;
@@ -129,7 +141,6 @@ test('graph context commands use the displayed comparison and dispose with the p
   try {
     loader._load = function (id: string, ...args: any[]) {
       if (id === 'vscode') return vscode;
-      if (id === './keyImport') return { ...require('../src/keyImport'), gpgAvailable: async () => { probes++; return false; }, externalKey: async () => { ringReads++; } };
       if (id === './gitService') return { GitService };
       if (id === './gitApi') return { errorMessage: (error: Error) => error.message, getGitRepositories: async () => [repository], getGitRepository: async (root: string) => root === '/other' ? other : repository };
       if (id === './refActions') return { createRefActions: (_git: any, refresh: () => Promise<void>) => ({ run: async (...args: any[]) => { refCalls.push(args); if (args[0] === 'deleteRemoteBranch') { branchExists = false; await refresh(); } } }) };
@@ -142,14 +153,17 @@ test('graph context commands use the displayed comparison and dispose with the p
       } };
       if (id === './branchCompare') return { registerBranchCompare() {} };
       if (id === './explorerActions') return { registerExplorerActions() {} };
-      if (id === './editorBlame') return { registerEditorBlame() {} };
+      if (id === './editorBlame') return { registerEditorBlame() { return {}; } };
       if (id === './l10n') return { t: (s: string, ...values: string[]) => s.replace(/\{(\d+)\}/g, (_: string, n: string) => values[Number(n)]) };
       return original.call(this, id, ...args);
     };
     activate = require('../src/extension').activate;
   } finally { loader._load = original; }
-  activate!({ subscriptions: [], extensionUri: '/extension' } as any);
-  assert.equal(probes, 0);
+  const workspace = new Map<string, unknown>();
+  activate!({ workspaceState: {
+    get(key: string, fallback: unknown) { return workspace.get(key) ?? fallback; },
+    async update(key: string, value: unknown) { workspace.set(key, value); }
+  }, subscriptions: [], extensionUri: '/extension' } as any);
   assert.deepEqual(contexts, []);
   const manifest = require(`${process.cwd()}/package.json`);
   assert.equal(manifest.contributes.menus['scm/title'].length, 1);
@@ -188,9 +202,10 @@ test('graph context commands use the displayed comparison and dispose with the p
   assert.equal(states.at(-1).refs, undefined);
   assert.equal(pageLimit, 65);
   override = 100;
-  await receive({ type: 'loadMore', pageSize: 75 });
+  await receive({ type: 'loadMore', loaded: 2, pageSize: 75 });
   assert.equal(pageLimit, 101);
-  assert.equal(states.at(-1).commits.length, 2);
+  assert.equal(states.at(-1).appendFrom, 2);
+  assert.equal(states.at(-1).commits.length, 1);
   override = undefined;
   assert.equal(refsReads, sidebarReads);
   assert.equal(stashReads, sidebarReads);
@@ -286,27 +301,44 @@ test('graph context commands use the displayed comparison and dispose with the p
   assert.equal(states.at(-1).commits.at(-1).outsideScope, true);
   await receive({ type: 'filter', filters: {} });
   assert.deepEqual(verified, []);
-  await receive({ type: 'select', hash: selected });
+  holdDetails = true;
+  const previousRead = receive({ type: 'select', hash: base });
+  assert.equal(pendingDetails?.aborted, false);
+  const navigating = receive({ type: 'select', hash: selected, keyboard: true });
+  assert.equal(pendingDetails?.aborted, true);
+  holdDetails = false;
+  const repeating = receive({ type: 'select', hash: base, keyboard: true });
+  const click = receive({ type: 'select', hash: selected });
+  assert.deepEqual(loaded, [selected]);
+  await Promise.all([previousRead, navigating, repeating, click]);
   assert.deepEqual(verified, [selected]);
+  assert.equal(payload.files, undefined);
+  assert.ok(startup.indexOf('details') < startup.indexOf('detailFiles'));
+  assert.ok(startup.indexOf('detailFiles') < startup.indexOf('commitSignature'));
+  const issue = { text: '#123', url: 'https://tracker.test/issues/123' };
+  const team = { text: 'TEAM-42', url: 'https://tracker.test/42' };
+  assert.deepEqual(payload.subjectParts, [{ text: 'Fix ' }, issue, { text: ' and ' }, team]);
+  assert.deepEqual(payload.bodyParts, [
+    { text: '    <script>alert(1)</script> & "quotes" ' }, issue, { text: '\n\nSee ' }, team, { text: '.' }
+  ]);
+  for (const url of [issue.url, team.url, 'command:evil', 'https://other.test/'])
+    await receive({ type: 'openIssue', url });
+  assert.deepEqual(external, [issue.url, team.url]);
+  await receive({ type: 'cancelDetails' });
+  await receive({ type: 'openIssue', url: team.url });
+  assert.equal(external.length, 2);
   await receive({ type: 'select', hash: selected, request: 2 });
   await receive({ type: 'diff', hash: selected, path: 'commit.txt' });
   assert.equal(contexts.at(-1)?.[0], 'vscode.diff');
   assert.deepEqual(loaded, [selected]);
+  assert.equal(payload.files[0].path, 'commit.txt');
   assert.deepEqual(verified, [selected, selected]);
   await receive({ type: 'refresh' });
   await receive({ type: 'select', hash: selected, request: 3 });
   assert.deepEqual(loaded, [selected, selected]);
-  assert.equal(probes, 0);
-  assert.equal(ringReads, 0);
-  await commands.get('ideaGitGraph.openPgpKeys')!();
-  assert.equal(probes, 1);
-  assert.deepEqual(information, ['GPG is not installed on this system; PGP key management is disabled.']);
-  await receive({ type: 'importPublicKey', keyId: '1234567890ABCDEF' });
-  assert.equal(disabled, 2);
-  assert.equal(ringReads, 0);
   assert.deepEqual(errors, []);
-  const menus = require(`${process.cwd()}/package.json`).contributes.menus['webview/context'] as { command: string }[];
-  for (const { command } of menus) assert.ok(commands.has(command), `${command} is registered`);
+  const menus = require(`${process.cwd()}/package.json`).contributes.menus['webview/context'] as { command: string; when: string }[];
+  for (const { command, when } of menus) if (!when.includes('ideaGitGraph.changesPlusView')) assert.ok(commands.has(command), `${command} is registered`);
   await commands.get('ideaGitGraph.file.compareLocal')!({ hash: selected, path: 'file.txt', compare: base });
   await commands.get('ideaGitGraph.file.compareLocal')!({ hash: selected });
   assert.deepEqual(fileCalls, [{ type: 'diffLocal', hash: selected, paths: ['file.txt'], compare: base }]);

@@ -14,3 +14,17 @@ node_modules/@vscode/codicons/**
 !node_modules/@vscode/codicons/dist/codicon.ttf
 !node_modules/@vscode/codicons/LICENSE*
 !node_modules/@vscode/codicons/package.json
+
+node_modules/minimatch/dist/mjs/**
+images/icon.svg
+
+*.patch
+**/*.patch
+.env*
+**/.env*
+scripts/**
+tmp/**
+*.sh
+*.js
+*.cjs
+*.mjs

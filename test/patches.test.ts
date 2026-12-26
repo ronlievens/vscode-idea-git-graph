@@ -1,3 +1,4 @@
+import { registerConflictHandler } from '../src/gitProcess';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import Module from 'node:module';
@@ -5,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { applyPatch, changesPatch, checkPatch, commitsPatch, localChanges } from '../src/patches';
+import { applyPatchAutomatically, applyPatch, changesPatch, checkPatch, commitsPatch, localChanges } from '../src/patches';
 
 type Cleanup = { after(fn: () => unknown): void };
 
@@ -97,6 +98,7 @@ test('source control patch commands create, apply and report a clean tree', asyn
   let refreshed = 0;
   const native = { rootUri: { scheme: 'file', fsPath: dir }, status: async () => { refreshed++; } };
   const vscode = {
+    SymbolKind: {}, languages: { registerCodeLensProvider: () => ({ dispose() {} }) },
     commands: { executeCommand: async () => {}, registerCommand: (id: string, fn: () => Promise<void>) => { commands.set(id, fn); return { dispose() {} }; } },
     workspace: { isTrusted: true, textDocuments: [], fs: { writeFile: async (uri: { fsPath: string }, data: Uint8Array) => writeFile(uri.fsPath, data) }, registerTextDocumentContentProvider: () => ({ dispose() {} }) },
     window: {
@@ -118,7 +120,7 @@ test('source control patch commands create, apply and report a clean tree', asyn
       if (id === './operationIndicator') return { registerOperationIndicator: () => () => {} };
       if (id === './branchCompare') return { registerBranchCompare() {} };
       if (id === './explorerActions') return { registerExplorerActions() {} };
-      if (id === './editorBlame') return { registerEditorBlame() {} };
+      if (id === './editorBlame') return { registerEditorBlame() { return {}; } };
       return original.call(this, id, ...args);
     };
     delete require.cache[require.resolve('../src/extension')];
@@ -133,4 +135,47 @@ test('source control patch commands create, apply and report a clean tree', asyn
   assert.equal((await read('file')).toString(), 'new\n');
   assert.equal(refreshed, 1);
   assert.deepEqual(errors, []);
+});
+
+test('automatic three-way conflict opens the wizard without replaying rejects', async t => {
+  const { dir, git, commit } = await repository(t);
+  const base = await commit('file', 'base\n');
+  const theirs = await commit('file', 'theirs\n');
+  const patch = await patchFile(t, await commitsPatch(dir, [theirs]));
+  git('reset', '--hard', base);
+  await commit('file', 'ours\n');
+  const opened: string[] = [];
+  const handler = registerConflictHandler(async root => { opened.push(root); });
+  t.after(() => handler.dispose());
+  assert.equal(await applyPatchAutomatically(dir, patch), 'conflicts');
+  assert.deepEqual(opened, [dir]);
+  assert.equal((await localChanges(dir)).conflicted, true);
+});
+
+test('missing preimage writes rejects for a patch without blob IDs', async t => {
+  const { dir, commit, read } = await repository(t);
+  await commit('file', 'ours\n');
+  const patch = await patchFile(t, '--- a/file\n+++ b/file\n@@ -1 +1 @@\n-base\n+theirs\n');
+  await assert.rejects(applyPatchAutomatically(dir, patch));
+  assert.match(String(await read('file.rej')), /theirs/);
+});
+
+test('shifted context applies without staging changes', async t => {
+  const { dir, commit, git, write, read } = await repository(t);
+  const base = '1\n2\n3\n4\n5\n6\n7\n8\n9\n';
+  await commit('file', base);
+  const changed = base.replace('5', 'five');
+  await write('file', changed);
+  const file = await patchFile(t, await changesPatch(dir, 'all'));
+  await write('file', 'prefix\n' + base);
+  assert.equal(await applyPatchAutomatically(dir, file), 'plain');
+  assert.equal(String(await read('file')), 'prefix\n' + changed);
+  assert.equal(git('diff', '--cached'), '');
+});
+
+test('patch validation rejects paths outside the worktree', async t => {
+  const { dir } = await repository(t);
+  const file = await patchFile(t, '--- /dev/null\n+++ b/../outside\n@@ -0,0 +1 @@\n+text\n');
+  await assert.rejects(checkPatch(dir, file));
+  await assert.rejects(applyPatch(dir, file));
 });

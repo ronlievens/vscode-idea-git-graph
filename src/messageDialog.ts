@@ -1,21 +1,21 @@
 import type * as vscode from 'vscode';
 import { webviewSecurity } from './webviewSecurity';
-import { isRecord } from './validation';
+import { isWebviewMessage } from './validation';
 import { t } from './l10n';
 
 const escape = (value: string) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-export const isMessage = (value: unknown): value is string => typeof value === 'string' && !!value.trim() && !value.includes('\0');
+const isMessage = (value: unknown): value is string => typeof value === 'string' && !!value.trim() && !value.includes('\0');
 
 /** A multiline commit message dialog; showInputBox would drop the line breaks. Resolves undefined on cancel. */
 export function askCommitMessage(api: typeof vscode, title: string, prompt: string, value: string): Promise<string | undefined> {
   const panel = api.window.createWebviewPanel('ideaGitGraph.commitMessage', title, api.ViewColumn.Active,
     { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [] });
-  const { nonce, meta } = webviewSecurity(panel.webview, { inlineStyle: true });
+  const { nonce, meta } = webviewSecurity(panel.webview);
   return new Promise(resolve => {
     let result: string | undefined;
-    panel.onDidDispose(() => resolve(result));
-    panel.webview.onDidReceiveMessage((message: unknown) => {
-      if (!isRecord(message)) return;
+    panel.onDidDispose(() => { messages.dispose(); resolve(result); });
+    const messages = panel.webview.onDidReceiveMessage((message: unknown) => {
+      if (!isWebviewMessage(message)) return;
       if (message.type === 'ok' && isMessage(message.value)) result = message.value;
       else if (message.type !== 'cancel') return;
       panel.dispose();
@@ -29,10 +29,10 @@ ${meta}
 <style nonce="${nonce}">
 body { color: var(--vscode-foreground); font: var(--vscode-font-size) var(--vscode-font-family); max-width: 800px; margin: auto; padding: 16px; }
 label { display: block; margin-bottom: 8px; overflow-wrap: anywhere; }
-textarea { box-sizing: border-box; width: 100%; resize: vertical; padding: 8px; font-family: var(--vscode-editor-font-family); font-size: var(--vscode-editor-font-size); color: var(--vscode-input-foreground); background: var(--vscode-input-background); border: 1px solid var(--vscode-input-border, var(--vscode-panel-border)); }
+textarea { box-sizing: border-box; width: 100%; resize: vertical; padding: 8px; font-family: var(--vscode-editor-font-family); font-size: var(--vscode-editor-font-size); color: var(--vscode-input-foreground); background: var(--vscode-input-background); border: 1px solid var(--vscode-input-border, var(--border)); }
 textarea:focus { outline: 1px solid var(--vscode-focusBorder); }
 div { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
-button { font: inherit; padding: 4px 16px; border: 1px solid var(--vscode-button-border, transparent); border-radius: 3px; cursor: pointer; color: var(--vscode-button-secondaryForeground); background: var(--vscode-button-secondaryBackground); }
+button { font: inherit; padding: 4px 16px; border: 1px solid var(--vscode-button-border,var(--border)); border-radius: 3px; cursor: pointer; color: var(--vscode-button-secondaryForeground); background: var(--vscode-button-secondaryBackground); }
 #ok { color: var(--vscode-button-foreground); background: var(--vscode-button-background); }
 button:disabled { opacity: .6; cursor: default; }
 </style>

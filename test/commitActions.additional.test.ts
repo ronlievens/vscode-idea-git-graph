@@ -206,3 +206,55 @@ test('amend HEAD uses only the approved index and preserves the complete message
   }), /index changed/);
   assert.equal(git('rev-parse','HEAD'), amended);
 });
+
+test('move copies an unpublished commit before rewriting the source and rejects published or dirty history', async t => {
+  const { moveCommit } = await import('../src/historyEdit');
+  const { GitService } = await import('../src/gitService');
+  const { dir, git, commit } = await repository(t);
+  const service = new GitService(dir);
+  const root = await commit('base');
+  const branch = git('branch', '--show-current');
+  const hash = await commit('move');
+  const tip = await commit('keep');
+  const window = { showQuickPick: async (items: any[]) => items[0], showInputBox: async () => 'destination',
+    showWarningMessage: async () => 'Move Commit' } as any;
+  const move = (id: string) => moveCommit(window, service, id, async () => {});
+  await assert.rejects(move(root), /non-root/);
+  git('update-ref', 'refs/remotes/origin/main', hash);
+  await assert.rejects(move(hash), /remote-tracking/);
+  git('update-ref', '-d', 'refs/remotes/origin/main');
+  await writeFile(join(dir, 'dirty'), 'changes');
+  await assert.rejects(move(hash), /clean/);
+  await rm(join(dir, 'dirty'));
+  assert.equal(git('rev-parse', 'HEAD'), tip);
+  await move(hash);
+  assert.equal(git('branch', '--show-current'), branch);
+  assert.equal(git('ls-tree', '--name-only', 'HEAD'), 'base\nkeep');
+  assert.equal(git('ls-tree', '--name-only', 'destination'), 'base\nmove');
+});
+
+test('split pauses with unstaged files, requires a first part and restores the original tree after replay', async t => {
+  const { splitCommit, continueSplit } = await import('../src/historyEdit');
+  const { GitService } = await import('../src/gitService');
+  const { dir, git, commit } = await repository(t);
+  const service = new GitService(dir);
+  const base = await commit('base');
+  await writeFile(join(dir, 'first'), 'first');
+  git('add', 'first');
+  const target = await commit('second');
+  const tip = await commit('later');
+  const resume = () => continueSplit(service, async () => {});
+  assert.equal(await splitCommit({ showWarningMessage: async () => 'Split Commit' } as any, service, target), true);
+  assert.equal(git('rev-parse', 'HEAD'), base);
+  assert.equal(git('diff', '--cached', '--name-only'), '');
+  await assert.rejects(resume(), /first part/);
+  git('add', 'first');
+  git('commit', '-qm', 'part one');
+  await assert.rejects(resume(), /stage or commit/);
+  git('add', 'second');
+  await resume();
+  assert.equal(git('log', '-3', '--format=%s'), 'later\nsecond\npart one');
+  assert.equal(git('rev-parse', 'HEAD^{tree}'), git('rev-parse', tip + '^{tree}'));
+  assert.equal(git('status', '--porcelain'), '');
+  await assert.rejects(resume(), /No split/);
+});

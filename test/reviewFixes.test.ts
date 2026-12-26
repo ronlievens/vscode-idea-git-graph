@@ -51,6 +51,7 @@ test('graph reload keeps loaded pages and patch export rejects merge commits', a
   const native = { rootUri: { scheme: 'file', fsPath: dir }, state: { onDidChange: () => ({ dispose() {} }), indexChanges: [], workingTreeChanges: [], untrackedChanges: [] }, status: async () => {} };
   const commands = new Map<string, unknown>();
   const vscode = {
+    SymbolKind: {}, languages: { registerCodeLensProvider: () => ({ dispose() {} }) },
     commands: { executeCommand: async () => {}, registerCommand: (id: string, fn: unknown) => { commands.set(id, fn); return { dispose() {} }; } },
     workspace: { onDidChangeConfiguration: () => ({ dispose() {} }), isTrusted: true, fs: { writeFile: async () => { written = true; } }, registerTextDocumentContentProvider: () => ({ dispose() {} }), getConfiguration: () => ({ get: () => 20 }) },
     window: { createWebviewPanel: () => ({ webview: { asWebviewUri: (uri: unknown) => uri, cspSource: 'test', html: '', postMessage: async (message: any) => { if (message.type === 'state') states.push(message.state); }, onDidReceiveMessage: (fn: typeof receive) => { receive = fn; return { dispose() {} }; } }, onDidDispose() {}, onDidChangeViewState() {}, reveal() {} }), showSaveDialog: async () => 'patch', showErrorMessage: async (message: string) => { errors.push(message); }, withProgress: async (_options: unknown, task: () => unknown) => task() },
@@ -66,11 +67,11 @@ test('graph reload keeps loaded pages and patch export rejects merge commits', a
       if (id === './operationIndicator') return { registerOperationIndicator: () => () => {} };
       if (id === './branchCompare') return { registerBranchCompare() {} };
       if (id === './explorerActions') return { registerExplorerActions() {} };
-      if (id === './editorBlame') return { registerEditorBlame() {} };
+      if (id === './editorBlame') return { registerEditorBlame() { return {}; } };
       return original.call(this, id, ...args);
     };
     delete require.cache[require.resolve('../src/extension')];
-    require('../src/extension').activate({ subscriptions: [], extensionUri: '/extension' });
+    require('../src/extension').activate({ workspaceState: { get() {}, async update() {} }, subscriptions: [], extensionUri: '/extension' });
     await (commands.get('ideaGitGraph.open') as () => Promise<void>)();
     await receive({ type: 'refresh' });
     await receive({ type: 'loadMore' });

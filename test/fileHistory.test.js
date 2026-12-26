@@ -43,25 +43,29 @@ function setup(fileHistoryDiff = async hash => `patch ${hash}`, fileHistory) {
 function frontend(html) {
   class Node {
     constructor() {
-      this.children = []; this.events = {}; this.textContent = ''; this.disabled = false;
+      this.style = {}; this.children = []; this.events = {}; this.textContent = ''; this.disabled = false;
       const classes = new Set();
       this.classList = { add: name => classes.add(name), remove: name => classes.delete(name), contains: name => classes.has(name) };
     }
-    appendChild(node) { this.children.push(node); }
+    appendChild(node) { node.parent = this; this.children.push(node); }
+    after(fragment) { this.parent.children.splice(this.parent.children.indexOf(this) + 1, 0, ...fragment.children); }
+    remove() { this.parent.children.splice(this.parent.children.indexOf(this), 1); }
+    matches() { return false; }
     replaceChildren(...nodes) { this.children = nodes; }
     get firstElementChild() { return this.children[0]; }
     addEventListener(name, callback) { this.events[name] = callback; }
   }
   const elements = Object.fromEntries(['history', 'retry', 'sentinel', 'commits', 'warning', 'status', 'detail', 'diff'].map(id => [id, new Node()]));
+  elements.commits.parentElement = new Node();
   elements.history.clientHeight = 800;
   elements.commits.appendChild({ offsetHeight: 20 });
   class IntersectionObserver {
     constructor(callback) { this.callback = callback; }
-    observe(element) { element.intersect = () => this.callback([{ isIntersecting: true }]); }
+    observe(element) { element.intersect = (isIntersecting = true) => this.callback([{ target: element, isIntersecting, boundingClientRect: { height: 2100 } }]); }
     disconnect() {}
   }
   const document = {
-    getElementById: id => elements[id], createElement: () => new Node(),
+    createDocumentFragment: () => new Node(), getElementById: id => elements[id], createElement: () => new Node(),
     querySelectorAll: () => elements.commits.children.filter(row => row.classList.contains('selected')),
   };
   const window = { addEventListener: (name, callback) => { window[name] = callback; } };
@@ -254,14 +258,27 @@ test('frontend ignores stale diffs and displays the selected patch or error', ()
 
 test('side-by-side hunks align changes, preserve line numbers and render text safely', () => {
   const { panel } = setup();
-  const { elements, send } = frontend(panel.webview.html);
+  const { elements, send, messages } = frontend(panel.webview.html);
   send({ type: 'commits', commits });
   send({ type: 'diff', hash: commits[0].hash, patch: [
     'diff --git a/file b/file', '--- a/file', '+++ b/file', '@@ -5,3 +8,4 @@',
     ' context', '-old', '\\ No newline at end of file', '+<img src=x>', '+extra', ' tail',
     '@@ -20 +30 @@', '-last', '+new', '\\ No newline at end of file', ''
   ].join('\n') });
-  const rows = elements.diff.children[0].children;
+  const grid = elements.diff.children[0].children;
+  const gaps = grid.filter(row => row.className === 'diff-grid context-gap');
+  assert.equal(gaps.length, 3);
+  const controls = gaps[0].children[0].children;
+  assert.deepEqual(controls.map(button => button.textContent), ['Expand +5 lines', 'Expand +20 lines', 'Expand all']);
+  controls[0].onclick();
+  const request = messages.at(-1);
+  assert.equal(request.type, 'context');
+  assert.equal(request.hash, commits[0].hash);
+  send({ type:'context', request:request.request, lines:Array.from({length:35}, (_, i) => 'row ' + i) });
+  assert.equal(gaps[0].children[2].children[1].textContent, 'row 2');
+  controls[2].onclick();
+  assert.equal(gaps[0].children.length, 14);
+  const rows = grid.filter(row => !gaps.includes(row));
   assert.equal(rows[2].textContent, '@@ -5,3 +8,4 @@');
   assert.equal(rows[3].children[0].textContent, '5');
   assert.equal(rows[4].children[0].textContent, '8');
@@ -282,7 +299,8 @@ test('diff displays blank lines with their original line numbers', () => {
   send({ type: 'commits', commits });
   send({ type: 'diff', hash: commits[0].hash, patch: '@@ -1,5 +1,5 @@\n first\n \n-  \n-old\n+\n+new\n last\n' });
   const rows = elements.diff.children[0].children;
-  assert.equal(rows.length, 13);
+  assert.equal(rows.length, 14);
+  assert.equal(rows[13].className, 'diff-grid context-gap');
   for (const index of [5, 6]) {
     assert.equal(rows[index].children[0].textContent, '2');
     assert.equal(rows[index].children[1].textContent, '');
@@ -367,4 +385,41 @@ test('file history follows moves and selection history returns range patches', a
       assert.equal(page.hasMore, skip + 1 < expected.length);
     }
   }
+});
+
+test('large diffs mount nearby blocks and restore evicted rows at the same line numbers', () => {
+  const { panel } = setup();
+  const { elements, send } = frontend(panel.webview.html);
+  send({ type: 'commits', commits });
+  const patch = '@@ -1,500 +1,500 @@\n' + ' context\n'.repeat(500);
+  send({ type: 'diff', hash: commits[0].hash, patch });
+  const blocks = elements.diff.firstElementChild.children.slice(2);
+  assert.equal(blocks.length, 6);
+  const block = blocks[2];
+  assert.equal(block.children.length, 0);
+  block.intersect();
+  assert.equal(block.children.length, 200);
+  block.intersect(false);
+  assert.equal(block.children.length, 0);
+  assert.equal(block.style.height, '2100px');
+  block.intersect();
+  assert.equal(block.firstElementChild.firstElementChild.textContent, '200');
+});
+
+test('offscreen history pages release their rows and restore selection at the measured height', () => {
+  const { elements, send, messages } = frontend(setup().panel.webview.html);
+  send({ type: 'commits', commits: Array.from({ length: 100 }, (_, i) => ({ ...commits[0], hash: String(i) })) });
+  send({ type: 'commits', append: true, commits });
+  const page = elements.commits.parentElement.children[1];
+  page.children[1].events.click();
+  const count = messages.length;
+  page.intersect(false);
+  assert.equal(page.children.length, 1);
+  assert.equal(page.firstElementChild.style.height, '2100px');
+  page.intersect(true);
+  assert.equal(page.children.length, 2);
+  assert.equal(page.children[1].classList.contains('selected'), true);
+  assert.equal(messages.length, count);
+  send({ type: 'commits', commits: [] });
+  assert.equal(elements.commits.parentElement.children.length, 1);
 });

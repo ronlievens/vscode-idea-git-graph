@@ -3,6 +3,15 @@ const assert = require('node:assert/strict');
 const manifest = require('../package.json');
 const labels = require('../package.nls.json');
 
+test('manifest menus and localized strings resolve without orphaned entries', () => {
+  const commands = new Set(manifest.contributes.commands.map(item => item.command));
+  for (const entry of Object.values(manifest.contributes.menus).flat()) {
+    if (entry.command) assert.ok(commands.has(entry.command), entry.command);
+  }
+  const references = [...JSON.stringify(manifest).matchAll(/%([\w.]+)%/g)].map(match => match[1]);
+  assert.deepEqual(new Set(Object.keys(labels)), new Set(references));
+});
+
 test('commit selection menu exposes all selection actions', () => {
   for (const action of ['multiSquash', 'multiCherryPick', 'copyRevisions', 'createPatch', 'multiRevert', 'multiDrop']) {
     const id = `ideaGitGraph.context.${action}`;
@@ -23,28 +32,20 @@ test('create patch is offered for a single commit', () => {
   assert.ok(manifest.contributes.menus['webview/context'].some(entry => entry.command === 'ideaGitGraph.context.createPatch' && entry.when.endsWith('webviewSection == commit')));
 });
 
-test('patch commands have localized titles, icons and distinct SCM menus', () => {
+test('patch commands have localized titles, icons and only Apply Patch appears in the title toolbar', () => {
   for (const id of ['ideaGitGraph.applyPatch', 'ideaGitGraph.createPatch']) {
     const command = manifest.contributes.commands.find(entry => entry.command === id);
     assert.match(command.icon, /^\$\(.+\)$/);
     assert.ok(labels[command.title.slice(1, -1)]);
   }
   const menus = manifest.contributes.menus;
-  assert.ok(menus['view/title'].some(entry => entry.when === 'view == ideaGitGraph.changesPlusView' && entry.command === 'ideaGitGraph.applyPatch' && entry.group.startsWith('navigation')));
+  assert.deepEqual(menus['view/title'].filter(item => item.command === 'ideaGitGraph.applyPatch'), [
+    {command:'ideaGitGraph.applyPatch', when:'view == ideaGitGraph.changesPlusView', group:'navigation@3'}
+  ]);
+  assert.equal(manifest.contributes.commands.find(item => item.command === 'ideaGitGraph.applyPatch').enablement, 'isWorkspaceTrusted');
   for (const menu of ['scm/inputBox', 'scm/title', 'view/title']) {
     assert.ok(!menus[menu]?.some(item => item.command === 'ideaGitGraph.createPatch'));
   }
-});
-
-test('PGP Keys appears next to the Source Control patch buttons', () => {
-  const id = 'ideaGitGraph.openPgpKeys';
-  const command = manifest.contributes.commands.find(entry => entry.command === id);
-  assert.equal(labels[command.title.slice(1, -1)], 'PGP Keys');
-  assert.equal(command.icon, '$(key)');
-  const button = manifest.contributes.menus['view/title'].find(entry => entry.command === id);
-  assert.ok(button.group.startsWith('navigation'));
-  assert.doesNotMatch(button.when, /ideaGitGraph\.gpgAvailable/);
-  assert.doesNotMatch(command.enablement, /gpgAvailable/);
 });
 
 test('command categories group short, localized titles in the palette', () => {
@@ -79,7 +80,7 @@ test('amend with staged changes is offered only on the HEAD commit', () => {
 test('Changes Plus exposes repository icons in the native title toolbar', () => {
   const toolbar = manifest.contributes.menus['view/title'].filter(item =>
     item.when === 'view == ideaGitGraph.changesPlusView' && item.group.startsWith('navigation@'));
-  for (const [i,action] of ['refreshChangesPlus','open','updateProject','applyPatch','openPgpKeys'].entries()) {
+  for (const [i,action] of ['refreshChangesPlus','open','applyPatch'].entries()) {
     const id = 'ideaGitGraph.' + action;
     assert.equal(toolbar[i].command,id);
     assert.equal(toolbar[i].group,'navigation@' + (i+1));
@@ -90,7 +91,9 @@ test('Changes Plus exposes repository icons in the native title toolbar', () => 
 test('Changes Plus exposes a single direct mode toggle and no overflow or Commit shortcut', () => {
   const view = 'view == ideaGitGraph.changesPlusView';
   const menu = manifest.contributes.menus['view/title'].filter(item => item.when.startsWith(view));
-  assert.equal(menu.length, 7);
+  assert.equal(menu.length, 5);
+  for (const action of ['changesPlus.newList', 'changesPlus.shelve', 'stash', 'createPatch'])
+    assert.ok(!menu.some(item => item.command === 'ideaGitGraph.' + action));
   assert.ok(menu.every(item => item.group.startsWith('navigation')));
   for (const [mode, prefix, icon] of [['Tree', '!', '$(list-tree)'], ['List', '', '$(list-flat)']]) {
     const command = 'ideaGitGraph.changesPlus' + mode;

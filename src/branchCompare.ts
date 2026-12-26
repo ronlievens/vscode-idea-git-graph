@@ -7,7 +7,7 @@ import { t } from './l10n';
 
 const limit = 500;
 
-export interface BranchComparison {
+interface BranchComparison {
   left: Commit[];
   right: Commit[];
   leftTruncated: boolean;

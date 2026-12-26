@@ -5,16 +5,16 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { GitService, updateProjectArgs } from '../src/gitService';
-import { autoStashEnabled, rebaseBranch, updateProject } from '../src/updateProject';
+import { autoStashEnabled, rebaseBranch, updateProject, updateWorkspace } from '../src/updateProject';
 
-test('Update Project contributes an SCM button and scoped strategy', () => {
+test('Update Project contributes a palette command and scoped strategy', () => {
   const { contributes } = require(join(process.cwd(), 'package.json'));
   const labels = require(join(process.cwd(), 'package.nls.json'));
   const id = 'ideaGitGraph.updateProject';
   const command = contributes.commands.find((entry: any) => entry.command === id);
   assert.equal(labels[command.title.slice(1, -1)], 'Update Project');
   assert.equal(command.icon, '$(repo-pull)');
-  assert.ok(contributes.menus['view/title'].some((entry: any) => entry.command === id && entry.when === 'view == ideaGitGraph.changesPlusView'));
+  assert.ok(!contributes.menus['view/title'].some((entry: any) => entry.command === id && entry.when === 'view == ideaGitGraph.changesPlusView'));
   assert.ok(!contributes.keybindings?.some((entry: any) => entry.command === id));
   const setting = contributes.configuration.properties['ideaGitGraph.updateProject.strategy'];
   assert.equal(setting.default, 'rebase');
@@ -30,7 +30,7 @@ test('Update Project passes exactly one supported strategy flag to git pull', ()
   assert.throws(() => updateProjectArgs('--force'), /Unknown Update Project strategy/);
 });
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, submodules = false) {
   const dir = mkdtempSync(join(tmpdir(), 'git-update-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
@@ -59,6 +59,7 @@ function fixture(t: TestContext) {
       } };
       assert.equal(section, 'ideaGitGraph');
       return { get: (name: string, fallback: string) => {
+        if (name === 'updateProject.submodules') return submodules;
         assert.equal(name, 'updateProject.strategy');
         assert.equal(fallback, 'rebase');
         return strategy ?? fallback;
@@ -88,8 +89,19 @@ function fixture(t: TestContext) {
     git('checkout', '-q', 'main');
     git('branch', '--set-upstream-to=upstream', 'main');
   };
-  return { git, commit, track, run, rebase, dirty, read, events, warnings, errors };
+  return { rootUri, api, git, commit, track, run, rebase, dirty, read, events, warnings, errors };
 }
+
+test('recursive updates are opt-in after a successful pull', async t => {
+  const update = t.mock.method(GitService.prototype, 'updateSubmodules', async () => {});
+  for (const enabled of [false, true]) {
+    const { track, run, errors } = fixture(t, enabled);
+    track();
+    await run();
+    assert.deepEqual(errors, []);
+    assert.equal(update.mock.callCount(), Number(enabled));
+  }
+});
 
 test('no upstream and detached HEAD both stop before pulling', async t => {
   const { git, run, warnings, events } = fixture(t);
@@ -176,5 +188,40 @@ test('disabling autoStash overrides native Git defaults for pull and branch reba
   await assert.rejects(rebase(false), /rebase failed/);
   assert.equal(git('rev-parse', 'HEAD'), head);
   assert.equal(read('file'), 'local edits\n');
+  assert.equal(git('stash', 'list'), '');
+});
+
+test('workspace update skips untracked branches and continues with a tracked repository', async t => {
+  const skipped = fixture(t), tracked = fixture(t);
+  tracked.track();
+  const api = tracked.api('ff-only');
+  const events: string[] = [];
+  api.window.withProgress = async (_: unknown, task: Function) => {
+    events.push('progress');
+    await task({ report() {} }, {});
+  };
+  api.window.showWarningMessage = (title: string, options: {detail:string}) => {
+    assert.match(title, /1\/2/);
+    assert.match(options.detail, /no upstream/);
+    assert.match(options.detail, /Updated \(ff-only\)/);
+    events.push('summary');
+  };
+  await updateWorkspace(api, [skipped, tracked].map(({rootUri}) => ({
+    rootUri, status: async () => { events.push('status'); }
+  } as any)), async () => { events.push('graph'); });
+  assert.equal(tracked.read('file'), 'upstream change\n');
+  assert.deepEqual(events, ['progress','status','status','graph','summary']);
+});
+
+test('Smart Update retries a blocked rebase and restores unstaged edits', async t => {
+  const { track, dirty, api, rootUri, git, read, errors } = fixture(t);
+  track();
+  dirty('other');
+  const ui = api('rebase', false);
+  ui.window.showWarningMessage = async () => 'Smart Update';
+  await updateProject(ui, { rootUri, status: async () => {} } as any, () => undefined);
+  assert.deepEqual(errors, []);
+  assert.equal(read('file'), 'upstream change\n');
+  assert.equal(read('other'), 'local edits\n');
   assert.equal(git('stash', 'list'), '');
 });

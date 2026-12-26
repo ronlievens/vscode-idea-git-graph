@@ -20,13 +20,13 @@ test('explorer actions use the selected repository and protect unrelated changes
   let title = '', receive: (message: any) => Promise<void> = async () => {};
   let trusted = true, confirmed = false, refreshes = 0;
   let input: string | undefined = 'selected only';
-  let extensionAvailable = true, enabled = true, active = true, activations = 0, failAdd = false;
+  let extensionAvailable = true, enabled = true, active = true, activations = 0;
   let picked: any;
-  const repo = { rootUri: { fsPath: dir }, status: async () => { refreshes++; }, add: async () => { if (failAdd) throw new Error('add failed'); }, push: async () => { throw new Error('push failed'); }, pull: async () => {}, fetch: async () => {} };
+  const repo = { rootUri: { fsPath: dir }, status: async () => { refreshes++; } };
   const api = { repositories: [repo], getRepository: (uri: { fsPath: string }) => uri.fsPath === dir || uri.fsPath.startsWith(dir + '/') ? repo : null };
   const extension = { get isActive() { return active; }, get exports() { return { enabled, getAPI: () => api }; }, activate: async () => { activations++; return { enabled, getAPI: () => api }; } };
   const mock = {
-    Uri: { isUri: (value: any) => value && typeof value.fsPath === 'string', parse: (value: string) => ({ scheme: new URL(value).protocol.slice(0, -1), fsPath: decodeURIComponent(new URL(value).pathname) }), file: (fsPath: string) => ({ scheme: 'file', fsPath }), from: (value: any) => value },
+    Uri: { joinPath: (root: any, path: string) => ({ scheme: 'file', fsPath: join(root.fsPath, path) }), isUri: (value: any) => value && typeof value.fsPath === 'string', parse: (value: string) => ({ scheme: new URL(value).protocol.slice(0, -1), fsPath: decodeURIComponent(new URL(value).pathname) }), file: (fsPath: string) => ({ scheme: 'file', fsPath }), from: (value: any) => value },
     commands: { registerCommand: (id: string, handler: (...args: any[]) => Promise<void>) => { handlers[id] = handler; return { dispose() {} }; }, executeCommand: async (...args: any[]) => { executed.push(args); } },
     extensions: { getExtension: () => extensionAvailable ? extension : undefined },
     workspace: { get isTrusted() { return trusted; }, textDocuments: [] as any[], openTextDocument: async (value: unknown) => value },
@@ -41,11 +41,12 @@ test('explorer actions use the selected repository and protect unrelated changes
   const { registerExplorerActions } = await import('../src/explorerActions');
   const subscriptions: unknown[] = [];
   registerExplorerActions({ subscriptions } as any);
-  assert.equal(subscriptions.length, 23);
+  assert.equal(Object.keys(handlers).length, 20);
   const uri = { scheme: 'file', fsPath: join(dir, 'a') };
-  await handlers['ideaGitGraph.explorer.add']({ uri: `file://${uri.fsPath}` });
-  assert.equal(refreshes, 1);
-  await handlers['ideaGitGraph.explorer.commit'](uri);
+  for (const action of ['add', 'push', 'pull', 'fetch']) {
+    assert.equal(handlers[`ideaGitGraph.explorer.${action}`], undefined);
+  }
+  await handlers['ideaGitGraph.explorer.commit']({ uri: `file://${uri.fsPath}` });
   await handlers['ideaGitGraph.explorer.history'](uri);
   assert.equal(title, 'History: a');
   await receive({ type: 'ready' });
@@ -64,14 +65,14 @@ test('explorer actions use the selected repository and protect unrelated changes
   await handlers['ideaGitGraph.explorer.rollback'](uri);
   assert.equal(await readFile(uri.fsPath, 'utf8'), 'new');
   assert.equal(git('show', ':b'), 'staged');
-  assert.equal(refreshes, 3);
+  assert.equal(refreshes, 2);
   trusted = false;
-  await handlers['ideaGitGraph.explorer.add'](uri);
+  await handlers['ideaGitGraph.explorer.commit'](uri);
   trusted = true;
-  await handlers['ideaGitGraph.explorer.add']({ scheme: 'file', fsPath: '/outside' });
-  await handlers['ideaGitGraph.explorer.add'](uri, [uri, uri]);
+  await handlers['ideaGitGraph.explorer.commit']({ scheme: 'file', fsPath: '/outside' });
+  await handlers['ideaGitGraph.explorer.commit'](uri, [uri, uri]);
   assert.equal(errors.length, 3);
-  assert.equal(refreshes, 3);
+  assert.equal(refreshes, 2);
 
   const run = (action: string, ...args: any[]) => handlers[`ideaGitGraph.explorer.${action}`](...args);
   const expectError = async (action: string, expected: RegExp, ...args: any[]) => {
@@ -83,33 +84,29 @@ test('explorer actions use the selected repository and protect unrelated changes
 
   extensionAvailable = false;
   await expectError('diff', /extension is unavailable/i, uri);
-  await run('clone');
-  assert.deepEqual(executed.pop(), ['git.clone']);
   trusted = false;
-  await expectError('clone', /trusted workspace/i);
+  await expectError('newBranch', /trusted workspace/i);
   trusted = true; extensionAvailable = true; enabled = false;
   await expectError('diff', /extension is disabled/i, uri);
   enabled = true; active = false;
-  await run('fetch');
+  await run('history', uri);
   assert.equal(activations, 1);
   active = true;
 
-  await expectError('add', /local file or folder/i, { nonsense: true });
-  await expectError('add', /local file or folder/i, { scheme: 'https', fsPath: '/a' });
-  await expectError('add', /no git repository for the selected item/i, { scheme: 'file', fsPath: '/outside' });
-  await expectError('add', /select a file or folder within/i);
+  await expectError('commit', /local file or folder/i, { nonsense: true });
+  await expectError('commit', /local file or folder/i, { scheme: 'https', fsPath: '/a' });
+  await expectError('commit', /no git repository for the selected item/i, { scheme: 'file', fsPath: '/outside' });
+  await expectError('commit', /select a file or folder within/i);
   await expectError('history', /select a file, not a folder/i, { scheme: 'file', fsPath: dir });
   const originalGetRepository = api.getRepository;
   api.getRepository = () => repo;
-  await expectError('add', /outside the repository/i, { scheme: 'file', fsPath: join(dir, '..', 'outside') });
+  await expectError('commit', /outside the repository/i, { scheme: 'file', fsPath: join(dir, '..', 'outside') });
   api.getRepository = originalGetRepository;
 
-  failAdd = true;
+  input = 'invalid branch';
   const beforeFailure = refreshes;
-  await expectError('add', /add failed/i, uri);
-  await expectError('push', /push failed/i);
-  assert.equal(refreshes, beforeFailure + 2);
-  failAdd = false;
+  await expectError('newBranch', /Git action failed/i);
+  assert.equal(refreshes, beforeFailure + 1);
 
   input = undefined;
   const beforeCancel = refreshes;
@@ -143,15 +140,16 @@ test('explorer actions use the selected repository and protect unrelated changes
   assert.equal(executed.pop()![0], 'vscode.diff');
 
   api.repositories.length = 0;
-  await expectError('fetch', /no git repository available/i);
+  await expectError('newBranch', /no git repository available/i);
   const expectedErrorCount = errors.length;
   api.repositories.push(repo, repo);
   picked = undefined;
   const beforePick = refreshes;
-  await run('fetch');
+  await run('newBranch');
   assert.equal(refreshes, beforePick);
   picked = 1;
-  await run('pull');
+  input = 'picked-branch';
+  await run('newBranch');
   assert.equal(refreshes, beforePick + 1);
   api.repositories.pop();
 
@@ -170,4 +168,38 @@ test('explorer actions use the selected repository and protect unrelated changes
   await run('branches');
   assert.equal(refreshes, beforeBranchCancel + 1);
   assert.equal(errors.length, expectedErrorCount);
+
+  const folder = { scheme: 'file', fsPath: join(dir, 'folder') };
+  await expectError('compareFolderRef', /directory/i, uri);
+  await writeFile(join(dir, 'folder', 'old'), 'old content');
+  await writeFile(join(dir, 'folder', 'remove'), 'delete content');
+  await writeFile(join(dir, 'outside'), 'outside content');
+  git('add', '.');
+  git('commit', '-qm', 'folder baseline');
+  const hash = git('rev-parse', 'HEAD');
+  git('mv', 'folder/old', 'folder/new name');
+  git('mv', 'outside', 'folder/incoming');
+  git('mv', 'folder/remove', 'moved-out');
+  await writeFile(join(dir, 'folder', 'untracked'), 'not in diff');
+  await writeFile(join(dir, 'a'), 'outside folder');
+  input = hash;
+  for (const action of ['compareFolderRevision', 'compareFolderRef']) {
+    await run(action, folder);
+    const [command, , resources] = executed.pop()!;
+    assert.equal(command, 'vscode.changes');
+    assert.deepEqual(resources.map(([local]: any[]) => local.fsPath).sort(),
+      ['incoming', 'new name', 'remove'].map(name => join(folder.fsPath, name)));
+    for (const [local, before, after] of resources) {
+      const snapshot = JSON.parse(before.query);
+      if (local.fsPath.endsWith('new name')) assert.equal(snapshot.path, 'folder/old');
+      if (local.fsPath.endsWith('incoming')) assert.equal(snapshot.revision, '');
+      if (local.fsPath.endsWith('remove')) assert.equal(JSON.parse(after.query).revision, '');
+      else assert.equal(after, local);
+    }
+  }
+  input = 'HEAD';
+  await run('compareFolderRevision', { scheme: 'file', fsPath: dir });
+  assert.ok(executed.pop()![2].some(([file]: any[]) => file.fsPath === uri.fsPath));
+  trusted = false;
+  await expectError('compareFolderRevision', /trusted workspace/i, folder);
 });

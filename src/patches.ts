@@ -1,9 +1,9 @@
-import { GitError, runGit } from './gitProcess';
-import { isHash } from './validation';
+import { notifyConflicts, GitError, runGit } from './gitProcess';
+import { isHash, isRepositoryPath } from './validation';
 import { t } from './l10n';
 
 export type ChangeScope = 'all' | 'staged' | 'unstaged';
-export type ApplyMode = 'plain' | '3way' | 'reject';
+type ApplyMode = 'plain' | '3way' | 'reject';
 
 // Explicit prefixes keep patches applicable when diff.noprefix or diff.mnemonicPrefix is set.
 const diffOptions = ['--binary', '--no-ext-diff', '--no-textconv', '--no-color', '--src-prefix=a/', '--dst-prefix=b/'];
@@ -49,11 +49,48 @@ export async function changesPatch(repository: string, scope: ChangeScope): Prom
 
 /** Rejects when the file is not a patch that Git can read. */
 export async function checkPatch(repository: string, file: string): Promise<void> {
-  await runGit(repository, ['apply', '--numstat', '--', file]);
+  const stats = await runGit(repository, ['apply', '--numstat', '-z', '--', file]);
+  for (const row of stats.toString().split('\0')) {
+    if (!row) continue;
+    const path = row.replace(/^[0-9-]+\t[0-9-]+\t/, '');
+    if (!isRepositoryPath(path) || path.split('/').some(part => part.toLowerCase() === '.git'))
+      throw new Error(t('Invalid path'));
+  }
 }
 
 /** A plain apply changes nothing on failure; 3way and reject can leave a partial result. */
 export async function applyPatch(repository: string, file: string, mode: ApplyMode = 'plain'): Promise<void> {
   if (!['plain', '3way', 'reject'].includes(mode)) throw new Error(t('Invalid patch mode'));
+  await checkPatch(repository, file);
   await runGit(repository, ['apply', ...(mode === 'plain' ? [] : [`--${mode}`]), '--', file]);
+}
+
+export async function applyPatchAutomatically(repository: string, file: string) {
+  if ((await localChanges(repository)).conflicted) throw new Error(t('Resolve existing conflicts first.'));
+  try {
+    await applyPatch(repository, file);
+    return 'plain';
+  } catch (error) {
+    if (!(error instanceof GitError) || error.code !== 1) throw error;
+  }
+  // Probe before writing. Never retry a real three-way merge that changed the index.
+  try {
+    await runGit(repository, ['apply', '--check', '--3way', '--', file]);
+  } catch (error) {
+    if (!(error instanceof GitError) || error.code !== 1) throw error;
+    try { await applyPatch(repository, file, 'reject'); }
+    catch (reject) {
+      if (!(reject instanceof GitError)) throw reject;
+      throw new Error(t('Parts of the patch may have been applied. Check the working tree and .rej files.\n{0}', reject.message));
+    }
+    return 'reject';
+  }
+  try {
+    await applyPatch(repository, file, '3way');
+    return '3way';
+  } catch (error) {
+    if (!(await localChanges(repository)).conflicted) throw error;
+    await notifyConflicts(repository);
+    return 'conflicts';
+  }
 }

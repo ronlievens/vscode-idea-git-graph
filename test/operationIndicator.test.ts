@@ -54,7 +54,7 @@ test('indicator hides when clean and offers only relevant merge actions', async 
   await click();
   assert.equal(visible, true);
   assert.equal(item.text, '$(error) Merge in progress');
-  assert.deepEqual(menu, ['Open Conflicted Files', 'Open in 3-Way Merge Tool', 'Conflicts Dashboard', 'Continue Merge', 'Abort Merge']);
+  assert.deepEqual(menu, ['Open Conflicted Files', 'Open in Merge Editor', 'Conflicts Dashboard', 'Continue Merge', 'Abort Merge']);
   state = { operation:'bisect', label:'Bisect in progress (~2 steps)', conflicts:[] };
   await click();
   assert.equal(item.text, '$(search) Bisect in progress (~2 steps)');

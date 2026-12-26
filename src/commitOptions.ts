@@ -1,9 +1,10 @@
+import { isHash } from './validation';
+import { t } from './l10n';
 import type { Memento } from 'vscode';
 export interface CommitOptions {
   author: string;
   amend: boolean;
   signoff: boolean;
-  sign: boolean;
   format: boolean;
   organize: boolean;
   todo: boolean;
@@ -11,8 +12,8 @@ export interface CommitOptions {
 }
 
 export const defaults: CommitOptions = {
-  author: '', amend: false, signoff: false, sign: false,
-  format: false, organize: false, todo: false, after: 'none'
+  author: '', amend: false, signoff: false,
+  format: false, organize: false, todo: true, after: 'none'
 };
 
 function validOption(key: string, value: unknown): key is keyof CommitOptions {
@@ -53,24 +54,35 @@ export class CommitDraft {
   }
 }
 
-export function commitArguments(options: CommitOptions): string[] {
+export function commitArguments(options: CommitOptions, fixup?: string): string[] {
   const args = ['commit'];
-  if (options.amend) args.push('--amend');
+  if (fixup !== undefined) {
+    if (!isHash(fixup)) throw new Error(t('Invalid fixup target.'));
+    args.push('--fixup=' + fixup);
+  } else if (options.amend) args.push('--amend');
   if (!validOption('author', options.author)) throw new Error('Invalid author.');
   const author = options.author.trim();
   if (author) args.push('--author=' + author);
   if (options.signoff) args.push('--signoff');
-  if (options.sign) args.push('-S');
-  return [...args, '-F', '-'];
+  return fixup ? args : [...args, '-F', '-'];
+}
+
+export function todoScanner(hit: (file: string, hunk: string, line: string) => void) {
+  let file = '', hunk = '', pending = '';
+  return (chunk: string) => {
+    const lines = (pending + chunk).split('\n');
+    pending = lines.pop()!;
+    for (const line of lines) {
+      if (line.startsWith('diff --git ')) { file = line.slice(0, 512); hunk = ''; }
+      else if (line.startsWith('@@ ')) hunk = line.slice(0, 180);
+      else if (hunk && line.startsWith('+') && /\b(?:TODO|FIXME)\b/i.test(line)) hit(file, hunk, line);
+    }
+    return false;
+  };
 }
 
 export function addedTodos(diff: string): string[] {
   const hits: string[] = [];
-  let inHunk = false;
-  for (const line of diff.split('\n')) {
-    if (line.startsWith('diff --git ')) inHunk = false;
-    else if (line.startsWith('@@ ')) inHunk = true;
-    else if (inHunk && line.startsWith('+') && /\b(?:TODO|FIXME)\b/i.test(line)) hits.push(line.slice(1).trim());
-  }
+  todoScanner((_, __, line) => hits.push(line.slice(1).trim()))(diff + '\n');
   return hits;
 }

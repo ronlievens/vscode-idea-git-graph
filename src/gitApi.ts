@@ -34,9 +34,9 @@ export interface GitRepository {
   };
   status(): Promise<void>;
   checkout(treeish: string): Promise<void>;
-  fetch(): Promise<void>;
+  fetch(remote?: string, ref?: string): Promise<void>;
   pull(): Promise<void>;
-  push(): Promise<void>;
+  push(remote?: string, branch?: string, setUpstream?: boolean): Promise<void>;
   createStash(options?: { message?: string; includeUntracked?: boolean; staged?: boolean }): Promise<void>;
   applyStash(index?: number): Promise<void>;
   popStash(index?: number): Promise<void>;
@@ -48,7 +48,7 @@ export interface GitRepository {
 
 interface GitExtension {
   enabled: boolean;
-  getAPI(version: 1): { toGitUri(uri: Uri, ref: string): Uri; onDidOpenRepository: Event<GitRepository>; onDidCloseRepository: Event<GitRepository>; readonly repositories: readonly GitRepository[]; getRepository(uri: Uri): GitRepository | null };
+  getAPI(version: 1): { openRepository?(uri: Uri): Promise<GitRepository | null>; toGitUri(uri: Uri, ref: string): Uri; onDidOpenRepository: Event<GitRepository>; onDidCloseRepository: Event<GitRepository>; readonly repositories: readonly GitRepository[]; getRepository(uri: Uri): GitRepository | null };
 }
 
 export async function getGitApi() {

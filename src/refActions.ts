@@ -3,13 +3,13 @@ import type { GitService } from './gitService';
 import { parseRemotes } from './repositoryInfo';
 import { gitText } from './gitProcess';
 import { isArgument } from './validation';
-import { errorMessage } from './gitApi';
+import { errorMessage, getGitRepository } from './gitApi';
 import { t } from './l10n';
 
 const maskRemote = (url: string) => url.replace(/(:\/\/)[^/?#]*@/, '$1…@')
   .replace(/([?&](?:access_token|private_token|client_secret|oauth_token|auth|token|signature|sig|secret|password|api_?key)=)[^&#]+/gi, '$1…');
 
-export type RefAction = 'stash' | 'stashApply' | 'stashPop' | 'stashDrop' | 'stashBranch' | 'fetch' | 'fetchAllPrune' | 'pull' | 'push' | 'pullBranch' | 'pushBranch' | 'remoteAdd' | 'remoteRemove' | 'remoteManage' | 'createTag' | 'deleteTag' | 'pushTag' | 'deleteRemoteTag' | 'deleteRemoteBranch' | 'fetchRemoteBranch' | 'pullRemoteBranch' | 'pushRemoteBranch';
+type RefAction = 'stash' | 'stashApply' | 'stashPop' | 'stashDrop' | 'stashBranch' | 'fetch' | 'fetchAllPrune' | 'pull' | 'push' | 'pullBranch' | 'pushBranch' | 'remoteAdd' | 'remoteRemove' | 'remoteManage' | 'createTag' | 'deleteTag' | 'pushTag' | 'deleteRemoteTag' | 'deleteRemoteBranch' | 'fetchRemoteBranch' | 'pullRemoteBranch' | 'pushRemoteBranch';
 
 /** Injectable subset of VS Code's native dialogs, also useful to hosts and tests. */
 export interface RefActionDialogs {
@@ -167,7 +167,7 @@ export function createRefActions(service: GitService, refresh: () => void | Prom
               const localBranch = await dialogs.input({ prompt: t('Local branch name') });
               if (localBranch === undefined) return false;
               await branch(localBranch);
-              await mutate(() => git(['push', '--', name, `refs/heads/${localBranch}:refs/heads/${remoteBranch}`]));
+              await mutate(() => service.pushRef(name, `refs/heads/${localBranch}:refs/heads/${remoteBranch}`));
             }
             break;
           }
@@ -184,12 +184,13 @@ export function createRefActions(service: GitService, refresh: () => void | Prom
             const ref = 'refs/heads/' + remoteBranch;
             if (action === 'deleteRemoteBranch') {
               if (!await dialogs.confirm(t('Delete branch {0} from {1}?', remoteBranch, name), t('This deletes the branch on the remote.'))) return false;
-              await mutate(() => git(['push', '--', name, ':' + ref]));
+              await mutate(() => service.pushRef(name, ':' + ref));
             } else if (action === 'pushRemoteBranch') {
-              await mutate(() => git(['push', '--', name, 'HEAD:' + ref]));
+              await mutate(() => service.pushRef(name, 'HEAD:' + ref));
             } else {
               const command = action === 'fetchRemoteBranch' ? 'fetch' : 'pull';
-              await mutate(() => git([command, '--', name, ref]));
+              const repository = command === 'fetch' && await getGitRepository(service.repository);
+              await mutate(() => repository ? repository.fetch(name, ref) : git([command, '--', name, ref]));
             }
             break;
           }
@@ -201,7 +202,7 @@ export function createRefActions(service: GitService, refresh: () => void | Prom
             if (destination === undefined) return false;
             if (action === 'deleteRemoteTag' && !await dialogs.confirm(t('Delete tag {0} from {1}?', name, destination), t('This deletes the remote tag, not the local tag.'))) return false;
             const ref = `refs/tags/${name}`;
-            await mutate(() => git(['push', '--', destination, action === 'pushTag' ? `${ref}:${ref}` : `:${ref}`]));
+            await mutate(() => service.pushRef(destination, action === 'pushTag' ? `${ref}:${ref}` : `:${ref}`));
             break;
           }
           case 'createTag': {

@@ -1,0 +1,31 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { join } from 'node:path';
+import { GitService } from '../src/gitService';
+import { gpgFixture } from './gpgHome';
+
+test('a missing signing key can be identified and the commit reverified after import', async t => {
+  const cwd = await gpgFixture(t, 'signer', 'reader');
+  if (!cwd) return;
+  const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  const identity = 'Test User <test@example.org>';
+  execFileSync('gpg', ['--batch', '--passphrase', '', '--quick-gen-key', identity, 'ed25519', 'sign', '1d']);
+  const publicKey = execFileSync('gpg', ['--export', identity]);
+  git('init', '-q');
+  git('config', 'user.name', 'Test User');
+  git('config', 'user.email', 'test@example.org');
+  git('commit', '--allow-empty', '-S', '-m', 'signed');
+  const hash = git('rev-parse', 'HEAD');
+  const service = new GitService(cwd);
+  const verify = () => service.commitSignature(hash, new AbortController().signal);
+  const good = await verify();
+  assert.equal(good?.status, 'G');
+  process.env.GNUPGHOME = join(cwd, 'reader');
+  const missing = await verify();
+  assert.equal(missing?.status, 'E');
+  assert.match(missing!.key, /^[A-F0-9]{16,40}$/);
+  assert.ok(good!.key.endsWith(missing!.key));
+  execFileSync('gpg', ['--batch', '--import'], { input: publicKey });
+  assert.deepEqual(await verify(), { ...good, status: 'U' });
+});

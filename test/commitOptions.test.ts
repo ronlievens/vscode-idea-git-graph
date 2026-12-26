@@ -6,11 +6,12 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { Memento } from 'vscode';
 import { addedTodos, commitArguments, CommitDraft, defaults } from '../src/commitOptions';
-import { GitService } from '../src/gitService';
+import { GitService, parseSignature } from '../src/gitService';
 
 test('SCM contributes Changes Plus without a built-in input toggle', () => {
   const { contributes } = require(join(process.cwd(), 'package.json'));
   assert.deepEqual(contributes.views.scm.map((v: any) => [v.id, v.name, v.type]), [
+    ['ideaGitGraph.revision', 'Repository at Revision', undefined],
     ['ideaGitGraph.changesPlusView', 'Changes Plus', 'webview']
   ]);
   assert.ok(!contributes.commands.some((c: any) => c.command === 'ideaGitGraph.toggleCommitInput'));
@@ -30,7 +31,7 @@ test('shared options persist per repository, preserve drafts and reset amend aft
   await draft.change('signoff', true, load);
   await draft.change('after', 'remote', load);
   await draft.change('after', 'invalid', load);
-  await draft.change('sign', 'false', load);
+  await draft.change('signoff', 'false', load);
   assert.equal(draft.message, 'handwritten');
   assert.deepEqual(new CommitDraft(store, '/one').options, { ...defaults, amend:true, signoff:true, after:'remote' });
   assert.deepEqual(new CommitDraft(store, '/two').options, defaults);
@@ -41,9 +42,9 @@ test('shared options persist per repository, preserve drafts and reset amend aft
 
 test('commit CLI flags keep author as one argument and read the message from stdin', () => {
   assert.deepEqual(commitArguments(defaults), ['commit','-F','-']);
-  assert.deepEqual(commitArguments({ ...defaults, author:' Pat Doe <p@example.com> ', amend:true, signoff:true, sign:true,
+  assert.deepEqual(commitArguments({ ...defaults, author:' Pat Doe <p@example.com> ', amend:true, signoff:true,
     after:'remote', todo:true, format:true, organize:true }),
-    ['commit','--amend','--author=Pat Doe <p@example.com>','--signoff','-S','-F','-']);
+    ['commit','--amend','--author=Pat Doe <p@example.com>','--signoff','-F','-']);
 });
 
 test('TODO detection only counts added lines inside hunks, including lines beginning with ++', () => {
@@ -101,4 +102,13 @@ test('literal staging paths, history, author, amend and upstream pushes use a re
   run('--git-dir',bare,'update-ref','refs/heads/review',run('rev-parse','HEAD'));
   await assert.rejects(git.pushCommit(selected!, 'review'), /stale info|rejected/i);
   assert.equal(run('--git-dir',bare,'rev-parse','refs/heads/review'),run('rev-parse','HEAD'));
+});
+
+test('parse all Git %G? codes and prefer fingerprints', () => {
+  for (const status of 'GBUXYREN') {
+    assert.deepEqual(parseSignature([status, 'Pat', 'fingerprint', 'key'].join('\0')),
+      { status, signer: 'Pat', key: 'fingerprint' });
+  }
+  assert.equal(parseSignature('Z').status, '?');
+  assert.equal(parseSignature('E\0\0\0key').key, 'key');
 });

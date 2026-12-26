@@ -1,3 +1,4 @@
+import { isWebviewMessage } from './validation';
 import * as vscode from 'vscode';
 
 export function syncTreeIndent(webview: vscode.Webview, listeners: vscode.Disposable[]) {
@@ -9,6 +10,6 @@ export function syncTreeIndent(webview: vscode.Webview, listeners: vscode.Dispos
     if (event.affectsConfiguration('workbench.tree.indent')) send();
   }));
   listeners.push(webview.onDidReceiveMessage(message => {
-    if (message?.type === 'ready') send();
+    if (isWebviewMessage(message) && message.type === 'ready') send();
   }));
 }

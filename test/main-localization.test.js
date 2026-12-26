@@ -1,47 +1,17 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const vm = require('node:vm');
-const path = require('node:path');
-
-class Node {
-  constructor(tag = '') {
-    this.tag = tag; this.tagName = tag.toUpperCase(); this.children = []; this.attributes = {}; this.style = {}; this.dataset = {};
-    this.className = ''; this.textContent = ''; this.clientHeight = 320; this.scrollTop = 0;
-    this.classList = { contains: (name) => this.className.split(' ').includes(name), add: (name) => { this.className += ' ' + name; }, remove: name => { this.className = this.className.split(' ').filter(value => value !== name).join(' '); } };
-    this.events = {};
-  }
-  append(...nodes) { this.children.push(...nodes); }
-  prepend(...nodes) { this.children.unshift(...nodes); }
-  get firstChild() { return this.children[0]; }
-  replaceChildren(...nodes) { this.children = nodes; }
-  setAttribute(key, value) { this.attributes[key] = value; }
-  addEventListener(name, callback) { this.events[name] = callback; }
-  querySelector() { return null; }
-}
-
-function setup(timers = { setTimeout, clearTimeout }) {
-  const body = new Node('body');
-  const document = { body, createElement: (tag) => new Node(tag), createElementNS: (_, tag) => new Node(tag), createDocumentFragment: () => new Node('fragment'), createTextNode: (text) => Object.assign(new Node('#text'), { textContent: text }) };
-  const window = { addEventListener: (name, callback) => { window[name] = callback; } };
-  const messages = [];
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../media/main.js'), 'utf8'), { document, window, acquireVsCodeApi: () => ({ postMessage(message) { messages.push(message); } }), ResizeObserver: class { observe() {} }, Intl, Date, ...timers });
-  const send = (data) => window.message({ data });
-  const all = (node = body) => [node, ...node.children.flatMap(all)];
-  const byClass = (name) => all().find((node) => node.className.split(' ').includes(name));
-  return { send, byClass, all, messages, window, body };
-}
+const { Node, setup, wideGraph } = require('./graphHarness.cjs');
 
 test('initialization keeps controls in English regardless of locale or overrides', () => {
   const { send, byClass, all } = setup();
-  assert.equal(byClass('search-input').placeholder, 'Text or hash');
+  assert.equal(byClass('search-input').placeholder, 'Search commits, hashes, or filters (author:, branch:, is:no-merges)…');
   send({ type: 'init', locale: 'nl-NL', translations: { 'Search commits': 'Zoeken!', 'Choose {name}': 'Selecteer {name}' } });
-  assert.equal(byClass('search-input').placeholder, 'Text or hash');
+  assert.equal(byClass('search-input').placeholder, 'Search commits, hashes, or filters (author:, branch:, is:no-merges)…');
   assert.equal(byClass('filter-picker').attributes['aria-label'], 'Choose Branch');
   assert.ok(!all().some((node) => node.textContent === 'HEAD (Current Branch)'));
   assert.ok(all().some((node) => node.textContent === 'No commits to display'));
   send({ type: 'init', locale: 'invalid_locale' });
-  assert.equal(byClass('search-input').placeholder, 'Text or hash');
+  assert.equal(byClass('search-input').placeholder, 'Search commits, hashes, or filters (author:, branch:, is:no-merges)…');
 });
 
 test('search toggles and native filter controls send their selected values', () => {
@@ -137,12 +107,14 @@ test('graph measures each batch and only requests one page near the bottom', () 
   list.events.keydown({ key: 'End' });
   assert.equal(messages.filter(m => m.type === 'loadMore').length, 1);
   assert.equal(messages.at(-1).pageSize, 75);
+  assert.equal(messages.at(-1).loaded, 100);
   list.scrollHeight = 6400;
-  send({ type: 'state', state: { commits, hasMore: true } });
+  send({ type: 'state', state: { appendFrom: 100, commits: [{ hash: '100', parents: [] }], hasMore: true } });
   assert.equal(list.scrollTop, 2100);
   list.clientHeight = 4000;
   list.scrollTop = 2400;
   list.events.keydown({ key: 'PageDown' });
+  assert.equal(messages.at(-1).loaded, 101);
   assert.equal(messages.at(-1).pageSize, 250);
   send({ type: 'pageError', message: 'offline' });
   assert.equal(retry.hidden, false);
@@ -354,7 +326,7 @@ test('a 20-parent merge keeps compact lanes inside the message column', () => {
     { hash: parents[19], parents: [] }
   ] } });
   const row = byClass('commit-main');
-  assert.deepEqual(row.children.map(child => child.className), ['commit-content', 'commit-author', 'commit-date']);
+  assert.deepEqual(row.children.map(child => child.className), ['graph-space', 'commit-summary', 'commit-author', 'commit-date']);
   const graph = byClass('commit-row').children[1];
   const summary = byClass('commit-summary');
   assert.equal(summary.firstChild.textContent, subject);
@@ -454,7 +426,8 @@ test('close button shares the files header and dismisses single commits and comp
     assert.equal(byClass('details-files').firstChild, heading);
     assert.equal(heading.firstChild.tag, 'h2');
     assert.deepEqual(byClass('details-content').children.map(node => node.className),
-      ['detail-hash', 'metadata', 'details-title', 'message-body']);
+      ['detail-hash', 'text-button', 'metadata', 'details-title', 'message-body']);
+    assert.equal(byClass('details-content').children[1].title, 'Browse Repository at Revision');
     assert.equal(byClass('details-title').textContent, 'Subject');
     const close = byClass('details-close');
     assert.equal(close.title, 'Close commit details (Esc)');
@@ -667,7 +640,7 @@ test('long edges release lanes immediately and reconnect with bidirectional chev
     const [stub, hit, halo, glyph] = arrow.children;
     assert.equal(hit.attributes.width, '16');
     assert.equal(hit.attributes.height, '16');
-    assert.equal(hit.attributes.fill, 'transparent');
+    assert.equal(hit.attributes.fill, 'none');
     assert.equal(arrow.attributes.tabindex, '0');
     assert.equal(halo.attributes.d, glyph.attributes.d);
     assert.equal(arrow.attributes.color, dot.attributes.fill);
@@ -793,25 +766,32 @@ test('one badge combines synced branches and retains tags in the tooltip', () =>
 });
 
 test('details cap files, expand on demand and reject stale replies', () => {
-  const frames = [];
-  const { send, byClass, messages, all } = setup({ clearTimeout, requestAnimationFrame: fn => frames.push(fn) });
+  let intersect;
+  class IntersectionObserver {
+    constructor(callback) { this.callback = callback; }
+    observe() { intersect = () => this.callback([{ isIntersecting: true }]); }
+    unobserve() { intersect = undefined; }
+    disconnect() { intersect = undefined; }
+  }
+  const { send, byClass, messages, all } = setup({ clearTimeout, IntersectionObserver });
   send({ type: 'state', state: { commits: [{ hash: 'a', parents: [] }] } });
   byClass('commit-main').events.click({});
   const { request } = messages.at(-1);
-  const details = { hash: 'a', message: 'Current', total: 1001, files: Array.from({ length: 1000 }, (_, i) => ({ path: String(i) })) };
+  const details = { hash: 'a', message: 'Current', total: 1000, more: true, offset: 0, files: Array.from({ length: 1000 }, (_, i) => ({ path: String(i) })) };
   send({ type: 'details', request, details });
   send({ type: 'details', request: request - 1, details: { ...details, message: 'Old' } });
   assert.equal(byClass('details-title').textContent, 'Current');
   const count = () => all().filter(node => node.classList.contains('file-row')).length;
-  assert.equal(count(), 1000);
-  all().find(node => node.title === 'Show all').events.click();
-  assert.deepEqual({ ...messages.at(-1) }, { type: 'showAllFiles', request });
-  send({ type: 'allFiles', request: request - 1, files: [{ path: 'old' }] });
-  assert.equal(count(), 1000);
-  send({ type: 'allFiles', request, files: [{ path: 'two' }] });
-  assert.equal(count(), 250);
-  while (frames.length) frames.shift()();
-  assert.equal(count(), 1001);
+  assert.equal(count(), 100);
+  all().find(node => node.title === '→').events.click();
+  assert.deepEqual({ ...messages.at(-1) }, { type: 'showAllFiles', request, previous: false });
+  send({ type: 'detailFiles', hash: 'a', request: request - 1, files: [{ path: 'old' }] });
+  assert.equal(count(), 100);
+  send({ type: 'detailFiles', hash: 'a', request, files: [{ path: 'two' }], offset: 1000, total: 1001 });
+  while (intersect) intersect();
+  assert.equal(count(), 1);
+  all().find(node => node.title === '←').events.click();
+  assert.deepEqual({ ...messages.at(-1) }, { type: 'showAllFiles', request, previous: true });
 });
 
 test('a bounded graph refresh keeps the active commit outside the new page', () => {
@@ -821,4 +801,486 @@ test('a bounded graph refresh keeps the active commit outside the new page', () 
   send({ type: 'state', state: { commits: [{ hash: 'new', parents: [] }], selection: ['old'], reloadDetails: true } });
   assert.equal(messages.at(-1).hash, 'old');
   assert.equal(byClass('details').hidden, false);
+});
+
+test('pinned rows retain checkout targets and display tracking on both local copies', () => {
+  const { send, all, messages } = setup();
+  send({ type: 'state', state: { refs: { local: ['topic'], remote: ['origin/topic'],
+    pinned: ['refs/heads/topic', 'refs/remotes/origin/topic'] } } });
+  send({ type: 'tracking', counts: [{ ref: 'refs/heads/topic', upstream: 'origin/topic', ahead: 2, behind: 1 }] });
+  const badges = all().filter(node => node.classList.contains('branch-tracking'));
+  assert.deepEqual(badges.map(node => node.textContent), ['↑2 ↓1', '↑2 ↓1']);
+  assert.match(badges[0].title, /origin\/topic/);
+  const rows = all().filter(node => node.classList.contains('ref-row'));
+  assert.equal(rows.length, 4);
+  for (const row of rows.slice(0, 2)) {
+    const data = JSON.parse(row.attributes['data-vscode-context']);
+    assert.equal(data.isPinned, true);
+    row.children[0].events.dblclick();
+    assert.equal(messages.at(-1).target, data.target);
+    assert.equal(messages.at(-1).kind, data.kind);
+  }
+  send({ type: 'pins', pinned: [] });
+  assert.equal(all().filter(node => node.classList.contains('ref-row')).length, 2);
+});
+
+test('a To-only date remains visible and survives a text filter change', () => {
+  const { send, all, messages } = setup();
+  send({ type: 'state', state: { filters: { until: '2025-06-30' } } });
+  const date = all().filter(node => node.classList.contains('filter-picker'))[2];
+  assert.equal(date.title, 'To 2025-06-30');
+  all().find(node => node.classList.contains('search-toggle')).events.click();
+  assert.equal(messages.at(-1).filters.until, '2025-06-30');
+});
+
+test('search mode cycles through pickaxe modes and cancels edits immediately', () => {
+  const { byClass, messages } = setup();
+  const mode = byClass('search-mode'), input = byClass('search-input');
+  input.value = 'abcd';
+  for (const [value, symbol] of [['literal', '-S'], ['pattern', '-G'], ['message', 'Aa']]) {
+    mode.events.click();
+    assert.equal(messages.at(-1).filters.mode, value);
+    assert.equal(mode.textContent, symbol);
+    if (value !== 'message') assert.match(mode.title, /Large repositories/);
+  }
+  mode.events.click();
+  input.value = '';
+  input.events.input();
+  assert.equal(messages.at(-1).type, 'cancelSearch');
+  mode.events.click();
+});
+
+test('graph highlights authors by email, dims merges and marks only applied patches', () => {
+  const { send, byClass, all, messages } = setup();
+  send({ type:'state', state:{ commits:[{ hash:'topic', parents:['a','b'], author:'Example', email:'ME@example.com', subject:'Merge' }] } });
+  send({ type:'repositoryInfo', email:'me@example.com' });
+  send({ type:'cherry', enabled:true, hashes:['topic'] });
+  assert.ok(byClass('own-commit'));
+  assert.ok(byClass('merge-commit'));
+  assert.match(byClass('cherry-picked').title, /HEAD/);
+  byClass('presentation-button').focus = () => {};
+  all().filter(node => node.classList.contains('presentation-option'))[2].events.click();
+  assert.deepEqual({...messages.at(-1)}, { type:'setGraphOption', key:'dimMergeCommits', value:false });
+  send({ type:'graphConfig', collapseLongEdges:true, highlightOwnCommits:false, dimMergeCommits:false });
+  send({ type:'cherry', enabled:false, hashes:[] });
+  assert.ok(!byClass('own-commit') && !byClass('merge-commit') && !byClass('cherry-picked'));
+});
+
+test('incremental graph layout matches full layout across the long-edge boundary', () => {
+  const { send, all } = setup();
+  const commits = Array.from({ length: 36 }, (_, i) => ({
+    hash: String(i), parents: i === 0 || i === 4 ? ['21', '33'] : [String(i + 1)]
+  }));
+  function graphs() {
+    const attributes = node => [node.attributes, node.children.map(attributes)];
+    return all().filter(node => node.attributes.class === 'graph').map(attributes);
+  }
+  send({ type: 'state', state: { commits: commits.slice(0, 20) } });
+  send({ type: 'state', state: { appendFrom: 20, commits: commits.slice(20, 23) } });
+  send({ type: 'state', state: { appendFrom: 23, commits: commits.slice(23) } });
+  const incremental = graphs();
+  send({ type: 'state', state: { commits } });
+  assert.deepEqual(incremental, graphs());
+});
+
+test('sliding the graph keeps merge lanes and reconnect arrows across the page boundary', () => {
+  const { send, all, byClass } = setup();
+  const list = byClass('commit-list');
+  list.clientHeight = 1600;
+  const rows = Array.from({length: 40}, (_,i) => ({
+    hash:String(i), parents:i === 8 ? ['9','36'] : [String(i+1)]
+  }));
+  function graphs() {
+    const attributes = node => [node.attributes, node.children.map(attributes)];
+    return all().filter(node => node.attributes.class === 'graph').map(attributes);
+  }
+  send({type:'state', state:{commits:rows.slice()}});
+  const expected = graphs();
+  send({type:'state', state:{commits:rows.slice(0,32)}});
+  list.scrollTop = 256;
+  send({type:'state', state:{commits:rows.slice(32),appendFrom:32,slide:true,windowOffset:8}});
+  assert.equal(list.scrollTop,0);
+  assert.deepEqual(graphs(), expected.slice(8));
+  send({type:'state',state:{commits:rows.slice(0,8),appendFrom:32,slide:true,windowOffset:0}});
+  assert.equal(list.scrollTop,256);
+  assert.equal(graphs().length,32);
+});
+
+test('unified graph dispatches a commit to the root owning its row', () => {
+  const { send, byClass, messages } = setup();
+  send({ type: 'init', columns: ['graph', 'repo', 'subject'] });
+  send({ type: 'repositories', names: ['alpha', 'beta'], selected: -1 });
+  send({ type: 'state', state: { refs: { roots: [{ name: 'beta', refs: ['refs/heads/main'] }] },
+    commits: [{ hash: '1:abc', repo: 1, subject: 'Demo', parents: [] }] } });
+  assert.equal(byClass('repo-badge').textContent, 'beta');
+  byClass('commit-main').events.click({});
+  assert.deepEqual({ ...messages.at(-1) }, { type: 'openRoot', repo: 1, target: 'abc' });
+});
+
+test('only details link issue tokens and clicks leave graph selection alone', () => {
+  const { send, byClass, messages, all } = setup();
+  const subject = 'Fix #123';
+  send({ type: 'state', state: { commits: [{ hash: 'a', subject, parents: [] }] } });
+  assert.equal(byClass('subject').textContent, subject);
+  assert.equal(byClass('issue-link'), undefined);
+  byClass('commit-main').events.click({});
+  const issue = { text: '#123', url: 'https://github.com/team/repo/issues/123' };
+  const team = { text: 'TEAM-42', url: 'https://tracker.test/42' };
+  const literal = '<script>alert(1)</script> & "quotes"\n';
+  send({ type: 'details', request: messages.at(-1).request, details: { hash: 'a',
+    subjectParts: [{ text: 'Fix ' }, issue], bodyParts: [{ text: literal }, team, { text: 'bad', url: 'javascript:alert(1)' }] } });
+  assert.equal(byClass('message-body').firstChild.tag, '#text');
+  assert.equal(byClass('message-body').firstChild.textContent, literal);
+  assert.equal(all(byClass('commit-main')).some(node => node.tag === 'a'), false);
+  assert.equal(all().filter(node => node.tag === 'a' && node.className === 'issue-link').length, 2);
+  for (const [section, part] of [['details-title', issue], ['message-body', team]]) {
+    const link = byClass(section).children[1];
+    assert.equal(link.href, part.url);
+    assert.equal(link.textContent, part.text);
+    const count = messages.length;
+    let prevented = false, stopped = false;
+    link.events.click({ preventDefault() { prevented = true; }, stopPropagation() { stopped = true; } });
+    assert.ok(prevented && stopped);
+    assert.equal(messages.length, count + 1);
+    assert.deepEqual({ ...messages.at(-1) }, { type: 'openIssue', url: part.url });
+  }
+});
+
+test('custom columns, local avatars and timeline update without reloading history', () => {
+  const { send, byClass, messages } = setup();
+  send({ type: 'state', state: { commits: [{ hash: '0123456789', author: 'Ada Lovelace', subject: 'Demo', parents: [] },
+    { hash: 'b', author: 'Grace Hopper', parents: [] }] } });
+  send({ type: 'graphConfig', collapseLongEdges: true, columns: ['hash', 'author', 'subject'], showAvatars: true, showTimeline: true });
+  assert.deepEqual(byClass('commit-main').children.map(cell => cell.className), ['commit-hash', 'commit-author', 'commit-summary']);
+  assert.equal(byClass('commit-hash').textContent, '01234567');
+  assert.equal(byClass('author-avatar').textContent, 'AL');
+  assert.equal(byClass('timeline').hidden, false);
+  const slider = byClass('date-scrubber');
+  slider.value = '1';
+  slider.events.input();
+  assert.equal(byClass('commit-list').scrollTop, 32);
+  byClass('column-option').children[2].events.click();
+  assert.equal(messages.at(-1).type, 'setColumns');
+  assert.deepEqual([...messages.at(-1).columns], ['author', 'hash', 'subject']);
+});
+
+test('keyboard navigation previews the row and file batches preserve the current message', () => {
+  const { send, byClass, messages, document } = setup();
+  send({ type: 'state', state: { commits: ['a', 'b'].map(hash => ({ hash, subject: 'Subject ' + hash, parents: [] })) } });
+  byClass('commit-main').events.click({});
+  assert.equal(byClass('details-title').textContent, 'Subject a');
+  document.activeElement = byClass('commit-main');
+  byClass('commit-list').events.keydown({ key: 'ArrowDown', preventDefault() {} });
+  const { request } = messages.at(-1);
+  assert.deepEqual({ ...messages.at(-1) }, { type: 'select', hash: 'b', request, keyboard: true });
+  assert.equal(byClass('details-title').textContent, 'Subject b');
+  send({ type: 'details', request, details: { hash: 'b', message: 'Subject b\nBody' } });
+  const body = byClass('message-body');
+  assert.equal(body.textContent, 'Body');
+  send({ type: 'detailFiles', request: request - 1, hash: 'b', files: [{ path: 'stale' }], total: 1 });
+  assert.equal(byClass('file-row'), undefined);
+  send({ type: 'detailFiles', request, hash: 'b', files: [{ path: 'current' }], total: 1 });
+  assert.equal(byClass('file-path').textContent, 'current');
+  assert.equal(byClass('message-body'), body);
+});
+
+test('bisect banner targets HEAD and shows skipped suspects', () => {
+  const {send, byClass, messages, all} = setup();
+  send({type:'state', state:{bisectActive:true, bisectBanner:{head:'abc', label:'2 steps', tested:[{status:'skip',hash:'def'}]},
+    commits:[{hash:'abc', parents:['def'], suspect:true}, {hash:'def', parents:[], bisect:'skip'}]}});
+  assert.equal(byClass('bisect-head').textContent, 'BISECT HEAD');
+  assert.equal(byClass('bisect-skip').textContent, 'SKIP');
+  assert.ok(all().some(node => node.attributes.stroke === 'var(--lane-yellow)'));
+  byClass('history-bar').children.find(node => node.textContent === 'Run Command').events.click();
+  assert.deepEqual({...messages.at(-1)}, {type:'bisect', action:'run'});
+  send({type:'state', state:{commits:[]}});
+  assert.equal(byClass('history-bar').hidden, true);
+});
+
+test('statistics chart filters the selected branch, path and inclusive calendar month', () => {
+  const {send, byClass, messages} = setup();
+  send({type:'statistics', branch:'refs/heads/topic', path:'src', stats:{authors:[['Ann',2]],
+    months:[{month:'2024-02', commits:2, added:4, deleted:1, authors:[['Ann',2]]}]}});
+  const column = byClass('stats-chart').firstChild;
+  assert.equal(column.firstChild.children.length, 3);
+  assert.match(column.title, /Ann/);
+  column.events.click();
+  const {type, filters} = messages.at(-1);
+  assert.equal(type, 'filter');
+  assert.deepEqual([filters.branch, filters.path, filters.date, filters.until], ['refs/heads/topic','src','2024-02-01','2024-02-29']);
+});
+
+test('unified graph compares scoped commits and rejects a different root', () => {
+  const { send, all, messages, byClass } = setup();
+  send({ type: 'init', columns: ['graph', 'repo', 'subject'] });
+  send({ type: 'repositories', names: ['alpha', 'beta'], selected: -1 });
+  send({ type: 'rootStatus', repo: 0, status: 'ready', branches: ['refs/heads/main'] });
+  assert.equal(byClass('root-status').title, 'ready');
+  send({ type: 'state', state: { refs: { roots: [] }, commits: ['0:a', '1:b', '0:c'].map(hash =>
+    ({ hash, repo: Number(hash[0]), subject: hash, parents: [] })) } });
+  const click = i => all().filter(node => node.classList.contains('commit-main'))[i].events.click({ ctrlKey: true });
+  click(0);
+  click(1);
+  assert.match(byClass('error').textContent, /same repository/);
+  assert.equal(messages.some(message => message.type === 'compareRoots'), false);
+  click(2);
+  assert.deepEqual({ ...messages.at(-1) }, { type: 'compareRoots', hash: '0:c', base: '0:a' });
+});
+
+test('multi-repository typing cancels immediately and sends the latest scoped filters', () => {
+  let pending;
+  const { send, byClass, messages } = setup({ setTimeout(fn) { pending = fn; return 1; }, clearTimeout() { pending = undefined; } });
+  send({ type: 'init' });
+  send({ type: 'repositories', names: ['alpha', 'beta'], selected: -1 });
+  const text = byClass('search-input');
+  const scope = byClass('root-scope');
+  scope.children[2].value = 'refs/heads/main';
+  scope.children[3].value = 'src';
+  text.value = 'early';
+  text.events.input();
+  text.value = 'latest author:Alice';
+  text.events.input();
+  assert.equal(messages.at(-1).type, 'cancelSearch');
+  pending();
+  const result = messages.at(-1);
+  assert.equal(result.type, 'rootFilters');
+  assert.equal(result.text, 'latest');
+  assert.equal(result.author, 'Alice');
+  assert.deepEqual({ ...result.roots[0] }, { enabled: true, branch: 'refs/heads/main', path: 'src' });
+});
+
+test('folded pages use the raw cursor count and expand in place', () => {
+  const { send, messages, all } = setup();
+  const commits = Array.from({ length: 7 }, (_, i) => ({ hash: String(i), parents: [String(i + 1)], subject: String(i) }));
+  const filters = { collapse: true };
+  const rows = () => all().filter(node => node.className === 'commit-main');
+  send({ type: 'state', state: { commits: commits.slice(0, 5), filters, hasMore: true } });
+  assert.equal(rows().length, 2);
+  all().find(node => node.title === 'Load older commits').events.click({});
+  assert.equal(messages.at(-1).loaded, 5);
+  send({ type: 'state', state: { commits: commits.slice(5), filters, appendFrom: 5 } });
+  assert.equal(rows().length, 2);
+  rows()[1].events.click({});
+  assert.equal(rows().length, 7);
+});
+
+for (const mode of ['Branch', 'Author', 'Repository', 'File', 'Folder', 'Commit Type'])
+test(mode + ' timeline filters, details and date brushing stay in sync', () => {
+  const { send, byClass, messages, all } = setup();
+  const input = byClass('search-input');
+  input.value = 'fix author:"Ada Test" branch:main is:no-merges';
+  input.events.keydown({ key: 'Enter' });
+  const filters = messages.at(-1).filters;
+  assert.equal(filters.user, 'Ada Test');
+  assert.equal(filters.noMerges, true);
+  assert.equal(byClass('filter-picker').children[0].textContent, 'main');
+  send({ type: 'state', state: { filters, commits: [] } });
+  all().find(node => node.textContent === 'Timeline').events.click();
+  byClass('activity-chart').clientWidth = 750;
+  const group = all().find(node => node.attributes['aria-label'] === 'Group by');
+  group.value = mode;
+  group.events.change();
+  const id = messages.at(-1).id;
+  assert.equal(messages.at(-1).group, mode === 'Commit Type' ? 'commitType' : mode.toLowerCase());
+  const lanes = mode === 'Folder' ? [['src/', [0]]] : mode === 'File' ? [['src/a', [0]]] : undefined;
+  send({ type: 'activity', id, lanes, commitTypes: ['fix'], points: [{ hash: 'abc', commitType: 'fix', date: '2024-02-05T12:00:00Z', author: 'Ada Test', branch: 'main', tags: ['v1'] }] });
+  const svg = byClass('activity-chart').firstChild;
+  assert.ok(all(svg).some(node => node.textContent === 'v1'));
+  all(svg).find(node => node.tag === 'circle').events.click();
+  assert.equal(messages.at(-1).hash, 'abc');
+  assert.equal(messages.at(-1).type, 'select');
+  byClass('activity-chart').getBoundingClientRect = svg.getBoundingClientRect = () => ({ left: 0 });
+  svg.setPointerCapture = () => {};
+  const event = { button: 0, target: svg, clientX: 170 };
+  svg.events.pointerdown(event);
+  svg.events.pointerup(event);
+  assert.match(input.value, /after:2024-02-01 before:2024-02-29/);
+  assert.equal(messages.at(-1).filters.user, 'Ada Test');
+  assert.equal(messages.at(-1).filters.noMerges, true);
+  send({ type: 'activity', id, points: [] });
+  assert.equal(byClass('activity-chart').children.length, 0);
+});
+
+test('Find focuses the unified search and the trailing funnel toggles structured filters', () => {
+  const { byClass, window } = setup({ setTimeout: () => 1, clearTimeout() {} });
+  const toggle = byClass('query-funnel');
+  const menu = byClass('query-menu');
+  const main = byClass('search-input');
+  assert.equal(byClass('search-control').children.at(-1), byClass('query-help'));
+  assert.match(toggle.children[0].className, /codicon-filter/);
+  const controls = byClass('graph-toolbar').children;
+  assert.equal(controls[controls.indexOf(toggle) - 1].title, 'History statistics');
+  for (const modifier of ['metaKey', 'ctrlKey']) {
+    let focused = false;
+    main.focus = () => { focused = true; };
+    window.keydown({ key: 'f', [modifier]: true, preventDefault() {} });
+    assert.equal(focused, true);
+  }
+  main.value = 'branch:main';
+  main.events.input();
+  assert.equal(toggle.attributes['data-active'], 'true');
+  toggle.events.click();
+  assert.equal(menu.hidden, false);
+  assert.equal(byClass('filter-input').value, 'main');
+  menu.children.find(node => node.textContent === 'No Merges').events.click();
+  assert.match(main.value, /is:no-merges/);
+  toggle.events.click();
+  assert.equal(menu.hidden, true);
+  main.value = 'plain';
+  main.events.input();
+  assert.equal(toggle.attributes['data-active'], 'false');
+  assert.equal(toggle.attributes['aria-expanded'], 'false');
+});
+
+test('unified search suggests aliases and appends syntax examples from the details panel', () => {
+  const { byClass, all } = setup({ setTimeout: () => 1, clearTimeout() {} });
+  const query = byClass('search-input');
+  let focused = false;
+  query.focus = () => { focused = true; };
+  query.setSelectionRange = (start, end) => assert.equal(start, end);
+  query.value = 'us';
+  query.events.input();
+  assert.equal(byClass('query-suggestions').firstChild.textContent, 'user:');
+  query.value = 'fix';
+  query.events.input();
+  const help = byClass('query-help');
+  help.events.click();
+  assert.equal(byClass('details').firstChild, byClass('query-reference'));
+  all().find(node => node.textContent === 'author:"Ada Test"').events.click();
+  assert.equal(query.value, 'fix author:"Ada Test"');
+  assert.equal(byClass('search-input').value, query.value);
+  assert.equal(focused, true);
+  help.focus = () => {};
+  all().find(node => node.title === 'Close search help').events.click();
+  assert.equal(byClass('details').hidden, true);
+  assert.equal(help.attributes['aria-expanded'], 'false');
+});
+
+test('file timeline ignores superseded requests and applies labels to the unified search', () => {
+  const { send, byClass, messages, all } = setup();
+  all().find(node => node.textContent === 'Timeline').events.click();
+  const group = all().find(node => node.attributes['aria-label'] === 'Group by');
+  const chart = byClass('activity-chart');
+  chart.clientWidth = 750;
+  const points = [{ hash: 'abc', date: '2024-02-05T12:00:00Z', author: 'Ada', branch: 'main' }];
+  const select = value => {
+    group.value = value;
+    group.events.change();
+    return messages.at(-1).id;
+  };
+  const stale = select('File');
+  assert.equal(messages.at(-1).group, 'file');
+  const id = select('Repository');
+  send({ type: 'activity', id: stale, points, lanes: [['old', [0]]] });
+  assert.equal(chart.children.length, 0);
+  send({ type: 'activity', id, points });
+  select('Author');
+  assert.ok(all(chart).some(node => node.textContent === 'Ada'));
+  select('Branch');
+  assert.ok(all(chart).some(node => node.textContent === 'main'));
+  const path = 'long/directory/file name.ts';
+  send({ type: 'activity', id: select('File'), points, lanes: [[path, [0]]], fileLimit: 20 });
+  all(chart).find(node => node.tag === 'circle').events.click();
+  assert.equal(messages.at(-1).hash, 'abc');
+  all(chart).find(node => node.tag === 'text' && node.textContent.endsWith('file name.ts')).events.click();
+  assert.equal(messages.at(-1).filters.path, path);
+});
+
+test('folder label drills into the unified search', () => {
+  const { send, byClass, messages, all } = setup();
+  all().find(node => node.textContent === 'Timeline').events.click();
+  const group = all().find(node => node.attributes['aria-label'] === 'Group by');
+  group.value = 'Folder';
+  group.events.change();
+  const chart = byClass('activity-chart');
+  chart.clientWidth = 750;
+  send({ type: 'activity', id: messages.at(-1).id, points: [{ hash: 'abc', date: '2024-02-05' }], lanes: [['src/search/', [0]]] });
+  all(chart).find(node => node.textContent === 'src/search/').events.click();
+  assert.equal(messages.at(-1).filters.path, 'src/search');
+});
+
+test('wide history shares a DPR-scaled canvas and keeps only viewport plus overscan', () => {
+  const view = wideGraph(10000);
+  view.scroll(5000);
+  const { rows, canvases, width, arcs } = view.stats();
+  assert.equal(rows, 30);
+  assert.equal(canvases, 1);
+  assert.equal(width, 280);
+  assert.ok(arcs >= rows);
+});
+
+test('tracking requests only active, pinned and intersecting local branches once per generation', () => {
+  let intersect;
+  const { send, messages, all } = setup({ setTimeout, clearTimeout, IntersectionObserver: class {
+    constructor(callback) { intersect = callback; }
+    disconnect() {}
+    observe() {}
+  } });
+  const local = Array.from({ length: 10000 }, (_, i) => 'branch' + i);
+  send({ type: 'refList', refs: { local, tracked: local, head: local[0], pinned: ['refs/heads/branch9999'], trackingGeneration: 1 } });
+  const target = all().find(node => node.dataset.track === 'refs/heads/branch3');
+  intersect([{ target, isIntersecting: true }]);
+  intersect([{ target, isIntersecting: true }]);
+  assert.deepEqual(messages.filter(m => m.type === 'trackVisible').map(m => [...m.names]),
+    [['refs/heads/branch0', 'refs/heads/branch9999'], ['refs/heads/branch3']]);
+});
+
+test('graph mode changes immediately and a range renders its combined patch', () => {
+  const { send, byClass, messages, all } = setup();
+  const mode = byClass('graph-mode');
+  for (const value of ['first', 'simple', 'all']) {
+    mode.value = value;
+    mode.events.change();
+    const { filters } = messages.at(-1);
+    assert.equal(filters.firstParent, value === 'first');
+    assert.equal(filters.simplified, value === 'simple');
+  }
+  send({ type: 'state', state: { commits: ['a','b','c'].map(hash => ({hash, parents: []})) } });
+  const click = (i, event) => all().filter(node => node.classList.contains('commit-main'))[i].events.click(event);
+  click(0, {});
+  click(2, { shiftKey: true });
+  const { selection, request } = messages.at(-1);
+  assert.deepEqual([...selection], ['a','b','c']);
+  send({ type: 'details', request, details: { hash: 'c', range: 'c^..a', patch: '+new', files: [{path:'f',status:'M'}], overlaps:['f'] } });
+  assert.equal(byClass('range-patch').textContent, '+new');
+  assert.match(byClass('range-warning').textContent, /f$/);
+});
+
+test('graph keys target the focused commit and ignore typing and repeats', () => {
+  const { send, byClass, messages, document } = setup();
+  send({ type: 'state', state: { commits: ['a', 'b'].map(hash => ({ hash, subject: hash, parents: [] })) } });
+  const press = (key, repeat = false) => byClass('commit-list').events.keydown({ key, repeat, preventDefault() {} });
+  document.activeElement = byClass('commit-main');
+  for (const [key, action] of [['c', 'createBranch'], ['f', 'fixup'], ['r', 'interactiveRebase']]) {
+    press(key);
+    assert.deepEqual({ ...messages.at(-1) }, { type: 'action', action, target: 'a' });
+  }
+  press('u');
+  assert.equal(messages.at(-1).type, 'undoLastAction');
+  const count = messages.length;
+  press('f', true);
+  document.activeElement = { classList: { contains: () => false } };
+  press('r');
+  assert.equal(messages.length, count);
+  document.activeElement = byClass('commit-main');
+  press('j');
+  assert.equal(messages.at(-1).hash, 'b');
+});
+
+test('submodule preview keeps the file button and opens the selected range', () => {
+  const { send, byClass, messages } = setup();
+  send({ type: 'state', state: { commits: [{ hash: 'a', subject: 'pin', parents: [] }] } });
+  byClass('commit-main').events.click({});
+  const { request } = messages.at(-1);
+  send({ type: 'details', request, details: { hash: 'a', offset: 0, files: [
+    { path: 'module', status: 'M', submodule: { old: 'before', next: 'after' } }
+  ] } });
+  const button = byClass('file-row');
+  assert.equal(byClass('submodule-hashes').textContent, 'before → after');
+  send({ type: 'submodulePreview', request, hash: 'a', offset: 0, path: 'module', log: 'after subject' });
+  assert.equal(byClass('submodule-log').textContent, 'after subject');
+  assert.equal(byClass('file-row'), button);
+  button.events.click({});
+  assert.equal(messages.at(-1).path, 'module');
+  assert.equal(messages.at(-1).type, 'diff');
 });

@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { bisectCommand, parseBisectOutput } from '../src/bisect';
+import { bisectGraph, bisectCommand, parseBisectOutput } from '../src/bisect';
 import { detectOperation, gitDirectory } from '../src/gitOperation';
 import { GitService } from '../src/gitService';
 
@@ -31,6 +31,9 @@ async function fixture(t: TestContext) {
 
 test('bisect parser recognizes the Git result and singular, plural and zero step estimates', () => {
   for (const hash of ['a'.repeat(40), 'b'.repeat(64)]) {
+    for (const status of ["'bad'", '"bad"', 'bad']) {
+      assert.equal(parseBisectOutput(hash + ' is the first ' + status + ' commit').culprit, hash);
+    }
     assert.equal(parseBisectOutput('running test\r\n' + hash + ' is the first bad commit\r\ncommit ' + hash).culprit, hash);
     assert.equal(parseBisectOutput('    ' + hash + ' is the first bad commit').culprit, undefined);
   }
@@ -146,4 +149,19 @@ test('bisect accepts literal arguments and rejects option and shell injection', 
   for (const command of ['--help', 'sh -c "echo test"', 'cmd.exe /c dir', 'npm test; exit 0', 'echo $(pwd)', 'test | cat', 'a\nb', 'npm "test']) {
     assert.throws(() => bisectCommand(command), /program and arguments/);
   }
+});
+
+test('bisect graph excludes good ancestors and keeps skipped suspects in the log', async t => {
+  const {git, hashes} = await fixture(t);
+  await git.bisect('start');
+  await git.bisect('bad', hashes[7]);
+  await git.bisect('good', hashes[1]);
+  const skipped = await git.revision('HEAD');
+  await git.bisect('skip');
+  const {marks} = await git.bisectState();
+  assert.equal(marks.get(skipped), 'skip');
+  const {suspects, banner} = await bisectGraph(git, marks, new AbortController().signal);
+  assert.deepEqual(suspects, new Set(hashes.slice(2)));
+  assert.equal(banner.head, await git.revision('HEAD'));
+  assert.deepEqual(banner.tested.at(-1), { status: 'skip', hash: skipped });
 });

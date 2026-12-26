@@ -1,8 +1,9 @@
+import { GitCursor } from '../src/gitCursor';
 import { diffLimit, truncatedDiff } from '../src/gitProcess';
 import { isProtectedBranch } from '../src/validation';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile, rename, readFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile, rename, readFile, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -403,20 +404,21 @@ test('sparse searches bound both Git calls and resume past an empty window', asy
   const service = new GitService('.');
   const hashes = Array.from({ length: 4097 }, (_, i) => i.toString(16).padStart(40, '0'));
   let calls = 0;
-  Object.assign(service, { run: async (args: string[], input?: string) => {
-    const offset = calls++ < 2 ? 0 : 4096;
-    assert.ok(args.some(arg => arg.startsWith('--max-count=')));
-    if (!input) {
-      assert.ok(args.includes('--skip=' + offset));
-      return hashes.slice(offset).join('\n');
-    }
-    assert.ok(args.includes('--max-count=4096'));
+  const cursor = new GitCursor();
+  cursor.read = async (_root, args, format, offset, count) => {
+    assert.equal(format, 'hash');
+    assert.equal(count, 4097);
+    assert.ok(!args.some(arg => arg.startsWith('--skip')));
+    assert.equal(offset, calls * 4096);
+    return hashes.slice(offset).map(hash => hash + '\n');
+  };
+  Object.assign(service, { run: async (args: string[], input: string) => {
     assert.ok(args.indexOf('--max-count=4096') < args.indexOf('--no-walk=unsorted'));
-    assert.equal(input.trim().split('\n').length, offset ? 1 : 4096);
+    assert.equal(input.trim().split('\n').length, calls++ ? 1 : 4096);
     return '';
   } });
-  assert.deepEqual(await service.log({ all: true, text: 'abcd', onNextWindow: () => assert.fail() }), []);
-  assert.equal(calls, 4);
+  assert.deepEqual(await service.log({ cursor, all: true, text: 'abcd', onNextWindow: () => assert.fail() }), []);
+  assert.equal(calls, 2);
 });
 
 test('hex search combines message and hash matches before pagination', async t => {
@@ -614,7 +616,7 @@ test('reports a signed commit that Git cannot check as E, not N', async t => {
   assert.ok(calls.filter(args => args[0] === 'log').every(args => args.includes('--no-show-signature')));
   assert.equal(calls.filter(args => args[0] === 'for-each-ref').length, 1);
   assert.doesNotMatch(calls.flat().join(' '), /%G[?KS]|contents:signature|verify-tag/);
-  assert.equal((await service.commitDetails(hash, true)).signature.status, 'E');
+  assert.equal((await service.commitSignature(hash, new AbortController().signal))?.status, 'E');
   assert.equal(calls.filter(args => args.includes('-s') && args.join(' ').includes('%G?')).length, 1);
 });
 
@@ -719,4 +721,146 @@ test('file diff previews bound large output and mark truncation', async t => {
   const patch = await service.fileHistoryDiff('HEAD', 'large');
   assert.ok(patch.endsWith(truncatedDiff));
   assert.equal(Buffer.byteLength(patch), diffLimit + truncatedDiff.length);
+});
+
+test('graph details stream metadata and NUL-delimited first-parent changes in one unsigned read', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'git-details-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.com');
+  git('config', 'commit.gpgsign', 'false');
+  await writeFile(join(dir, 'old'), 'contents');
+  git('add', 'old');
+  git('commit', '-qm', 'initial');
+  const root = git('rev-parse', 'HEAD');
+  const path = process.platform === 'win32' ? 'new file' : 'new\nfile';
+  git('switch', '-qc', 'rename-file');
+  git('mv', 'old', path);
+  git('commit', '-qm', 'rename');
+  git('switch', '-qc', 'other-side', root);
+  await writeFile(join(dir, 'other'), 'unrelated');
+  git('add', 'other');
+  git('commit', '-qm', 'other');
+  git('merge', '--no-ff', '-qm', 'merge #123', '-m', 'body\nsecond line', 'rename-file');
+  const merge = git('rev-parse', 'HEAD');
+  const service = new GitService(dir);
+  assert.deepEqual((await service.log({ firstParent: true })).map(c => c.hash), [merge, git('rev-parse', 'HEAD^'), root]);
+  assert.deepEqual((await service.log({ noMerges: true, text: 'merge #123' })), []);
+  assert.deepEqual((await service.log({ firstParent: true, noMerges: true, text: 'rename' })), []);
+  const options = { refs: false, patch: false };
+  assert.deepEqual((await service.commitDetails(root, options)).diff.files, [{ status: 'A', path: 'old' }]);
+  const run = t.mock.method(service as any, 'run');
+  const events: string[] = [];
+  const detail = await service.commitDetails(merge, { ...options, onMetadata(data) {
+    events.push(data.subject, data.body.trim());
+    assert.equal(data.parents.length, 2);
+  } });
+  assert.deepEqual(events, ['merge #123', 'body\nsecond line']);
+  assert.deepEqual(detail.diff.files, [{ status: 'R100', originalPath: 'old', path }]);
+  assert.equal(run.mock.callCount(), 1);
+  assert.doesNotMatch(run.mock.calls[0].arguments[0].join(' '), /%G[?KS]/);
+  assert.equal((await service.commitDetails(merge, { ...options, compare: root })).diff.files.length, 2);
+});
+
+test('one live Git walk preserves both merge parents and disconnected tips across overlapping pages', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'graph-cursor-'));
+  const cursor = new GitCursor();
+  t.after(async () => { cursor.dispose(); await rm(dir, { recursive: true, force: true }); });
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.org', ...args], { cwd: dir, encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main');
+  const commit = (name: string) => git('commit', '--allow-empty', '--no-gpg-sign', '-qm', name);
+  commit('base');
+  git('switch', '-qc', 'side');
+  commit('side');
+  git('switch', '-q', 'main');
+  commit('main');
+  git('merge', '--no-gpg-sign', '-qm', 'merge', 'side');
+  git('switch', '-q', '--orphan', 'other');
+  commit('other');
+  const service = new GitService(dir);
+  const expected = await service.log({ all: true });
+  assert.equal(expected.find(c => c.subject === 'merge')?.parents.length, 2);
+  for (let skip = 0; skip < expected.length; skip++)
+    assert.deepEqual(await service.log({ cursor, all: true, skip, limit: 2 }), expected.slice(skip, skip + 2));
+});
+
+test('large merge details stop after one page and resume at complete NUL records', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'graph-files-'));
+  const cursor = new GitCursor();
+  t.after(async () => { cursor.dispose(); await rm(dir, { recursive: true, force: true }); });
+  const git = (...args: string[]) => execFileSync('git', args, {cwd:dir, encoding:'utf8'}).trim();
+  git('init','-q','-b','main');
+  const files = Array.from({length: 2101}, (_,i) => 'M 100644 inline f' + String(i).padStart(4,'0') + '\ndata 1\nx\n').join('');
+  const header = (name:string, n:number) => 'commit refs/heads/' + name + '\nmark :' + n + '\ncommitter Test <t@example.com> 170000000' + n + ' +0000\ndata 1\nx\n';
+  const input = header('main',1) + '\n' + header('side',2) + 'from :1\n' + files + '\n' +
+    header('main',3) + 'from :1\nmerge :2\n' + files + '\n';
+  execFileSync('git',['fast-import','--quiet'],{cwd:dir,input});
+  const gitService = new GitService(dir);
+  const detail = await gitService.commitDetails('HEAD', {patch:false,refs:false,fileLimit:1000});
+  const first = await gitService.commitDetails(detail.hash, {patch:false,refs:false,fileLimit:500,countFiles:true});
+  assert.equal(first.diff.files.length,500);
+  assert.equal(first.diff.fileCount,2101);
+  assert.ok(first.diff.more);
+  assert.equal(detail.parents.length,2);
+  assert.equal(detail.diff.files.length,1000);
+  assert.ok(detail.diff.more);
+  for (const offset of [1000,2000]) {
+    const page = await gitService.diff(detail.hash,undefined,{patch:false,fileLimit:1000,page:{cursor,offset}});
+    assert.equal(page.files[0].path,'f'+offset);
+    assert.equal(page.files.length,offset === 1000 ? 1000 : 101);
+    assert.equal(page.more,offset === 1000);
+  }
+});
+
+test('graph branch filters distinguish authored history, HEAD and containing remote refs', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'graph-branches-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.name', 'Ada');
+  git('config', 'user.email', 'ada@example.com');
+  git('config', 'commit.gpgsign', 'false');
+  const other = '--author=Other <other@example.com>';
+  git('commit', other, '--allow-empty', '-qm', 'base');
+  const base = git('rev-parse', 'HEAD');
+  git('switch', '-qc', 'topic');
+  git('commit', '--allow-empty', '-qm', 'mine');
+  const mine = git('rev-parse', 'HEAD');
+  git('commit', other, '--allow-empty', '-qm', 'tip');
+  git('update-ref', 'refs/remotes/origin/topic', 'HEAD');
+  git('switch', '-q', 'main');
+  const service = new GitService(dir);
+  const signal = new AbortController().signal;
+  const expected = ['refs/heads/topic', 'refs/remotes/origin/topic'];
+  const refs = await service.refs();
+  assert.deepEqual((await service.myBranches(refs, signal)).sort(), expected);
+  assert.deepEqual((await service.containingBranches(mine)).sort(), expected);
+  assert.deepEqual(await service.reachableFromHead([base, mine], signal), [base]);
+  const branchTips = refs.filter(ref => expected.includes(ref.name)).map(ref => ref.hash);
+  assert.deepEqual((await service.log({ branchTips, limit: 10 })).map(row => row.subject), ['tip', 'mine', 'base']);
+  assert.deepEqual(await service.log({ branchTips: [], limit: 10 }), []);
+});
+
+test('commit graph check uses a bounded count only for missing or stale graphs', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'graph-health-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-q'], { cwd: dir });
+  const service = new GitService(dir);
+  const calls: string[][] = [];
+  let size = 50000;
+  Object.assign(service, { run: async (args: string[]) => { calls.push(args); return String(size); } });
+  assert.equal(await service.needsCommitGraph(), false);
+  size++;
+  assert.equal(await service.needsCommitGraph(), true);
+  const file = join(dir, '.git/objects/info/commit-graph');
+  await writeFile(file, 'graph');
+  assert.equal(await service.needsCommitGraph(), false);
+  assert.equal(calls.length, 2);
+  await utimes(file, 1, 1);
+  assert.equal(await service.needsCommitGraph(), true);
+  assert.deepEqual(calls[2], ['rev-list', '--count', '--max-count=50001', '--all']);
+  await service.writeCommitGraph();
+  assert.deepEqual(calls[3], ['commit-graph', 'write', '--reachable', '--changed-paths']);
 });

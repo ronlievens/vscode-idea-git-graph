@@ -39,7 +39,7 @@ test('message dialogs are pre-filled with the original commit messages', async t
           dispose() { dispose(); },
           webview: {
             cspSource: 'test',
-            onDidReceiveMessage(handler: typeof receive) { receive = handler; },
+            onDidReceiveMessage(handler: typeof receive) { receive = handler; return { dispose() {} }; },
             set html(value: string) {
               const text = /<textarea[^>]*>\n([\s\S]*?)<\/textarea>/.exec(value)![1];
               shown.push(text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&'));

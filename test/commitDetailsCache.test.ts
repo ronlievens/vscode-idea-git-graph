@@ -44,3 +44,52 @@ test('detail cache caps entries at 50 and rejects cancelled hits', async () => {
   await cache.load(hash(0));
   assert.equal(calls, 53);
 });
+
+test('clearing details during a read prevents stale cache insertion', async () => {
+  const cache = new CommitDetailsCache({
+    repository: '/repo',
+    async commitDetails() { return { diff: { files: [] } } as unknown as CommitDetails; }
+  });
+  const pending = cache.load(hash(1));
+  cache.clear();
+  assert.notEqual(await pending, await cache.load(hash(1)));
+});
+
+test('cancelled reads cannot replace a newer result and revisits skip metadata work', async () => {
+  const request = new AbortController();
+  const current = { diff: { files: [] } } as unknown as CommitDetails;
+  let reads = 0;
+  const cache = new CommitDetailsCache({
+    repository: '/repo',
+    async commitDetails(id, options) {
+      reads++;
+      if (options?.signal === request.signal) {
+        await new Promise<void>(resolve => request.signal.addEventListener('abort', () => resolve(), { once: true }));
+      }
+      return { ...current, hash: id };
+    }
+  });
+  const first = cache.load(hash(1), undefined, request.signal);
+  request.abort();
+  const second = await cache.load(hash(2));
+  await assert.rejects(first, { name: 'AbortError' });
+  await cache.load(hash(1));
+  assert.equal(await cache.load(hash(2), undefined, undefined, () => assert.fail('cached preview')), second);
+  assert.equal(reads, 3);
+});
+
+test('byte budget promotes hits and bypasses a huge merge body even with few files', async () => {
+  const calls: string[] = [];
+  const cache = new CommitDetailsCache({
+    repository: '/repo',
+    async commitDetails(id) {
+      calls.push(id);
+      return { body: '界'.repeat(id === hash(4) ? 2_000_000 : 1000), diff: { files: [] } } as unknown as CommitDetails;
+    }
+  }, 5000);
+  for (const id of [1, 2, 1, 3, 4, 4, 1, 2]) await cache.load(hash(id));
+  assert.deepEqual(calls, [1, 2, 3, 4, 4, 2].map(hash));
+  cache.clear();
+  await cache.load(hash(1));
+  assert.equal(calls.length, 7);
+});

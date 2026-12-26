@@ -1,0 +1,111 @@
+import { test, TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { parseHunks, readPatch, selectedPatch } from '../src/hunks';
+import { commitArguments, defaults } from '../src/commitOptions';
+import { GitService } from '../src/gitService';
+import { gitText } from '../src/gitProcess';
+import { parseGraphMessage } from '../src/graphMessages';
+
+const file = 'two words.txt';
+async function repository(t: TestContext) {
+  const root = await mkdtemp(join(tmpdir(), 'igg-hunks-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' });
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.com');
+  git('config', 'commit.gpgsign', 'false');
+  const write = (value: string) => writeFile(join(root, file), value);
+  const commit = async (value: string, subject: string) => {
+    await write(value);
+    git('add', '--', file);
+    git('commit', '-qm', subject);
+  };
+  return { root, git, write, commit, service: new GitService(root), signal: new AbortController().signal };
+}
+
+test('mixed selection recalculates both ranges and preserves source context in either direction', () => {
+  const raw = 'diff --git a/f b/f\nindex abc..def 100644\n--- a/f\n+++ b/f\n@@ -12,4 +15,4 @@ name\n a\n-b\n-c\n+B\n+C\n d\n';
+  assert.match(selectedPatch(raw, 'f', 0, [1, 3], false), /@@ -12,4 \+12,4 @@\n a\n-b\n c\n\+B\n d\n$/);
+  assert.match(selectedPatch(raw, 'f', 0, [2, 4], true), /@@ -15,4 \+15,4 @@\n a\n-c\n B\n\+C\n d\n$/);
+  assert.match(selectedPatch(raw, 'f', 0, [4], false), /@@ -12,4 \+12,5 @@/);
+  assert.match(selectedPatch(raw, 'f', 0, [1], true), /@@ -15,5 \+15,4 @@/);
+  for (const lines of [[], [0], [-1], [6]]) assert.throws(() => selectedPatch(raw, 'f', 0, lines, false));
+  for (const bad of [raw.replace('12,4', '12,5'), raw.replace('+++ b/f', '+++ b/g'), raw + raw, raw.slice(0, -1)])
+    assert.throws(() => parseHunks(bad, 'f'));
+});
+
+test('apply a later hunk, partial stage, unstage and revert without touching other edits', async t => {
+  const { root, signal, git, write, commit } = await repository(t);
+  const middle = Array.from({ length: 12 }, (_, i) => i + '\n').join('');
+  await commit('old\n' + middle + 'end', 'initial');
+  await write('new\nextra\n' + middle + 'END');
+  async function apply(staged: boolean, reverse: boolean, index: number, lines?: number[]) {
+    const { raw } = await readPatch(root, file, staged, signal);
+    const input = selectedPatch(raw, file, index, lines, reverse);
+    await gitText(root, ['apply', ...(staged || !reverse ? ['--cached'] : []), ...(reverse ? ['--reverse'] : []), '-'], { input });
+  }
+  await apply(false, false, 1);
+  assert.equal(git('show', ':' + file), 'old\n' + middle + 'END');
+  await apply(false, false, 0, [0, 1]);
+  assert.equal(git('show', ':' + file), 'new\n' + middle + 'END');
+  await apply(true, true, 0, [1]);
+  assert.equal(git('show', ':' + file), middle + 'END');
+  await apply(false, true, 0, [1]);
+  assert.equal(await readFile(join(root, file), 'utf8'), 'new\n' + middle + 'END');
+});
+
+test('empty file boundary, binary and untracked input', async t => {
+  const { root, signal, git, write, commit } = await repository(t);
+  await commit('', 'empty');
+  await write('line\nsecond\n');
+  const { raw } = await readPatch(root, file, false, signal);
+  const input = selectedPatch(raw, file, 0, [0], false);
+  assert.match(input, /@@ -0,0 \+1,1 @@/);
+  await gitText(root, ['apply', '--cached', '-'], { input });
+  assert.equal(git('show', ':' + file), 'line\n');
+  await write('\0binary');
+  await assert.rejects(readPatch(root, file, false, signal));
+  await writeFile(join(root, 'untracked'), 'new');
+  assert.deepEqual((await readPatch(root, 'untracked', false, signal)).hunks, []);
+});
+
+test('pickaxe uses literal counts or changed-line regex including hex queries, case and path filters', async t => {
+  const { service, commit } = await repository(t);
+  await commit('ABCD one\n', 'first');
+  await commit('ABCD two\n', 'second');
+  await commit('none\n', 'third');
+  const subjects = async (mode: 'literal' | 'pattern', text: string, caseSensitive = false) =>
+    (await service.log({ mode, text, caseSensitive, paths: [file], all: true })).map(item => item.subject);
+  assert.deepEqual(await subjects('literal', 'abcd'), ['third', 'first']);
+  assert.deepEqual(await subjects('literal', 'abcd', true), []);
+  assert.deepEqual(await subjects('pattern', '^AB.D', true), ['third', 'second', 'first']);
+  assert.deepEqual(await subjects('literal', '^AB.D'), []);
+  assert.equal(parseGraphMessage({ type: 'filter', filters: { mode: '--all' } }), undefined);
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(service.log({ text: 'abcd', mode: 'literal', signal: controller.signal }), { name: 'AbortError' });
+});
+
+test('fixup replaces amend and message arguments while retaining sign-off and checks', async t => {
+  const { git, service, commit, write } = await repository(t);
+  await commit('one', 'original');
+  const hash = git('rev-parse', 'HEAD').trim();
+  assert.deepEqual(commitArguments({ ...defaults, amend: true, signoff: true }, hash),
+    ['commit', '--fixup=' + hash, '--signoff']);
+  assert.throws(() => commitArguments(defaults, '--all'));
+  await write('two');
+  git('add', '--', file);
+  await write('three');
+  const run = (allow: boolean) => service.commitSelection([file], '', { ...defaults, signoff: true },
+    async () => allow, true, hash);
+  assert.equal(await run(false), false);
+  assert.equal(await run(true), true);
+  assert.match(git('log', '-1', '--format=%B'), /^fixup! original\n\nSigned-off-by: Test/);
+  assert.equal(git('show', 'HEAD:' + file), 'two');
+  assert.match(git('diff'), /\+three/);
+});
