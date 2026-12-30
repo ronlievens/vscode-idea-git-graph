@@ -3,7 +3,7 @@ import type { GitService } from './gitService';
 import { runGit } from './gitProcess';
 import { CommitDetailsCache } from './commitDetailsCache';
 import { isHash, isRepositoryPath } from './validation';
-import { realpath } from 'node:fs/promises';
+import { appendFile, lstat, readFile, realpath } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { openFileHistory } from './fileHistory';
 import { t } from './l10n';
@@ -150,4 +150,26 @@ export function createFileActions(git: GitService, refresh: () => Promise<void>,
       }
     }
   };
+}
+
+export async function addToGitignore(repository: string, path: string) {
+  if (!isRepositoryPath(path) || /[\r\n]/.test(path)) throw new Error(t('Invalid path'));
+  const root = await realpath(repository);
+  const parts = path.split('/');
+  for (let depth = parts.length - 1; depth >= 0; depth--) {
+    const parent = resolve(root, ...parts.slice(0, depth));
+    if (await realpath(parent) !== parent) throw new Error(t('Invalid path'));
+    const file = resolve(parent, '.gitignore');
+    const stat = await lstat(file).catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    if (!stat && depth) continue;
+    if (stat && (!stat.isFile() || stat.nlink !== 1)) throw new Error(t('Invalid ignore file'));
+    const previous = stat ? await readFile(file, 'utf8') : '';
+    const pattern = '/' + parts.slice(depth).join('/').replace(/[\\*?\[\] ]/g, '\\$&');
+    if (previous.split(/\r?\n/).includes(pattern)) return;
+    const eol = previous.includes('\r\n') ? '\r\n' : '\n';
+    await appendFile(file, (previous && !previous.endsWith('\n') ? eol : '') + pattern + eol, { flag: stat ? 'a' : 'ax' });
+    return;
+  }
 }

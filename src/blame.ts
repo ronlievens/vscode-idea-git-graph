@@ -12,7 +12,7 @@ export interface BlameLine {
 }
 
 // Porcelain repeats the header for each line but emits commit metadata only once.
-function blameParser(path: string) {
+export function blameParser(path: string) {
   const commits = new Map<string, BlameLine>();
   const lines: BlameLine[] = [];
   let current: BlameLine | undefined;
@@ -44,12 +44,6 @@ function blameParser(path: string) {
     }
   }
   return { lines, consume };
-}
-
-export function parseBlame(output: string, path: string) {
-  const parser = blameParser(path);
-  parser.consume(output + '\n');
-  return parser.lines;
 }
 
 export class BlameCache {
@@ -86,7 +80,7 @@ export class BlameCache {
     let bytes = 0;
     const limit = 16 * 1024 * 1024;
     await gitText(root, ['-c', 'core.quotePath=false', 'blame', '--porcelain', '--contents', '-', '--', path], {
-      signal, input: input(), consume(chunk) {
+      signal, input: input(), allowUnbounded: true, consume(chunk) {
         bytes += Buffer.byteLength(chunk);
         if (bytes > limit) return true;
         consume(chunk);

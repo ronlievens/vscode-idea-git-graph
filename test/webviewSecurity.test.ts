@@ -25,6 +25,8 @@ test('graph rejects malformed actions and filters before dispatch', () => {
     null, [], { type: 'select', hash: '--all' }, { type: 'select', hash, compare: 1 },
     { type: 'diff', hash, path: '../secret' }, { type: 'diff', hash, path: '/secret' },
     { type: 'filter', filters: { regex: 'false' } }, { type: 'filter', filters: { branch: '--help' } },
+    { type: 'filter', filters: { branch: 'main', branches: ['main', '--all'] } },
+    { type: 'filter', filters: { branch: 'main', branches: ['other', 'main'] } },
     { type: 'submodule', action: 'update', path: 'a/../b' },
     { type: 'action', action: 'deleteTag', target: '-l' },
     { type: 'action', action: 'stashPop', target: 'HEAD' },
@@ -48,7 +50,10 @@ test('all webview templates use the shared CSP and nonce', () => {
   for (const file of readdirSync('src').filter(file => file.endsWith('.ts'))) {
     const source = readFileSync('src/' + file, 'utf8');
     if (!source.includes('<script')) continue;
-    assert.match(source, /webviewSecurity\(/, file);
+    if (file === 'pushDialog.ts') {
+      assert.match(source, /import .*previewAssets.* from '.\/commandPreview'/);
+      assert.match(source, /const \{ nonce, meta, footer \} = previewAssets\(view\)/);
+    } else assert.match(source, /webviewSecurity\(/, file);
     assert.doesNotMatch(source, /<script(?! nonce="\$\{nonce\}")/, file);
     assert.doesNotMatch(source, /innerHTML|outerHTML|insertAdjacentHTML|document\.write/, file);
   }

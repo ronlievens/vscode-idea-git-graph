@@ -45,7 +45,7 @@ export function openFileHistory(git: GitService, path: string, revision?: string
       if (!entry || !signal) return;
       const request = message.request;
       try {
-        const lines = await contextLines(git.repository, entry.path, entry.hash, signal);
+        const lines = await contextLines(git.repository, entry.path, entry.hash, signal, message.from, message.count);
         if (!signal.aborted) await panel.webview.postMessage({ type: 'context', request, lines });
       } catch (error) {
         if (!signal.aborted) await panel.webview.postMessage({ type: 'context', request, error: String(error) });
@@ -217,7 +217,7 @@ ${css ? `<link rel="stylesheet" href="${css}">` : ''}
       if (line && line.noNewline) node.appendChild(element('span', 'no-newline', 'No newline at end of file'));
       return node;
     }
-    const gap = contextGaps(request => vscode.postMessage({type:'context', request, hash:commit.hash}));
+    const gap = contextGaps((request, from, count) => vscode.postMessage({type:'context',from,count, request, hash:commit.hash}));
     const rows = [];
     function renderRows(parent, start, end) {
       for (let i = start; i < end; i++) {

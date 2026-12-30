@@ -7,6 +7,15 @@ import { t } from './l10n';
 import { openMergePanel } from './mergePanel';
 import { isHash } from './validation';
 
+export async function fixupAndAutosquash(git: GitService, targetCommitHash: string) {
+  if (await detectOperation(git, await gitDirectory(git)))
+    throw new Error(t('Finish the current Git operation before creating a fixup.'));
+  const { executeCommitAction } = await import('./commitActions');
+  const proceed = t('Autosquash');
+  return executeCommitAction(git.repository, { type: 'fixupAndAutosquash', target: targetCommitHash },
+    async message => await vscode.window.showWarningMessage(message, { modal: true }, proceed) === proceed);
+}
+
 export async function pickFixup(git: GitService, signal: AbortSignal) {
   if (await detectOperation(git, await gitDirectory(git, signal), signal))
     throw new Error(t('Finish the current Git operation before creating a fixup.'));

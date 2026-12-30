@@ -1,5 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readdir, stat } from 'node:fs/promises';
+import { join } from 'node:path';
 import { CommitWindow } from '../src/commitWindow';
 
 test('bounded commit window restores both directions in order without losing merge edges', async t => {
@@ -20,4 +22,33 @@ test('bounded commit window restores both directions in order without losing mer
     }
   }
   assert.equal(rows.at(-1)?.hash, '49');
+});
+
+test('UTF-8 byte budget splits logical pages without shifting the offset', async t => {
+  const cache = new CommitWindow<{ hash: string }>(4, 8, 24);
+  t.after(() => cache.dispose());
+  const signal = new AbortController().signal;
+  const all = Array.from({ length: 12 }, (_, i) => ({ hash: '世界' + i }));
+  const rows = all.slice();
+  await cache.trim(rows, signal);
+  assert.equal(cache.offset, 4);
+  const dir = await cache['folder']!;
+  const blocks = await readdir(dir);
+  assert.equal(blocks.length, 4);
+  for (const path of blocks) assert.ok((await stat(join(dir, path))).size <= 24);
+  const earlier = await cache.shift(rows, true, signal);
+  assert.deepEqual(earlier, all.slice(0, 8));
+  assert.deepEqual(await cache.shift(earlier, false, signal), rows);
+});
+
+test('oversized commits and cancellation do not advance the window', async t => {
+  const cache = new CommitWindow<{ hash: string }>(1, 1, 20);
+  t.after(() => cache.dispose());
+  const rows = [{ hash: '字'.repeat(10) }, { hash: 'b' }];
+  const abort = new AbortController();
+  await assert.rejects(cache.trim(rows, abort.signal), RangeError);
+  abort.abort();
+  await assert.rejects(cache.trim(rows, abort.signal), { name: 'AbortError' });
+  assert.equal(cache.offset, 0);
+  assert.equal(rows.length, 2);
 });

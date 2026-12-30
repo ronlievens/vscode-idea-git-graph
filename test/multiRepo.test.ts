@@ -35,7 +35,7 @@ test('unified graph isolates failed log and ref reads and retries on refresh wit
   });
   const vs = {
     commands: { registerCommand: () => disposable },
-    workspace: { isTrusted: true, onDidChangeConfiguration: () => disposable },
+    workspace: { isTrusted: true, getConfiguration: () => ({ get: () => 15 }), onDidChangeConfiguration: () => disposable },
     window: { showWarningMessage: (message: string) => warnings.push(message) }
   };
   const panel = {

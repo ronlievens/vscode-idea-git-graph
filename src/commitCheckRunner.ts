@@ -4,12 +4,13 @@ import { GitRepository } from './gitApi';
 import { GitService } from './gitService';
 import { CommitOptions } from './commitOptions';
 import { updateDocument } from './commitChecks';
-import { decision, intersects, Lines, Mode, onDisk, selectedLines } from './commitRanges';
+import { decision, intersects, Lines, Mode, onDisk, selectedLines, trailingWhitespace } from './commitRanges';
 
 interface Profile {
   format?: boolean;
   organize?: boolean;
   todo?: Mode;
+  trailingWhitespace?: Mode;
   errors?: Mode;
   warnings?: Mode;
   task?: string;
@@ -28,7 +29,7 @@ export async function snapshot(root: vscode.Uri, paths: string[]) {
   return values;
 }
 
-export function verifyPreview(previous: Map<string,string>, current: Map<string,string>) {
+function verifyPreview(previous: Map<string,string>, current: Map<string,string>) {
   for (const [path,value] of current) {
     if (previous.get(path) !== value) throw new Error(path + ' changed. Review the refreshed selection and retry.');
   }
@@ -132,7 +133,10 @@ export async function checkCommit(repo: Pick<GitRepository,'rootUri'>, git: GitS
     }
   }
   const todos = todo !== 'off' ? await git.stagedTodos(signal) : {count:0,preview:''};
+  const whitespace = profile.trailingWhitespace ?? 'off';
+  const dirty = whitespace === 'off' ? new Map<string, number[]>() : trailingWhitespace(await git.checkPatch(signal));
   const results: Mode[] = [];
+  if (dirty.size) results.push(whitespace);
   if (errors) results.push(profile.errors ?? 'warn');
   if (warnings) results.push(profile.warnings ?? 'warn');
   if (todos.count) results.push(todo);
@@ -150,12 +154,32 @@ export async function checkCommit(repo: Pick<GitRepository,'rootUri'>, git: GitS
   const outcome = decision(results);
   if (outcome !== 'pass') {
     const proceed = 'Commit Anyway', problems = 'Review Problems', diff = 'Review TODO Diff';
+    const fix = 'Trim Selected Lines and Review';
+    const canFix = dirty.size && [...dirty.keys()].every(path => !unstaged.has(path));
     const blocked = outcome === 'block';
     const choice = await vscode.window.showWarningMessage(
       (blocked ? 'Commit blocked. ' : '') + `Errors: ${errors} · Warnings: ${warnings} · New TODO/FIXME lines: ${todos.count}`,
       {modal:true,detail:[errors && 'Errors: ' + (profile.errors ?? 'warn'),warnings && 'Warnings: ' + (profile.warnings ?? 'warn'),
+        dirty.size && 'Trailing whitespace (' + whitespace + '): ' + [...dirty.keys()].join(', '),
         todos.count && 'TODO/FIXME: ' + todo, failure && (profile.taskFailure ?? 'block') + ': ' + failure].filter(Boolean).join('\n')},
-      ...(!blocked ? [proceed] : []), ...(errors || warnings ? [problems] : []), ...(todos.count ? [diff] : []));
+      ...(!blocked ? [proceed] : []), ...(errors || warnings ? [problems] : []), ...(todos.count ? [diff] : []), ...(canFix ? [fix] : []));
+    if (choice === fix && canFix) {
+      verifyPreview(disk, await snapshot(root,files));
+      if (tree !== await git.stagedTree(signal)) throw new Error('Index changed during checks.');
+      const edit = new vscode.WorkspaceEdit();
+      for (const [path, lines] of dirty) {
+        const uri = vscode.Uri.joinPath(root,path);
+        const doc = await vscode.workspace.openTextDocument(uri);
+        if (doc.isDirty) throw new Error('Save changes and retry.');
+        for (const line of lines) {
+          const text = doc.lineAt(line).text;
+          edit.delete(uri, new vscode.Range(line, text.replace(/[ \t]+$/, '').length, line, text.length));
+        }
+      }
+      if (!await vscode.workspace.applyEdit(edit)) throw new Error('Could not trim whitespace.');
+      void vscode.window.showInformationMessage('Review, save and stage the trimmed lines before retrying.');
+      return false;
+    }
     if (choice === problems) await vscode.commands.executeCommand('workbench.actions.view.problems');
     if (choice === diff) await vscode.window.showTextDocument(await vscode.workspace.openTextDocument({language:'diff',content:todos.preview}));
     if (blocked || choice !== proceed) return false;

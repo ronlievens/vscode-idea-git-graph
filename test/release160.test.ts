@@ -109,3 +109,49 @@ test('fixup replaces amend and message arguments while retaining sign-off and ch
   assert.equal(git('show', 'HEAD:' + file), 'two');
   assert.match(git('diff'), /\+three/);
 });
+
+test('Git output budgets report exact bytes and require consumers for unbounded reads', async () => {
+  const { gitResult } = await import('../src/gitProcess');
+  const root = process.cwd();
+  const result = await gitResult(root, ['--version'], { maxBytes: 3 });
+  assert.equal(result.truncated, true);
+  assert.equal(result.bytesRead, 3);
+  assert.equal(result.stdout.toString(), 'git');
+  await assert.rejects(gitResult(root, ['--version'], { allowUnbounded: true }), RangeError);
+  const chunks: string[] = [];
+  const streamed = await gitResult(root, ['--version'], { allowUnbounded: true, consume(chunk) {
+    chunks.push(chunk);
+    return false;
+  } });
+  assert.equal(streamed.stdout.length, 0);
+  assert.equal(streamed.truncated, false);
+  assert.equal(streamed.bytesRead, Buffer.byteLength(chunks.join('')));
+});
+
+test('file diff pages preserve UTF-8 across the 10k line boundary', async t => {
+  const { commit, git, service, signal } = await repository(t);
+  await commit('é\n'.repeat(10080), 'large file');
+  const hash = git('rev-parse', 'HEAD').trim();
+  const first = await service.fileDiffPage(hash, file, 0, signal);
+  assert.equal(first.lastLine, 10000);
+  assert.ok(first.truncated);
+  const next = await service.fileDiffPage(hash, file, first.end, signal);
+  assert.equal(next.firstLine, 10001);
+  assert.equal(next.end, first.bytes);
+  assert.equal(first.text + next.text, await service.fileHistoryDiff(hash, file, undefined, signal));
+});
+
+test('ref streaming publishes pinned remotes with locals and deduplicates later tiers', async t => {
+  const { git, service, signal, commit } = await repository(t);
+  await commit('one', 'initial');
+  const pin = 'refs/remotes/origin/priority';
+  git('update-ref', pin, 'HEAD');
+  git('update-ref', 'refs/remotes/origin/other', 'HEAD');
+  git('update-ref', 'refs/tags/example', 'HEAD');
+  const batches: string[][] = [];
+  const { refs } = await service.indexedRefs(signal, () => {}, rows => batches.push(rows.map(row => row.name)), [pin]);
+  assert.ok(batches[0].includes(pin) && batches[0].includes('refs/heads/main'));
+  assert.ok(batches[1].includes('refs/tags/example'));
+  assert.equal(new Set(batches.flat()).size, refs.length);
+  assert.equal(refs.length, 4);
+});

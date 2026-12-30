@@ -1,3 +1,5 @@
+import { mergeDialog } from './commandPreview';
+import { createConflictPreview } from './refActions';
 import { isHash } from './validation';
 import { revisionUri } from './revisionUri';
 import * as vscode from 'vscode';
@@ -72,6 +74,32 @@ export function registerExplorerActions(context: vscode.ExtensionContext, update
             label: ref.name, description: ref.hash.slice(0, 7), value: ref.name
           }));
           items.push({ label: t('Enter Revision...'), description: 'HEAD~1', value: '' });
+          if (action === 'merge' || action === 'rebase') {
+            const picker = vscode.window.createQuickPick<typeof items[number]>();
+            const preview = createConflictPreview();
+            picker.items = items;
+            picker.matchOnDescription = true;
+            picker.placeholder = action === 'merge' ? t('Merge into HEAD') : t('Rebase HEAD onto...');
+            try {
+              const selected = await new Promise<string | undefined>(resolve => {
+                picker.onDidChangeActive(async ([item]) => {
+                  picker.title = undefined;
+                  preview.cancel();
+                  if (!item?.value) return;
+                  const warning = await preview.inspect(service, item.value);
+                  if (warning) picker.title = '$(warning) ' + warning.replace(/\n/g, ' · ').replace(/\$\(/g, '\\$(');
+                });
+                picker.onDidAccept(() => resolve(picker.activeItems[0]?.value));
+                picker.onDidHide(() => resolve(undefined));
+                picker.show();
+              });
+              if (selected !== '') return selected;
+            } finally {
+              preview.cancel();
+              picker.dispose();
+            }
+            return inputRevision();
+          }
           const choice = await vscode.window.showQuickPick(items, {
             placeHolder: t('Compare with Branch, Tag or Revision...'), matchOnDescription: true
           });
@@ -173,7 +201,7 @@ export function registerExplorerActions(context: vscode.ExtensionContext, update
             await createRefActions(service, refresh).run(action === 'unstash' ? 'stashApply' : action === 'remotes' ? 'remoteManage' : action === 'newTag' ? 'createTag' : 'stash', action === 'newTag' ? 'HEAD' : undefined); break;
           case 'reset': {
             const revision = await inputRevision();
-            if (revision !== undefined) await mutate(() => runCommitActionWorkflow(root, 'reset', revision));
+            if (revision !== undefined) await mutate(() => runCommitActionWorkflow(root, 'reset', revision, undefined, refresh));
             break;
           }
           case 'newBranch': {
@@ -184,10 +212,15 @@ export function registerExplorerActions(context: vscode.ExtensionContext, update
           case 'merge': case 'rebase': case 'branches': {
             const ref = await pickRef();
             if (!ref) break;
+            if (action === 'merge') {
+              const target = await service.integrationTarget(ref);
+              const flag = await mergeDialog(target);
+              if (flag !== undefined) await mutate(() => service.action('merge', target, flag));
+              break;
+            }
             if (!await confirm(t('{0} {1}? This can change the working tree.', action, ref))) break;
             if (action === 'rebase') await mutate(() => rebaseBranch(vscode, service, repository.rootUri, ref));
             else if (action === 'branches') await mutate(() => checkoutRef(vscode.window, service, ref));
-            else await mutate(() => service.action('merge', ref));
             break;
           }
         }

@@ -143,6 +143,7 @@ test('workflow handles cancellation, confirmation and edit stops', async t => {
   const choices: (string | undefined)[] = [];
   const inputs: (string | undefined)[] = [];
   const warnings: { message: string; modal: boolean }[] = [];
+  let panelOperation: string | undefined;
   let approval: string | undefined;
   const vscode = {
     l10n: { t: (message: string, ...args: string[]) => message.replace(/\{(\d+)\}/g, (_, index: string) => args[Number(index)]) },
@@ -155,6 +156,10 @@ test('workflow handles cancellation, confirmation and edit stops', async t => {
   const Module = require('node:module');
   const original = Module._load;
   const loader = t.mock.method(Module, '_load', function(this: unknown, request: string, ...args: unknown[]) {
+    if (request === './mergePanel') return {
+      openMergePanel: async (_git: unknown, state: { operation: string }) => { panelOperation = state.operation; }
+    };
+    if (request === './commandPreview') return { operationDialog: async () => [] };
     return request === 'vscode' ? vscode : original.call(this, request, ...args);
   });
   t.after(() => loader.mock.restore());
@@ -172,7 +177,8 @@ test('workflow handles cancellation, confirmation and edit stops', async t => {
   approval = 'Run';
   choices.push('edit');
   assert.equal(await runCommitActionWorkflow(dir, 'interactiveRebase', base), false);
-  assert.match(warnings[warnings.length - 1].message, /stopped for edit/i);
+  assert.equal(panelOperation, 'rebase');
+  assert.equal(git('rev-parse', 'REBASE_HEAD'), one);
   git('rebase', '--abort');
   assert.equal(git('rev-parse', 'HEAD'), one);
   await assert.rejects(runCommitActionWorkflow(dir, 'interactiveRebase', '-invalid'), /Invalid revision/);

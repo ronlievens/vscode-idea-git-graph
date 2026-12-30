@@ -98,7 +98,7 @@ input[type=text],.composer { background:var(--vscode-input-background); color:va
 textarea::placeholder,input::placeholder { color:var(--vscode-input-placeholderForeground); opacity:1 }
 .composer { display:flex; align-items:flex-start; border-radius:4px }
 .composer:focus-within { outline:1px solid var(--vscode-focusBorder); outline-offset:-1px }
-.composer textarea { flex:1; background:transparent; padding-right:var(--gap) }
+.composer textarea { flex:1; background:var(--vscode-input-background); padding-right:var(--gap) }
 .composer textarea:focus { outline:none }
 textarea { display:block; border-radius:inherit; line-height:1.4; resize:vertical; field-sizing:content; min-height:max(calc(1lh + 2 * var(--gap)), var(--tools-height, 0px)) }
 .tools { display:flex; flex-direction:column; flex:none; gap:1px; padding:2px 2px 2px 0 }
@@ -108,17 +108,19 @@ button.icon:hover,button.icon:focus-visible { opacity:1; background:var(--vscode
 #options[aria-expanded=true] { background:var(--vscode-toolbar-activeBackground); opacity:1 }
 .primary-action { position:relative; margin:var(--gap) 0 var(--inset) }
 .split { display:flex; border-radius:4px; overflow:hidden }
-.split > button,#welcome button { min-height:2.15rem; background:var(--vscode-button-background); color:var(--vscode-button-foreground); border:1px solid var(--vscode-button-border,var(--vscode-contrastBorder,var(--vscode-button-background))) }
+.load-remaining,.split > button,#welcome button { min-height:2.15rem; background:var(--vscode-button-background); color:var(--vscode-button-foreground); border:1px solid var(--vscode-button-border,var(--vscode-contrastBorder,var(--vscode-button-background))) }
 .split > button:disabled { opacity:0.4; pointer-events:none; cursor:default }
-.split > button:hover:enabled,.split > button[aria-expanded=true],#welcome button:hover:enabled { background:var(--vscode-button-hoverBackground) }
+.load-remaining:hover,.split > button:hover:enabled,.split > button[aria-expanded=true],#welcome button:hover:enabled { background:var(--vscode-button-hoverBackground) }
 #commit { flex:1; display:flex; align-items:center; justify-content:center; gap:var(--gap); border-radius:4px 0 0 4px; border-right:0 }
 #more { display:flex; width:2.1rem; border-radius:0 4px 4px 0; border-left:0 }
 #more::before { margin:auto }
 #more::after { content:''; order:-1; width:1px; height:var(--icon-size); align-self:center; background:var(--vscode-button-separator) }
+#changesMenu { position:fixed; z-index:20; max-width:100vw; max-height:100vh; overflow:auto; padding:var(--gap); background:var(--vscode-menu-background,var(--vscode-editorWidget-background)); color:var(--vscode-menu-foreground); border:1px solid var(--vscode-menu-border,var(--border)); border-radius:4px; box-shadow:0 2px 8px var(--vscode-widget-shadow) }
+#changesMenu .hint { margin-left:auto; opacity:.75 }
 #menu { position:absolute; z-index:2; right:0; top:calc(100% + var(--gap)); padding:var(--gap); width:min(16.6rem,100%); background:var(--vscode-menu-background,var(--vscode-editorWidget-background)); color:var(--vscode-menu-foreground); border:1px solid var(--vscode-menu-border,var(--vscode-contrastBorder)); border-radius:4px; box-shadow:0 2px 8px var(--vscode-widget-shadow) }
-#menu button { width:100%; display:flex; align-items:center; gap:var(--inset); padding:var(--gap) var(--vscode-spacing-size80,.6rem); text-align:left }
-#menu button:enabled:is(:hover,:focus-visible) { background:var(--vscode-menu-selectionBackground,var(--vscode-list-activeSelectionBackground)); color:var(--vscode-menu-selectionForeground,var(--vscode-list-activeSelectionForeground)) }
-#menu [role=separator] { margin:var(--gap) var(--inset); border-top:1px solid var(--vscode-menu-separatorBackground,var(--border)) }
+:is(#menu,#changesMenu) button { width:100%; display:flex; align-items:center; gap:var(--inset); padding:var(--gap) var(--vscode-spacing-size80,.6rem); text-align:left }
+:is(#menu,#changesMenu) button:enabled:is(:hover,:focus-visible) { background:var(--vscode-menu-selectionBackground,var(--vscode-list-activeSelectionBackground)); color:var(--vscode-menu-selectionForeground,var(--vscode-list-activeSelectionForeground)) }
+:is(#menu,#changesMenu) [role=separator] { margin:var(--gap) var(--inset); border-top:1px solid var(--vscode-menu-separatorBackground,var(--border)) }
 #menu [aria-checked]::before { content:''; width:var(--icon-size); text-align:center }
 #menu [aria-checked=true]::before { content:'✓' }
 label { display:flex; align-items:center; gap:var(--inset); min-height:1.7em; cursor:pointer }
@@ -135,7 +137,7 @@ legend { font-size:.85em; font-weight:600; text-transform:uppercase; color:var(-
 .author,#repository { margin-bottom:var(--gap) }
 select { background:var(--vscode-dropdown-background); color:var(--vscode-dropdown-foreground); border:1px solid var(--vscode-dropdown-border) }
 .bulk { display:flex; flex:none; margin-left:auto; opacity:0; pointer-events:none }
-summary:is(:hover,:focus-within) > .bulk { opacity:1; pointer-events:auto }
+.group > summary > .bulk, summary:is(:hover,:focus-within) > .bulk { opacity:1; pointer-events:auto }
 .count { flex:none; background:var(--vscode-badge-background); color:var(--vscode-badge-foreground); border-radius:1em; font-size:.85em; padding:1px var(--inset); line-height:1.3 }
 #files { overflow-anchor:none }
 .viewport-row { overflow:hidden }
@@ -151,17 +153,18 @@ details[open] > summary > .codicon-chevron-right { transform:rotate(90deg) }
 .list-header { font-weight:400 }
 .list-header.active { font-weight:700; color:var(--vscode-textLink-foreground) }
 .list-header.drop { background:var(--vscode-list-dropBackground); outline:1px solid var(--vscode-focusBorder) }
-.row.picked { background:var(--vscode-list-inactiveSelectionBackground); color:var(--vscode-list-inactiveSelectionForeground) }
+.row,summary { user-select:none }
+summary.picked { background:var(--vscode-list-inactiveSelectionBackground); color:var(--vscode-list-inactiveSelectionForeground) }
 .shelf-meta { color:var(--vscode-descriptionForeground); font-size:.9em; margin-left:auto; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 .shelf-tools { display:flex; align-items:center; gap:var(--gap); margin-block:var(--gap) }
 .shelf-tools .shelf-file { min-width:0 }
-.shelf-tools button[aria-pressed=true] { background:var(--vscode-inputOption-activeBackground); color:var(--vscode-inputOption-activeForeground) }
+.bulk button[aria-pressed=true], .shelf-tools button[aria-pressed=true] { background:var(--vscode-inputOption-activeBackground); color:var(--vscode-inputOption-activeForeground) }
 .shelf-file { display:flex; align-items:center; gap:var(--gap); width:100%; min-height:1.75em; text-align:left }
 .shelf-file:hover { background:var(--vscode-list-hoverBackground) }
 #files { margin:1px calc(-1 * var(--gutter)) 0 }
 .row { padding-left:var(--vscode-spacing-size80,.6rem) }
 :is(summary,.row):hover { background:var(--vscode-list-hoverBackground); color:var(--vscode-list-hoverForeground,var(--vscode-foreground)) }
-:is(summary,.row):is(:focus-within,:active) {
+summary:is(:focus-within,:active), .row.selected {
   background:var(--vscode-list-activeSelectionBackground,var(--vscode-list-hoverBackground));
   color:var(--vscode-list-activeSelectionForeground,var(--vscode-foreground))
 }
@@ -180,16 +183,14 @@ img.file-type { width:var(--icon-size); height:var(--icon-size) }
 .name,.dir,.section-title { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 .name { flex:0 1 auto; font-weight:400 }
 .dir { color:var(--vscode-descriptionForeground); font-size:.9em; flex:1 2 auto; min-width:0 }
-.row .icon { width:0; overflow:hidden; opacity:0; margin-left:calc(-1 * var(--gap)) }
-.row:is(:hover,:focus-within) .icon { width:var(--action-size); margin-left:0; opacity:1 }
 .status { flex:none; width:1.25em; text-align:center; font-size:.85em; font-weight:400 }
 .status.M { color:var(--vscode-gitDecoration-modifiedResourceForeground, var(--vscode-charts-blue, var(--vscode-textLink-foreground, var(--vscode-foreground)))) }
 .status.A { color:var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-charts-green, var(--vscode-textLink-foreground, var(--vscode-foreground)))) }
 .status.D { color:var(--vscode-gitDecoration-deletedResourceForeground, var(--vscode-charts-red, var(--vscode-textLink-foreground, var(--vscode-foreground)))) }
-.status.U { color:var(--vscode-gitDecoration-untrackedResourceForeground, var(--vscode-charts-green, var(--vscode-textLink-foreground, var(--vscode-foreground)))) }
+.status.untracked { color:var(--vscode-gitDecoration-untrackedResourceForeground, var(--vscode-charts-green, var(--vscode-textLink-foreground, var(--vscode-foreground)))) }
 .status.R { color:var(--vscode-gitDecoration-renamedResourceForeground, var(--vscode-charts-purple, var(--vscode-textLink-foreground, var(--vscode-foreground)))) }
 .status.conflict { color:var(--vscode-gitDecoration-conflictingResourceForeground, var(--vscode-errorForeground, var(--vscode-foreground))) }
-:is(summary,.row):is(:focus-within,:active) :is(.dir,.file-type,.status,.icon) { color:inherit }
+:is(summary:focus-within,summary:active,.row.selected) :is(.dir,.file-type,.status,.icon) { color:inherit }
 #empty { padding:var(--gap) 0; line-height:1.5 }
 #welcome { max-width:300px; margin:auto }
 #welcome p { margin:0 0 var(--gutter) }
@@ -210,6 +211,7 @@ img.file-type { width:var(--icon-size); height:var(--icon-size) }
     <a href="https://code.visualstudio.com/docs/sourcecontrol/overview">${text(t('Learn more about Git in VS Code'))}</a>
   </div>
 </div>
+<div id="changesMenu" role="menu" hidden></div>
 <main hidden><select id="repository" aria-label="Repository" hidden></select>
 ${commit()}</main>
 <script nonce="${nonce}">
@@ -221,7 +223,7 @@ for (const action of ['openFolder', 'initRepository']) get(action).onclick = () 
 const message = get('message');
 const shortcut = /Mac/i.test(globalThis.navigator?.platform || '') ? '⌘Enter' : 'Ctrl+Enter';
 const list = get('files');
-let rows = [], tree, branch, upstream, ahead, behind, primary;
+let rows = [], sortMode = 'Path', tree, branch, upstream, ahead, behind, primary;
 function element(tag, cls, text) {
   const node = document.createElement(tag);
   node.className = cls;
@@ -265,7 +267,22 @@ function fileIcon(name) {
   return icon;
 }
 const collapsed = new Set();
-const picked = new Set();
+const selectedPaths = new Set();
+// A partially staged path has two rows but only one context-menu target.
+const selectedStaged = new Set();
+function clearSelection() {
+  selectedPaths.clear();
+  selectedStaged.clear();
+}
+function pick(file) {
+  selectedPaths.add(file.path);
+  if (file.staged) selectedStaged.add(file.path);
+  else selectedStaged.delete(file.path);
+}
+const isPicked = file => selectedPaths.has(file.path) && selectedStaged.has(file.path) === !!file.staged;
+const included = new Set();
+let checkboxes = false;
+let stagedPaths = new Set();
 let dragged = [], lastLists = '', lastShelf = '';
 function context(node,webviewSection,data) {
   node.setAttribute('data-vscode-context', JSON.stringify({root,webviewSection,...data}));
@@ -288,6 +305,7 @@ function groupHeader(parent,key,title,count,open) {
 const expanded = new Set();
 function listHeader(parent,item,active,count) {
   const {summary,children} = groupHeader(parent,item.id,item.name,count,true);
+  summary.listId = item.id;
   summary.className = 'list-header' + (active ? ' active' : '');
   summary.title = [active && captions.active,item.message].filter(Boolean).join(' · ');
   const data = {listId:item.id};
@@ -448,7 +466,18 @@ function section(parent, key, title, staged, directory, count, listId) {
   const details = element('details',folder ? 'folder' : 'group');
   const summary = element('summary','heading');
   summary.append(element('span','codicon codicon-chevron-right'));
+  summary.listId = listId;
   const info = folderInfo[staged + '/' + directory];
+  if (folder) {
+    const item = summary.change = {directory,staged,listId};
+    summary.oncontextmenu = event => changeMenu(event,item);
+    summary.onclick = event => {
+      if (event.button === 2) return;
+      if (event.ctrlKey || event.metaKey || event.shiftKey) event.preventDefault();
+      selectItem(item,event);
+    };
+  }
+  if (folder && selectedPaths.size && members(summary.change).every(isPicked)) summary.className = 'heading picked';
   if (folder) summary.append(themedIcon(info?.icon,element('span','codicon codicon-folder')));
   summary.append(element('span','section-title',title));
   const actions = element('span','bulk');
@@ -460,12 +489,19 @@ function section(parent, key, title, staged, directory, count, listId) {
       event.preventDefault();
       event.stopPropagation();
       const scope = listId ? {listId} : {};
-      if (kind === 'openChanges') send('openChanges',{staged,...scope});
+      if (kind === 'cycleSort' || kind === 'toggleTree') send(kind);
+      else if (kind === 'openChanges') send('openChanges',{staged,...scope});
       else send('bulk',{action:kind, folder:directory,...scope});
     };
     actions.append(button);
+    return button;
   }
-  if (!folder) action('openChanges','diff-multiple','Open Changes');
+  if (!folder) {
+    const sort = action('cycleSort','sort-precedence','Sort Changes: ' + sortMode + ' (Click to switch)');
+    sort.setAttribute('aria-pressed',String(sortMode !== 'Path'));
+    action('toggleTree',tree ? 'list-flat' : 'list-tree',tree ? 'View as List' : 'View as Tree');
+    action('openChanges','diff-multiple','Open Changes');
+  }
   if (staged) action('unstage','remove',folder ? 'Unstage Changes' : 'Unstage All Changes');
   else {
     if (!listId) action('discard','discard',folder ? 'Discard Changes' : 'Discard All Changes');
@@ -481,8 +517,9 @@ function section(parent, key, title, staged, directory, count, listId) {
   parent.append(details);
   return children;
 }
-function problemBadge(file) {
-  return badge(file.severity, (file.problems > 9 ? '9+' : file.problems) + ',');
+function describeProblems(row,file) {
+  row.dataset.severity = String(file.severity || 0);
+  row.title = file.problems ? file.problems + (file.problems === 1 ? ' problem' : ' problems') : '';
 }
 function patchBadges(badges) {
   if (virtual) {
@@ -507,28 +544,197 @@ function patchBadges(badges) {
     if (!change || (entry.file.severity === change.severity && entry.file.problems === change.problems)) continue;
     const {file,node} = entry;
     Object.assign(file,change);
-    node.querySelector('.problem-error,.problem-warning')?.remove();
-    if (file.problems) node.insertBefore(problemBadge(file),node.lastElementChild);
+    describeProblems(node,file);
     if (tree) for (let folder = node.closest('.folder'); folder; folder = folder.parentElement.closest('.folder'))
       folders.add(folder);
   }
   for (const folder of folders) {
     const [summary,children] = folder.children;
     summary.querySelector('.problem-error,.problem-warning')?.remove();
-    const severity = children.querySelector('.row .problem-error') ? 2 : children.querySelector('.row .problem-warning') ? 1 : 0;
+    const severity = children.querySelector('.row[data-severity="2"]') ? 2 : children.querySelector('.row[data-severity="1"]') ? 1 : 0;
     if (severity) summary.append(badge(severity,'●'));
   }
 }
+const popup = get('changesMenu');
+let anchor, scoped = false;
+function members(item) {
+  return item.directory ? rows.filter(f => f.staged === item.staged && (!item.listId || item.listId === f.listId)
+    && f.path.startsWith(item.directory + '/')) : [item];
+}
+function treeItems(includeCollapsed = false) {
+  if (virtual) return includeCollapsed ? virtual.allFiles() : virtual.items();
+  const items = [];
+  function visit(node) {
+    if (node.change) { items.push(node.change); return; }
+    for (const child of node.children) {
+      visit(child);
+      if (!includeCollapsed && node.open === false) break;
+    }
+  }
+  visit(list);
+  return items;
+}
+function highlight() {
+  for (const {file,node} of fileNodes.values()) node.className = isPicked(file) ? 'row selected' : 'row';
+  for (const heading of list.querySelectorAll('.folder > summary')) {
+    if (heading.change) heading.className = members(heading.change).every(isPicked) ? 'heading picked' : 'heading';
+  }
+}
+function selectItem(item,event = {}) {
+  const toggle = event.ctrlKey || event.metaKey;
+  const items = event.shiftKey ? treeItems() : [];
+  const index = target => items.findIndex(i => target && i.path === target.path && i.directory === target.directory
+    && i.staged === target.staged && i.listId === target.listId);
+  const a = index(anchor), b = index(item);
+  if (!toggle) clearSelection();
+  if (a >= 0 && b >= 0) {
+    for (const i of items.slice(Math.min(a,b),Math.max(a,b)+1)) {
+      if (!i.directory || i === items[a] || i === items[b]) for (const f of members(i)) pick(f);
+    }
+  } else {
+    anchor = item;
+    const files = members(item), remove = toggle && files.every(isPicked);
+    for (const f of files) {
+      if (!remove) pick(f);
+      else {
+        selectedPaths.delete(f.path);
+        selectedStaged.delete(f.path);
+      }
+    }
+  }
+  highlight();
+}
+function menuSelection(item) {
+  if (!members(item).every(isPicked)) selectItem(item);
+  const ordered = new Map();
+  for (const file of treeItems(true)) {
+    if (!file.directory && isPicked(file)) ordered.set(file.path,file);
+  }
+  // A folder can include files beyond the virtual tree's loaded rows.
+  if (ordered.size < selectedPaths.size) for (const file of rows) if (isPicked(file)) ordered.set(file.path,file);
+  return [...ordered.values()];
+}
+function scopeCommit(paths) {
+  scoped = true;
+  included.clear();
+  for (const path of paths) included.add(path);
+  fileNodes.clear();
+  lastLists = '';
+  render(rows,tree,folderInfo,currentLists,activeGroup);
+  message.focus();
+}
+let currentLists = [];
+function changeMenu(event,item) {
+  event.preventDefault();
+  event.stopPropagation();
+  if (isLoading) return;
+  const files = menuSelection(item);
+  const paths = files.map(file => file.path);
+  if (!paths.length) return;
+  const data = {paths,stagedPaths:files.filter(f => f.staged).map(f => f.path)};
+  const onlyStaged = files.every(f => f.staged);
+  const conflict = files.some(f => f.status === 'U');
+  const untracked = files.every(f => f.status === '?');
+  const commonList = files.every(f => f.listId === files[0].listId) ? files[0].listId : undefined;
+  showMenu(false);
+  popup.replaceChildren();
+  function separator() {
+    const line = element('div');
+    line.setAttribute('role','separator');
+    popup.append(line);
+  }
+  function add(action,icon,title,key,disabled = false) {
+    const button = element('button','');
+    button.dataset.action = action;
+    button.setAttribute('role','menuitem');
+    button.disabled = disabled;
+    button.append(element('span','codicon codicon-' + icon),element('span','',title));
+    if (key) button.append(element('span','hint',key));
+    button.onclick = () => {
+      popup.hidden = true;
+      if (action === 'commitFiles') scopeCommit(paths);
+      else if (action === 'showDiff' && files.length === 1) openChange(files[0],data);
+      else if (action === 'editList') send(action,{...data,listId:commonList || activeGroup});
+      else if (action === 'shelve' || action === 'silentShelve') send(action,{...data,listId:commonList});
+      else send(action,data);
+    };
+    popup.append(button);
+  }
+  add('commitFiles','check','Commit Files...',shortcut);
+  add('rollback','discard','Rollback...',null,conflict);
+  add('moveList','folder-opened','Move to Another Changelist...');
+  separator();
+  add('showDiff','diff','Show Diff');
+  add('diffNewTab','split-horizontal','Show Diff in a New Tab');
+  if (files.length === 1 && files[0].status === 'M') add('hunkAction','list-selection','Hunk Actions...');
+  add('open','go-to-file','Jump to Source','F4');
+  add('copyReference','copy','Copy Path/Reference...');
+  add('showLocalHistory','history','Show Local History');
+  add('compareLocalHistory','git-compare','Compare with Local History');
+  add('compareRef','git-compare','Compare with Branch, Tag or Revision...');
+  separator();
+  add('deleteFiles','trash','Delete...','Delete',!untracked);
+  add('stage','plus','Add to VCS',null,onlyStaged);
+  if (files.some(f => f.staged)) add('unstage','remove','Unstage Changes');
+  add('ignoreFile','exclude','Add to .gitignore',null,!untracked);
+  separator();
+  add('newList','new-folder','New Changelist...');
+  add('editList','edit','Edit Changelist...');
+  add('selectionPatch','diff','Create Patch from Local Changes...',null,conflict);
+  add('copyPatch','clippy','Copy as Patch to Clipboard',null,conflict);
+  add('shelve','archive','Shelve Changes...',null,conflict);
+  add('silentShelve','archive','Shelve Silently',null,conflict);
+  popup.hidden = false;
+  popup.scrollTop = 0;
+  popup.style.left = Math.max(0,Math.min(event.clientX,window.innerWidth-popup.offsetWidth))+'px';
+  popup.style.top = Math.max(0,Math.min(event.clientY,window.innerHeight-popup.offsetHeight))+'px';
+  popup.querySelector('button:enabled').focus();
+  return paths;
+}
+document.addEventListener('pointerdown',e => { if (!popup.contains(e.target)) popup.hidden = true; });
+window.addEventListener('blur',() => popup.hidden = true);
+popup.onkeydown = e => {
+  const items = [...popup.querySelectorAll('button:enabled')];
+  if (e.key === 'Escape' || e.key === 'Tab') { popup.hidden = true; return; }
+  const action = ({F4:'open',Delete:'deleteFiles'})[e.key] ||
+    (e.key === 'Enter' && (e.ctrlKey || e.metaKey) ? 'commitFiles' : undefined);
+  if (action) { e.preventDefault(); items.find(i => i.dataset.action === action)?.click(); }
+  if (['ArrowDown','ArrowUp'].includes(e.key)) {
+    e.preventDefault();
+    items[(items.indexOf(document.activeElement)+items.length+(e.key === 'ArrowDown'?1:-1))%items.length].focus();
+  }
+};
+let current, activeGroup;
+function openChange(file,selection = {}) {
+  current = file;
+  send('diff', {...selection,path:file.path, staged:file.staged});
+}
+function navigateChange(direction) {
+  const files = rows.filter(file => file.status === 'M' && (!activeGroup || file.listId === activeGroup));
+  if (!files.length) return;
+  const at = files.findIndex(file => file.path === current?.path && file.staged === current.staged);
+  const next = files[at < 0 ? (direction > 0 ? 0 : files.length - 1) : (at + direction + files.length) % files.length];
+  openChange(next);
+  for (const {file,node} of fileNodes.values()) if (file === next) node.scrollIntoView?.({block:'nearest'});
+}
 function fileRow(file, name, directory) {
-  const row = element('div','row');
-  const target = {path:file.path, staged:file.staged};
+  const row = element('div',isPicked(file) ? 'row selected' : 'row');
   const label = element('button','file');
   label.title = (file.oldPath ? file.oldPath + ' → ' : '') + file.path;
-  const selection = () => picked.has(file.path) ? [...picked] : [file.path];
-  const updateContext = () => context(row,'changeFile',{paths:selection(),historyPath:file.path});
+  const selection = () => isPicked(file) ? [...selectedPaths] : [file.path];
+  const shelfTarget = (paths = selection()) => {
+    return {paths, changelistId:paths.length === 1 ? file.listId : undefined};
+  };
+  const updateContext = paths => context(row,'changeFile',{...shelfTarget(paths),historyPath:file.path});
   updateContext();
   row.draggable = true;
-  row.oncontextmenu = updateContext;
+  row.change = file;
+  row.listId = file.listId;
+  row.dataset.filePath = row.dataset.path = file.path;
+  row.dataset.nodeType = 'file';
+  row.oncontextmenu = event => {
+    updateContext(event && changeMenu(event,file));
+  };
   row.ondragstart = event => {
     dragged = selection();
     event.dataTransfer.setData('text/plain',dragged.join('\\n'));
@@ -536,43 +742,51 @@ function fileRow(file, name, directory) {
   };
   row.ondragend = () => { dragged = []; };
   label.onclick = event => {
-    if (event?.ctrlKey || event?.metaKey || event?.shiftKey) {
-      if (picked.has(file.path)) picked.delete(file.path); else picked.add(file.path);
-      for (const {file,node} of fileNodes.values()) {
-        node.className = picked.has(file.path) ? 'row picked' : 'row';
-      }
-      return;
-    }
-    send('diff',target);
+    if (event?.button === 2) return;
+    label.focus({preventScroll:true});
+    selectItem(file,event);
+  };
+  row.onclick = event => {
+    if (event.target === row || event.target === status) label.onclick(event);
+  };
+  label.ondblclick = event => {
+    if (!event.ctrlKey && !event.metaKey && !event.shiftKey) openChange(file);
+  };
+  row.ondblclick = event => {
+    if (event.target === row || event.target === status) label.ondblclick(event);
+  };
+  label.onkeydown = event => {
+    if (event.key !== 'Enter' || event.isComposing) return;
+    event.preventDefault();
+    if (!event.repeat) openChange(file);
   };
   label.append(themedIcon(file.icon,fileIcon(name)), element('span','name',name));
   if (directory) label.append(element('span','dir',directory));
-  row.append(label);
-  const actions = [['open','go-to-file','Open File']];
-  if (file.status !== 'D') actions.push(['compareRef','git-compare','Compare with Branch, Tag or Revision...']);
-  if (file.status === 'M') actions.push(['hunks','diff',captions.hunks]);
-  if (file.status !== 'U') actions.push(['discard','discard','Discard Changes']);
-  actions.push(file.staged ? ['unstage','remove','Unstage Changes'] : ['stage','plus','Stage Changes']);
-  for (const [action,icon,title] of actions) {
-    const button = element('button','icon codicon codicon-' + icon);
-    button.title = title;
-    button.setAttribute('aria-label',title + ' ' + file.path);
-    button.onclick = () => send(action,target);
-    row.append(button);
+  if ((checkboxes || scoped) && (file.staged || !stagedPaths.has(file.path))) {
+    const box = element('input','commit-checkbox');
+    box.type = 'checkbox';
+    box.checked = included.has(file.path);
+    box.title = (file.staged ? 'Include staged changes · ' : 'Include working changes · ') + file.path;
+    box.setAttribute('aria-label',box.title);
+    box.onchange = () => {
+      if (box.checked) included.add(file.path); else included.delete(file.path);
+    };
+    row.append(box);
   }
-  const code = file.status === '?' ? 'U' : file.status === 'U' ? '!' : file.status;
-  const status = element('span','status ' + (code === '!' ? 'conflict' : code),code);
+  row.append(label);
+  const code = file.status;
+  const status = element('span','status ' + (code === 'U' ? 'conflict' : code === '?' ? 'untracked' : code),code);
   status.title = ({A:'Added', M:'Modified', D:'Deleted', '?':'Untracked', R:'Renamed', U:'Unresolved'})[file.status];
-  if (file.problems) row.append(problemBadge(file));
-  if (file.hunkBadge) row.append(element('span','dir',file.hunkBadge));
+  describeProblems(row,file);
+  if (file.hunkBadge) label.title += ' · ' + file.hunkBadge;
   row.append(status);
   return row;
 }
 let fileNodes = new Map();
 let virtual;
-function virtualFiles(lists, activeList) {
+function virtualFiles(lists, activeList, membersToShow = rows) {
   const groups = new Map(lists.map(item => [item.id, []]));
-  if (lists.length > 1) for (const file of rows) groups.get(file.listId)?.push(file);
+  if (lists.length > 1) for (const file of membersToShow) groups.get(file.listId)?.push(file);
   const model = [];
   function group(parent, members, staged, listId) {
     const files = members.filter(file => file.staged === staged);
@@ -604,7 +818,7 @@ function virtualFiles(lists, activeList) {
       model.push(entry);
       for (const staged of [true,false]) group(entry.children,members,staged,item.id);
     }
-  } else for (const staged of [true,false]) group(model,rows,staged);
+  } else for (const staged of [true,false]) group(model,membersToShow,staged);
   let flat, first, last, visible = new Map(), height;
   function flatten() {
     flat = [];
@@ -625,7 +839,6 @@ function virtualFiles(lists, activeList) {
     if (entry.file) {
       const file = entry.file, path = file.path.split('/');
       const node = fileRow(file,path.pop(),tree ? '' : path.join('/'));
-      if (picked.has(file.path)) node.className = 'row picked';
       box.append(node);
     } else {
       if (entry.item) listHeader(box,entry.item,entry.key === activeList,entry.count);
@@ -668,6 +881,11 @@ function virtualFiles(lists, activeList) {
       fragment.append(box);
     }
     spacer(flat.length-end);
+    if (membersToShow.length < rows.length) {
+      const more = element('button','load-remaining','Show remaining ' + (rows.length - membersToShow.length) + ' files');
+      more.onclick = () => virtualFiles(lists,activeList);
+      fragment.append(more);
+    }
     visible = next;
     list.replaceChildren(fragment);
     if (active && list.contains(active)) active.focus({preventScroll:true});
@@ -679,8 +897,12 @@ function virtualFiles(lists, activeList) {
     paint();
     visible.get(index)?.querySelector('summary,.file')?.focus({preventScroll:true});
   }
-  virtual = {paint, invalidate() { visible.clear(); paint(true); }};
-  list.onkeydown = event => {
+  function allFiles(items = model) {
+    return items.flatMap(item => item.file ? [item.file] : allFiles(item.children));
+  }
+  virtual = {paint, allFiles, items:() => flat.flatMap(({file,args}) => file ? [file] : args?.[3]
+    ? [{directory:args[3],staged:args[2],listId:args[5]}] : []), invalidate() { visible.clear(); paint(true); }};
+  virtual.navigate = event => {
     const box = event.target.closest('.viewport-row');
     if (!box) return;
     const i = Number(box.dataset.index);
@@ -689,6 +911,18 @@ function virtualFiles(lists, activeList) {
   };
   flatten();
 }
+list.onkeydown = event => {
+  if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'a') return virtual?.navigate(event);
+  event.preventDefault();
+  event.stopPropagation();
+  const focused = event.target.closest('.row,summary');
+  const id = focused?.listId ?? activeGroup;
+  const files = treeItems().filter(item => !item.directory && (currentLists.length <= 1 || item.listId === id));
+  clearSelection();
+  for (const file of files) pick(file);
+  anchor = files[0];
+  highlight();
+};
 let paintPending = false;
 function scheduleFiles() {
   if (!virtual || paintPending) return;
@@ -707,19 +941,29 @@ if (typeof ResizeObserver !== 'undefined') {
 const sameFile = (file, previous) => previous &&
   ['path','status','oldPath','staged','listId','hunkBadge','icon','severity','problems'].every(key => file[key] === previous[key]);
 function render(files, asTree = false, folders = {}, lists = [], activeList) {
-  const key = JSON.stringify([lists,activeList]);
+  currentLists = lists;
+  popup.hidden = true;
+  stagedPaths = new Set(files.filter(file => file.staged).map(file => file.path));
+  const available = new Set(files.map(file => file.path));
+  const retained = new Map();
+  for (const file of files) {
+    if (selectedPaths.has(file.path) && (!retained.has(file.path) || isPicked(file))) retained.set(file.path,file);
+  }
+  clearSelection();
+  for (const file of retained.values()) pick(file);
+  if (anchor?.path) anchor = retained.get(anchor.path) || files.find(f => f.path === anchor.path && f.staged === anchor.staged);
+  for (const path of included) if (!available.has(path)) included.delete(path);
+  const key = JSON.stringify([lists,activeList,scoped,checkboxes,sortMode]);
   const sameLists = !virtual && key === lastLists;
   if (files.length > 200) {
     rows = files;
     tree = asTree;
     folderInfo = folders;
-    const paths = new Set(files.map(file => file.path));
-    for (const path of picked) if (!paths.has(path)) picked.delete(path);
-    virtualFiles(lists,activeList);
+    virtualFiles(lists,activeList,files.slice(0,500));
     return;
   }
   virtual = undefined;
-  list.onkeydown = null;
+
   lastLists = key;
   if (sameLists && tree === asTree && rows.length === files.length &&
       files.every((file,i) => file.path === rows[i].path && file.staged === rows[i].staged && file.listId === rows[i].listId) &&
@@ -735,7 +979,6 @@ function render(files, asTree = false, folders = {}, lists = [], activeList) {
     rows = files;
     return;
   }
-  picked.clear();
   const previous = tree === asTree ? fileNodes : new Map();
   folderInfo = folders;
   rows = files;
@@ -775,7 +1018,7 @@ function render(files, asTree = false, folders = {}, lists = [], activeList) {
       const id = staged + '/' + file.path + '/' + file.listId;
       const cached = previous.get(id);
       const node = sameFile(file, cached?.file) ? cached.node : fileRow(file,name,tree ? '' : path.join('/'));
-      node.className = 'row';
+      node.className = isPicked(file) ? 'row selected' : 'row';
       fileNodes.set(id, {file,node});
       parent.append(node);
     }
@@ -790,7 +1033,6 @@ const captions = ${JSON.stringify({
   asTree: t('Tree'), asList: t('List'), deleteSelected: t('Delete Selected Shelves'),
   exportSelected: t('Export Selected Shelves'), restoreSelected: t('Unshelve Selected Files'), noMatches: t('No matches'),
   shelf: t('Shelf'), shelve: t('Shelve Changes...'),
-  hunks: t('Stage, unstage or revert individual hunks and lines. Expand context and edit staged content.'),
   commit: t('Commit Actions'), sync: t('Sync Actions'),
   moreCommit: t('More Commit Actions'), moreSync: t('More Sync Actions')
 }).replace(/</g, '\\u003c')};
@@ -886,7 +1128,7 @@ get('options').onclick = () => {
 function commitFiles(action) {
   showMenu(false);
   send('commit', {message:message.value, ...(action === 'fixup' ? {fixup:true} : {}), push:action === 'push', sync:action === 'sync',
-    paths:rows.filter(f => f.staged).map(f => f.path)});
+    ...(checkboxes || scoped ? { included:[...included] } : {}), paths:rows.filter(f => f.staged).map(f => f.path)});
 }
 function branchAction(action) {
   showMenu(false);
@@ -901,6 +1143,22 @@ get("stash").onclick = () => { showMenu(false); send("stash"); };
 get('pushOnly').onclick = () => branchAction('push');
 get('pullOnly').onclick = () => branchAction('pull');
 window.addEventListener('message', ({data}) => {
+  if (data.type === 'committed') {
+    if (root === data.root && scoped) {
+      scoped = false;
+      included.clear();
+      fileNodes.clear();
+      lastLists = '';
+      render(rows,tree,folderInfo,currentLists,activeGroup);
+    }
+    return;
+  }
+  if (data.type === 'silentShelveSelection') {
+    if (root === data.root) send('silentShelve',{paths:[...(selectedPaths.size ? selectedPaths : included)]});
+    return;
+  }
+  if (data.type === 'focusMessage') return message.focus();
+  if (data.type === 'navigateChange') return navigateChange(data.direction);
   if (data.type === 'shelfResults') {
     if (root === data.root && data.sequence === shelfSequence) shelfResults?.(data.results);
     return;
@@ -910,14 +1168,22 @@ window.addEventListener('message', ({data}) => {
     if (root === data.root) patchBadges(data.badges);
     return;
   }
+  if (root !== data.root || checkboxes !== !!data.checkboxes) {
+    scoped = false;
+    anchor = undefined;
+    checkboxes = !!data.checkboxes;
+    included.clear();
+    fileNodes.clear();
+  }
   const wasLoading = isLoading;
   isLoading = data.isLoading === true;
   get('progress').hidden = !isLoading;
-  if (isLoading || root !== data.root || branch !== data.branch) showMenu(false);
+  if (isLoading || root !== data.root || branch !== data.branch) { popup.hidden = true; showMenu(false); }
   if (root !== data.root) {
+    current = undefined;
     virtual = undefined;
     fileNodes.clear();
-    picked.clear();
+    clearSelection();
     dragged = [];
     lastLists = lastShelf = '';
     clearTimeout(shelfTimer);
@@ -945,7 +1211,9 @@ window.addEventListener('message', ({data}) => {
   selector.value = root;
   if (data.message !== undefined && message.value !== data.message) message.value = data.message;
   if (data.files) {
+    sortMode = data.sortMode ?? 'Path';
     render(data.files,data.tree,data.folders,data.lists,data.activeList);
+    activeGroup = data.activeList;
     renderShelf(data.shelves || []);
   }
   if (wasLoading !== isLoading || (isLoading && data.files))
@@ -988,4 +1256,13 @@ export function submoduleGraphHtml(view: Webview, path: string, old: string | un
     });
   </script></body></html>`;
   return { html, hashes };
+}
+
+export function commandFooter() {
+  return `<details class="command-preview" open>
+    <summary>${text(t('Git command'))}</summary>
+    <div><code aria-live="polite"></code>
+      <button type="button" class="codicon codicon-copy" title="${text(t('Copy Command'))}" aria-label="${text(t('Copy Command'))}" disabled></button>
+    </div>
+  </details>`;
 }

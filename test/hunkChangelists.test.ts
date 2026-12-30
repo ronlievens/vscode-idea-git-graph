@@ -113,7 +113,7 @@ test('a repeated line cannot silently move to the remaining occurrence', async t
   assert.equal(lists.hunks.entries.size, 0);
 });
 
-test('context snapshots use the correct side for staged, unstaged and historical gaps', async t => {
+test('context ranges use the correct side for staged, unstaged and historical gaps', async t => {
   const { root, run, write, signal } = await repository(t);
   const { contextLines } = await import('../src/hunks');
   const hash = run('rev-parse', 'HEAD');
@@ -122,8 +122,18 @@ test('context snapshots use the correct side for staged, unstaged and historical
   await write('one', rows.join('\n') + '\n');
   run('add', 'one');
   await write('one', rows.map((row, i) => i === 10 || i === 40 ? 'changed' : row).join('\n'));
-  assert.deepEqual(await contextLines(root, 'one', '', signal), rows);
-  assert.deepEqual(await contextLines(root, 'one', 'HEAD', signal), ['one']);
-  assert.deepEqual(await contextLines(root, 'one', hash, signal), ['one']);
-  await assert.rejects(contextLines(root, 'one', '--help', signal));
+  assert.deepEqual(await contextLines(root, 'one', '', signal, 15, 20), rows.slice(15, 35));
+  assert.deepEqual(await contextLines(root, 'one', 'HEAD', signal, 0, 20), ['one']);
+  assert.deepEqual(await contextLines(root, 'one', hash, signal, 0, 20), ['one']);
+  await assert.rejects(contextLines(root, 'one', '--help', signal, 0, 20));
+  await assert.rejects(contextLines(root, 'one', '', signal, 0, 21));
+});
+
+test('context streams past multi-megabyte lines and preserves an unterminated final line', async t => {
+  const { root, run, write, signal } = await repository(t);
+  const { contextLines } = await import('../src/hunks');
+  await write('one', 'x'.repeat(3 * 1024 * 1024) + '\nnear EOF\nlast');
+  run('add', 'one');
+  assert.deepEqual(await contextLines(root, 'one', '', signal, 1, 20), ['near EOF', 'last']);
+  await assert.rejects(contextLines(root, 'one', '', signal, 0, 20));
 });

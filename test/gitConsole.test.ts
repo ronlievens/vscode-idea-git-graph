@@ -70,3 +70,10 @@ test('console cancels a running Git process', async () => {
   await running;
   assert.equal(entry.status, 'cancelled');
 });
+
+test('failed commands include time elapsed before console registration', () => {
+  const store = new GitConsoleStore();
+  const finish = store.start('/repo', ['status'], () => {}, {}, performance.now() - 100);
+  finish(1, '', 'failed');
+  assert.ok(store.entries()[0].duration! >= 100);
+});

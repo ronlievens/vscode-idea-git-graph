@@ -1,5 +1,5 @@
-import { editPatch, readRawPatch } from './hunks';
-import { branchClassifier } from './graphPresentation';
+import { createHash } from 'node:crypto';
+import { branchClassifier, largePackedHistory } from './graphPresentation';
 import type { PartialFile } from './hunkChangelists';
 import { GitCursor } from './gitCursor';
 import { realpath, access, mkdtemp, readdir, lstat, rm, stat } from 'node:fs/promises';
@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os';
 import { commitArguments, CommitOptions, todoScanner } from './commitOptions';
 import { sep, isAbsolute, resolve } from 'node:path';
 import { graphModified, parseReflog, parseSubmodules, parseWorktrees } from './repositoryInfo';
-import { diffLimit, GitError, gitText, notifyConflicts } from './gitProcess';
+import { diffLimit, GitError, runGit, gitResult, gitText, notifyConflicts } from './gitProcess';
+import { mergeArguments } from './operationArguments';
 import { leaseFlags } from './push';
 import { parseTracking, trackingTargets } from './branchSidebar';
 import { isArgument, isHash, isRepositoryPath } from './validation';
@@ -71,9 +72,21 @@ export interface LogOptions {
   path?: string;
   paths?: string[];
   text?: string;
+  hash?: string;
+  messageOnly?: boolean;
   mode?: 'message' | 'literal' | 'pattern';
   regex?: boolean;
   caseSensitive?: boolean;
+}
+
+function indexRefs(refs: Ref[]) {
+  const index = new Map<string, Ref[]>();
+  for (const ref of refs) {
+    const group = index.get(ref.hash);
+    if (group) group.push(ref);
+    else index.set(ref.hash, [ref]);
+  }
+  return index;
 }
 
 export interface Ref { commitTime?: number; nonCommitType?: 'tree' | 'blob'; hasUpstream?: boolean; name: string; hash: string; head: boolean; }
@@ -87,7 +100,7 @@ export interface CommitDetails extends Commit { email: string; committer: { name
 export type CommitMetadata = Omit<CommitDetails, 'refs' | 'diff' | 'signature'>;
 
 const detailFormat = '%H%x00%P%x00%an%x00%ae%x00%aI%x00%s%x00%b%x00%cn%x00%ce%x00%cI';
-const detailDiff = ['--no-ext-diff', '--no-textconv', '--find-renames', '-l1000', '--raw', '--no-abbrev', '-z'];
+const detailDiff = ['--no-ext-diff', '--no-textconv', '--find-renames', '-l200', '--raw', '--no-abbrev', '-z'];
 
 function commitMetadata([hash, parents, author, email, date, subject, body, name, address, time]: string[]): CommitMetadata {
   return { hash, parents: parents ? parents.split(' ') : [], author, email, date, subject, body,
@@ -166,10 +179,25 @@ async function refPaths(root: string) {
 
 export class GitService {
   readonly repository: string;
+  private refDigest = '';
+  authorState(head = '') { return head + ':' + this.refDigest; }
   private refIndex?: Map<string, Ref[]>;
   constructor(repository: string, private readonly indexFile?: string) {
     if (!repository || repository.includes('\0')) throw new Error(t('Invalid repository path'));
     this.repository = repository;
+  }
+
+  async previewMergeConflicts(baseRef: string, targetRef: string, signal?: AbortSignal) {
+    if (!isArgument(baseRef) || !isArgument(targetRef)) throw new Error(t('Invalid revision'));
+    const args = ['merge-tree', '--write-tree', '--name-only', '-z', baseRef, targetRef];
+    const { code, stdout, stderr, truncated } = await gitResult(this.repository, args, { signal, env: { LC_ALL: 'C' } });
+    if (truncated) throw new GitError(args, null, 'Merge preview too large');
+    if (code === 129 && /unknown (?:option|switch).*write-tree|usage: git merge-tree/i.test(stderr))
+      return { supported: false, hasConflicts: false, conflictingFiles: [] as string[] };
+    if (code !== 0 && code !== 1) throw new GitError(args, code, stderr);
+    // The tree ID and conflicted paths precede a blank field and diagnostic records.
+    const conflictingFiles = code === 1 ? stdout.toString().split('\0\0', 1)[0].split('\0').slice(1) : [];
+    return { supported: true, hasConflicts: code === 1, conflictingFiles };
   }
 
   private async run(args: string[], input?: string, signal?: AbortSignal, consume?: (chunk: string) => boolean): Promise<string> {
@@ -178,7 +206,7 @@ export class GitService {
       ...(this.indexFile ? { GIT_INDEX_FILE: this.indexFile } : {}),
       ...(['bisect', 'for-each-ref', 'checkout', 'switch', 'pull', 'rebase'].includes(args[0]) ? { LC_ALL: 'C' } : {})
     };
-    return gitText(this.repository, args, { input, signal, consume, env });
+    return gitText(this.repository, args, { input, signal, consume, allowUnbounded: consume ? true : undefined, env });
   }
 
   async containingBranches(hash: string, signal?: AbortSignal) {
@@ -222,13 +250,11 @@ export class GitService {
   async branchTracking(signal: AbortSignal, names?: string[]) {
     const targets = trackingTargets(names ?? [(await this.run(['symbolic-ref', '-q', 'HEAD'], undefined, signal)).trim()]);
     if (!targets.length) return [];
+    // Literal patterns also match descendants. A singleton wildcard forces
+    // whole-ref matching before Git evaluates the expensive track atom.
+    const patterns = targets.map(ref => ref.replace(/([a-zA-Z0-9])([^a-zA-Z0-9]*)$/, '[$1]$2'));
     return parseTracking(await this.run(['for-each-ref',
-      '--format=%(refname)%00%(upstream:short)%00%(upstream:track)', ...targets], undefined, signal));
-  }
-
-  async authors(signal: AbortSignal) {
-    const raw = await this.run(['shortlog', '-sn', '--all'], undefined, signal);
-    return [...new Set(raw.split('\n').map(line => line.replace(/^\s*\d+\t/, '')).filter(Boolean))];
+      '--format=%(refname)%00%(upstream:short)%00%(upstream:track)', ...patterns], undefined, signal)).filter(row => targets.includes(row.ref));
   }
 
   private diffPreview(args: string[], signal?: AbortSignal, onTruncate?: () => void) {
@@ -290,18 +316,39 @@ export class GitService {
     return paths;
   }
 
-  private async graphTimestamp(signal?: AbortSignal) {
+  private largeHistory = false;
+
+  private async objectInfo(signal?: AbortSignal) {
     const git = resolve(this.repository, '.git');
     // Linked worktrees and submodules use a gitfile and may share objects.
-    const info = await stat(git).then(s => s.isDirectory(), () => false)
+    const local = await stat(git).then(s => s.isDirectory(), () => false);
+    return local && !await access(resolve(git, 'commondir')).then(() => true, () => false)
       ? resolve(git, 'objects/info')
       : resolve(this.repository, (await this.run(['rev-parse', '--git-path', 'objects/info'], undefined, signal)).trimEnd());
-    return graphModified(info);
+  }
+
+  private async useDateOrder(signal?: AbortSignal) {
+    if (this.largeHistory) return true;
+    const info = await this.objectInfo(signal);
+    if (await graphModified(info)) return true;
+    const pack = resolve(info, '../pack');
+    let bytes = 0;
+    for (const name of await readdir(pack).catch(() => [])) {
+      if (!name.endsWith('.idx')) continue;
+      bytes += await stat(resolve(pack, name)).then(file => file.size, () => 0);
+      if (largePackedHistory(bytes)) {
+        this.largeHistory = true;
+        break;
+      }
+    }
+    return this.largeHistory;
   }
 
   async needsCommitGraph(signal?: AbortSignal) {
-    if (await this.graphTimestamp(signal) >= Date.now() - 30 * 86400000) return false;
-    return Number(await this.run(['rev-list', '--count', '--max-count=50001', '--all'], undefined, signal)) > 50000;
+    if (await graphModified(await this.objectInfo(signal))) return false;
+    const large = Number(await this.run(['rev-list', '--count', '--max-count=100001', '--all'], undefined, signal)) > 100000;
+    if (large) this.largeHistory = true;
+    return large;
   }
 
   async writeCommitGraph() {
@@ -341,8 +388,9 @@ export class GitService {
     const { limit = 100, skip = 0 } = options;
     if (!Number.isSafeInteger(limit) || limit < 1 || !Number.isSafeInteger(skip) || skip < 0) throw new Error(t('Invalid pagination'));
     if (options.revision && options.all) throw new Error(t('revision and all are mutually exclusive'));
-    const code = options.mode === 'literal' || options.mode === 'pattern';
-    const hashSearch = !code && !!options.text && !options.regex && /^[0-9a-f]+$/i.test(options.text);
+    const code = !options.messageOnly && (options.mode === 'literal' || options.mode === 'pattern');
+    const prefix = options.hash?.toLowerCase();
+    const hashSearch = !options.messageOnly && !code && !!options.text && !options.regex && /^[0-9a-f]+$/i.test(options.text);
     const args = ['log', '--no-show-signature', '-z', `--format=tformat:%H%x00%P%x00%an%x00%ae%x00${options.committerDate ? '%cI' : '%aI'}%x00%s${hashSearch ? '%x00%B' : ''}`];
     const traversal = options.firstParent ? ['--first-parent'] : options.simplified ? ['--simplify-by-decoration', '--parents'] : [];
     args.push(...traversal);
@@ -382,7 +430,7 @@ export class GitService {
     }
     // Limit candidates before applying sparse filters. --max-count after grep
     // alone can traverse every commit when there are no matches.
-    const filtered = options.pickaxe || options.text || options.paths?.length || options.path || options.author || options.since || options.until;
+    const filtered = prefix || options.pickaxe || options.text || options.paths?.length || options.path || options.author || options.since || options.until;
     const windowSize = 4096;
     let offset = options.scanOffset ?? 0;
     if (!Number.isSafeInteger(offset) || offset < 0) throw new Error(t('Invalid pagination'));
@@ -394,11 +442,12 @@ export class GitService {
       const width = hashSearch ? 6 : 5;
       let rest = '';
       const needle = options.caseSensitive ? options.text : options.text?.toLowerCase();
-      await this.run([...args, '--date-order', ...(hashSearch ? [] : ['--max-count=' + limit]), ...revisions, '--', ...paths], undefined, options.signal, chunk => {
+      await this.run([...args, '--date-order', ...(prefix || hashSearch ? [] : ['--max-count=' + limit]), ...revisions, '--', ...paths], undefined, options.signal, chunk => {
         const fields = (rest + chunk).split('\0');
         let i = 0;
         for (; i + width < fields.length; i += width) {
           const hash = fields[i];
+          if (prefix && !hash.startsWith(prefix)) continue;
           if (hashSearch && !hash.startsWith(needle!) && !(options.caseSensitive ? fields[i+5] : fields[i+5].toLowerCase()).includes(needle!)) continue;
           rows.push({ hash, parents: fields[i+1].split(' ', 1), author: fields[i+2], date: fields[i+3], email: '', subject: fields[i+4] });
           if (rows.length >= limit) return true;
@@ -432,6 +481,24 @@ export class GitService {
     // these itself, so stream NUL-terminated records and stop at the page boundary.
     const commits: Commit[] = [];
     const query = options.caseSensitive ? options.text : options.text?.toLowerCase();
+    // Graph pages count matches. Keep multiline bodies NUL-framed for hex searches.
+    if (options.cursor && !options.onNextWindow && options.scanOffset === undefined && !exact && !check) {
+      if (filtered || await this.useDateOrder(options.signal)) args.push('--date-order');
+      if (!hashSearch) args[2] = '--no-color';
+      const match = prefix || hashSearch ? (row: string) => {
+        if (prefix && !row.startsWith(prefix)) return false;
+        if (!hashSearch) return true;
+        const message = row.split('\0')[6];
+        return row.startsWith(query!) || (options.caseSensitive ? message : message.toLowerCase()).includes(query!);
+      } : undefined;
+      const rows = await options.cursor.read(this.repository, [...args, ...revisions, '--', ...paths],
+        hashSearch ? 'message' : 'line', skip, limit, options.signal, match,
+        match ? JSON.stringify([prefix, query, options.caseSensitive]) : undefined);
+      return rows.map(row => {
+        const [hash, parents, author, email, date, subject] = row.slice(0, -1).split('\0');
+        return { hash, parents: parents ? parents.split(' ', options.firstParent ? 1 : undefined) : [], author, email, date, subject };
+      });
+    }
     let matched = 0;
     let pending = '';
     const width = hashSearch ? 7 : 6;
@@ -439,6 +506,7 @@ export class GitService {
       const fields = (pending + chunk).split('\0');
       let i = 0;
       for (; i + width < fields.length; i += width) {
+        if (prefix && !fields[i].startsWith(prefix)) continue;
         if (hashSearch) {
           const message = options.caseSensitive ? fields[i + 6] : fields[i + 6].toLowerCase();
           if (!fields[i].startsWith(query!) && !message.includes(query!)) continue;
@@ -451,7 +519,7 @@ export class GitService {
       return false;
     };
     if (!filtered && !exact) {
-      if (await this.graphTimestamp(options.signal)) args.push('--date-order');
+      if (await this.useDateOrder(options.signal)) args.push('--date-order');
       if (options.cursor) consume((await options.cursor.read(this.repository, [...args, ...revisions, '--'], 'commit', skip, limit, options.signal)).join(''));
       else await this.run([...args, `--max-count=${limit + skip}`, ...revisions, '--'], undefined, options.signal, consume);
       return commits;
@@ -487,19 +555,30 @@ export class GitService {
   }
 
   // Publish names before resolving tag targets for badges and non-commit filters.
-  private async sidebarRefs(signal: AbortSignal | undefined, listed: (refs: Ref[]) => void) {
+  private async sidebarRefs(signal: AbortSignal | undefined, listed: (refs: Ref[]) => void, delta?: (refs: Ref[]) => void, priority: string[] = []) {
     const root = resolve(this.repository);
     const cached = sidebarCache.get(root);
     if (cached && await refStamp(cached.paths) === cached.stamp) {
       signal?.throwIfAborted();
       sidebarCache.delete(root);
       sidebarCache.set(root, cached);
-      listed(cached.refs);
-      return cached.refs;
+      let ordered = cached.refs;
+      if (delta) {
+        ordered = [];
+        const pinned = new Set(priority);
+        const first = (ref: Ref) => ref.name.startsWith('refs/heads/') || pinned.has(ref.name);
+        for (const tier of [true, false]) {
+          const list = cached.refs.filter(ref => first(ref) === tier);
+          for (const ref of list) ordered.push(ref);
+          for (let i = 0; i < list.length; i += 512) delta(list.slice(i, i + 512));
+        }
+      }
+      listed(ordered);
+      return ordered;
     }
     const paths = await refPaths(root).catch(() => []);
     const stamp = await refStamp(paths);
-    const refs = await this.sortedRefs(signal, listed);
+    const refs = await this.sortedRefs(signal, listed, delta, priority);
     signal?.throwIfAborted();
     if (paths.length) {
       sidebarCache.delete(root);
@@ -510,33 +589,56 @@ export class GitService {
   }
 
   async refs(signal?: AbortSignal, listed?: (refs: Ref[]) => void): Promise<Ref[]> {
-    const refs = listed ? await this.sidebarRefs(signal, listed) : await this.sortedRefs(signal);
-    const index = new Map<string, Ref[]>();
-    for (const ref of refs) {
-      const group = index.get(ref.hash);
-      if (group) group.push(ref);
-      else index.set(ref.hash, [ref]);
-    }
-    this.refIndex = index;
-    return refs;
+    return (await this.indexedRefs(signal, listed)).refs;
+  }
+
+  async indexedRefs(signal?: AbortSignal, listed?: (refs: Ref[]) => void, delta?: (refs: Ref[]) => void, priority: string[] = []) {
+    const refs = listed ? await this.sidebarRefs(signal, listed, delta, priority) : await this.sortedRefs(signal);
+    signal?.throwIfAborted();
+    const digest = createHash('sha256');
+    for (const ref of refs) digest.update(ref.name).update('\0').update(ref.hash).update(ref.head ? '*' : '-');
+    this.refDigest = digest.digest('hex');
+    this.refIndex = indexRefs(refs);
+    return { refs, byHash: this.refIndex };
   }
 
   // Git's last sort key wins. Creator date uses tagger time for annotated tags and commit time otherwise.
-  private async sortedRefs(signal?: AbortSignal, listed?: (refs: Ref[]) => void) {
-    const raw = await this.run(['for-each-ref', '--sort=-committerdate', '--sort=-creatordate',
-      '--format=%(refname)%00%(objectname)%00%(HEAD)%00%(symref)%00%(upstream:remotename)%00%(objecttype)%00%(committerdate:unix)',
-      'refs/heads', 'refs/remotes', 'refs/tags'], undefined, signal);
+  private async sortedRefs(signal?: AbortSignal, listed?: (refs: Ref[]) => void, delta?: (refs: Ref[]) => void, priority: string[] = []) {
     const refs: Ref[] = [], tags: Ref[] = [];
-    for (const line of raw.split('\n')) {
-      if (!line) continue;
+    const prioritized = new Set(priority);
+    let firstTier = true;
+    const parse = (line: string) => {
       const [name, hash, head, symref, remote, type, date] = line.split('\0');
-      if (symref && name.startsWith('refs/remotes/')) continue;
+      if (symref && name.startsWith('refs/remotes/')) return;
+      if (delta && name.startsWith('refs/remotes/') && firstTier !== prioritized.has(name)) return;
       const ref: Ref = { name, hash, head: head === '*' };
       if (remote && remote !== '.') ref.hasUpstream = true;
       if (type === 'commit') ref.commitTime = Number(date) * 1000;
       else if (type === 'tag') tags.push(ref);
       else if (type === 'tree' || type === 'blob') ref.nonCommitType = type;
       refs.push(ref);
+    };
+    let sent = 0;
+    const tiers = delta ? [['refs/heads', ...priority], ['refs/remotes', 'refs/tags']] : [['refs/heads', 'refs/remotes', 'refs/tags']];
+    for (const patterns of tiers) {
+      let pending = '';
+      await this.run(['for-each-ref', '--sort=-committerdate', '--sort=-creatordate',
+        '--format=%(refname)%00%(objectname)%00%(HEAD)%00%(symref)%00%(upstream:remotename)%00%(objecttype)%00%(committerdate:unix)',
+        ...patterns], undefined, signal, chunk => {
+        const lines = (pending + chunk).split('\n');
+        pending = lines.pop()!;
+        if (pending.length > 1024 * 1024) throw new Error('Invalid Git ref record');
+        for (const line of lines) if (line) parse(line);
+        if (delta && refs.length - sent >= 512) {
+          delta(refs.slice(sent));
+          sent = refs.length;
+        }
+        return false;
+      });
+      if (pending) parse(pending);
+      firstTier = false;
+      if (delta && sent < refs.length) delta(refs.slice(sent));
+      sent = refs.length;
     }
     listed?.(refs);
     if (tags.length) {
@@ -577,9 +679,9 @@ export class GitService {
     return entries.map(entry => ({ ...entry, unreachable: lost.has(entry.hash) }));
   }
 
-  async checkoutRecovery(hash: string, branch?: string) {
+  async checkoutRecovery(hash: string, branch?: string, force = false) {
     if (branch !== undefined) await this.validateBranch(branch);
-    await this.run(['checkout', ...(branch ? ['-b', branch] : ['--detach']), await this.revision(hash), '--']);
+    await this.run(['checkout', ...(force ? ['--force'] : []), ...(branch ? ['-b', branch] : ['--detach']), await this.revision(hash), '--']);
   }
 
   async worktrees(signal?: AbortSignal, refsReady?: Promise<Ref[]>) {
@@ -642,7 +744,7 @@ export class GitService {
   }
 
   async resolvedConflicts(signal?: AbortSignal) {
-    const raw = await this.run(['ls-files', '--resolve-undo', '-z'], undefined, signal);
+    const raw = await this.run(['ls-files', '--resolve-undo', '-z', '--'], undefined, signal);
     return new Set(raw.split('\0').filter(Boolean).map(row => row.slice(row.indexOf('\t') + 1)));
   }
 
@@ -712,14 +814,33 @@ export class GitService {
   }
 
   async status(includeUntracked = true, signal?: AbortSignal): Promise<StatusEntry[]> {
-    const parts = (await this.run(['--no-optional-locks', 'status', '--porcelain=v1', '-z', includeUntracked ? '--untracked-files=all' : '--untracked-files=no'], undefined, signal)).split('\0');
     const entries: StatusEntry[] = [];
-    for (let i = 0; i < parts.length && parts[i]; i++) {
-      const item = parts[i];
-      const entry: StatusEntry = { index: item[0], workingTree: item[1], path: item.slice(3) };
-      if (item[0] === 'R' || item[0] === 'C' || item[1] === 'R' || item[1] === 'C') entry.originalPath = parts[++i];
+    let rename: StatusEntry | undefined;
+    await this.readRecords(['--no-optional-locks', 'status', '--porcelain=v2', '-z',
+      includeUntracked ? '--untracked-files=all' : '--untracked-files=no'], record => {
+      if (rename) {
+        rename.originalPath = record;
+        rename = undefined;
+        return;
+      }
+      const kind = record[0];
+      if (kind === '?') {
+        entries.push({ index: '?', workingTree: '?', path: record.slice(2) });
+        return;
+      }
+      const fields = kind === '1' ? 8 : kind === '2' ? 9 : kind === 'u' ? 10 : 0;
+      if (!fields) return;
+      let start = 0;
+      for (let i = 0; i < fields; i++) {
+        start = record.indexOf(' ', start) + 1;
+        if (!start) throw new Error(t('Incomplete Git status record.'));
+      }
+      const [index, workingTree] = record.slice(2, 4).replace(/\./g, ' ');
+      const entry = { index, workingTree, path: record.slice(start) };
       entries.push(entry);
-    }
+      if (kind === '2') rename = entry;
+    }, signal);
+    if (rename) throw new Error(t('Missing original path in Git status.'));
     return entries;
   }
 
@@ -760,7 +881,7 @@ export class GitService {
     }
     const [, patch] = await Promise.all([
       this.readRecords(args, records.accept, signal),
-      includePatch === false ? '' : this.diffPreview([command, ...prefix, '--no-ext-diff', '--no-textconv', '-M', '--binary', '-p', ...common, '--'], signal),
+      includePatch === false ? '' : this.diffPreview([command, ...prefix, '--no-ext-diff', '--no-textconv', '-M', '-l200', '--binary', '-p', ...common, '--'], signal),
     ]);
     return { files: records.files, patch, ...(countFiles && { fileCount: records.fileCount }), ...(records.more && { more: true }) };
   }
@@ -823,12 +944,6 @@ export class GitService {
     return { ...detail, refs, diff, signature: { status: '', signer: '', key: '' } };
   }
 
-  /** UTF-8 content of a repository-relative path at a commit. */
-  async content(revision: string, path: string): Promise<string> {
-    this.paths([path]);
-    return this.run(['cat-file', 'blob', `${await this.revision(revision)}:${path}`]);
-  }
-
   async fileHistory(path: string, revision?: string, range?: [number, number], signal?: AbortSignal, limit = 100, skip = 0, cursor?: GitCursor) {
     this.paths([path]);
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 250 || !Number.isSafeInteger(skip) || skip < 0) throw new Error(t('Invalid pagination'));
@@ -883,6 +998,40 @@ export class GitService {
     const next = result[offset + limit];
     const hasMore = !!next || more;
     return { commits: result.slice(offset, offset + limit), truncated, hasMore, next: range ? undefined : next };
+  }
+
+  async fileDiffPage(hash: string, path: string, offset: number, signal: AbortSignal) {
+    this.paths([path]);
+    if (!isHash(hash) || !Number.isSafeInteger(offset) || offset < 0) throw new Error(t('Invalid revision'));
+    let bytes = 0, lines = 0, firstLine = 1, lastLine = 0, nextHunk = -1;
+    let text = '', size = 0, complete = false, prefix = '', lineStart = 0;
+    await this.run(['diff-tree', '--root', '-m', '--first-parent', '--no-commit-id', '-r',
+      '--no-ext-diff', '--no-textconv', '--no-color', '-p', hash, '--', path], undefined, signal, chunk => {
+      for (let i = 0; i < chunk.length;) {
+        const newline = chunk.indexOf('\n', i);
+        const end = newline < 0 ? chunk.length : newline + 1;
+        const part = chunk.slice(i, end);
+        prefix = (prefix + part.slice(0, 3)).slice(0, 3);
+        if (nextHunk < 0 && lineStart > offset && prefix === '@@ ') nextHunk = lineStart;
+        const data = Buffer.from(part);
+        if (!complete && bytes + data.length > offset) {
+          if (!size) firstLine = lines + 1;
+          const start = Math.max(0, offset - bytes);
+          let stop = Math.min(data.length, start + diffLimit - size);
+          while (stop > start && stop < data.length && (data[stop] & 192) === 128) stop--;
+          text += data.toString('utf8', start, stop);
+          size += stop - start;
+          if (stop > start) lastLine = lines + 1;
+          complete = stop < data.length || size >= diffLimit || (newline >= 0 && lines + 2 - firstLine >= 10000);
+        }
+        bytes += data.length;
+        if (newline >= 0) { lines++; prefix = ''; lineStart = bytes; }
+        i = end;
+      }
+      return false;
+    });
+    return { text, firstLine, lastLine, lines: lines + Number(bytes > lineStart), offset,
+      end: offset + size, bytes, nextHunk, truncated: offset > 0 || offset + size < bytes };
   }
 
   /** Unified diff for one file against the first parent, including root commits. */
@@ -960,7 +1109,7 @@ export class GitService {
     }, undefined, partial);
   }
 
-  private async withSelectionIndex<T>(paths: string[], fromIndex: boolean | 'list',
+  private async withSelectionIndex<T>(paths: string[], fromIndex: boolean | 'list' | Set<string>,
     work: (index: GitService, files: string[], head: string, before: string) => Promise<T>, signal?: AbortSignal, partial = new Map<string, PartialFile>()) {
     const selected = new Set(this.paths(paths));
     const head = await this.headHash(signal);
@@ -972,9 +1121,9 @@ export class GitService {
     try {
       const index = new GitService(this.repository, resolve(folder, 'index'));
       await index.run(['read-tree', fromIndex === true ? before : head || '--empty'], undefined, signal);
-      if (fromIndex === 'list') {
+      if (fromIndex === 'list' || fromIndex instanceof Set) {
         // Copy only the selected index entries. Preserve partial staging within the list.
-        const staged = new Set(await this.stagedFiles(signal));
+        const staged = fromIndex instanceof Set ? fromIndex : new Set(await this.stagedFiles(signal));
         for (const [path, file] of partial) {
           if (file.staged !== staged.has(path)) throw new Error(t('The index changed. Review staged changes and retry.'));
           for (const patch of file.patches) await index.run(['apply', '--cached', '--whitespace=nowarn', '-'], patch);
@@ -1006,7 +1155,7 @@ export class GitService {
   async unstagedCheckPaths(paths: string[], signal?: AbortSignal) {
     const changed = new Set<string>();
     for (let i = 0; i < paths.length; i += 64) {
-      const batch = paths.slice(i, i + 64).map(path => ':(literal)' + path);
+      const batch = this.paths(paths.slice(i, i + 64));
       const names = await this.run(['diff', '--name-only', '--no-renames', '--no-ext-diff', '--no-textconv',
         '-z', '--', ...batch], undefined, signal);
       for (const name of names.split('\0')) if (name) changed.add(name);
@@ -1016,7 +1165,7 @@ export class GitService {
 
   async checkPatch(signal?: AbortSignal, workingPath?: string) {
     return this.run(['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--inter-hunk-context=0', '-U0',
-      ...(workingPath ? ['--no-renames', '--', ':(literal)' + workingPath]
+      ...(workingPath ? ['--no-renames', '--', ...this.paths([workingPath])]
         : ['--cached', '--find-renames', '-l200', '--raw', '-z', '-p', '--'])], undefined, signal);
   }
 
@@ -1032,8 +1181,19 @@ export class GitService {
     return { count, preview: preview.join('\n') };
   }
 
+  async selectionPatch(paths: string[], staged: Set<string>) {
+    return this.withSelectionIndex(paths, staged, index => runGit(this.repository,
+      ['diff', '--cached', '--binary', '--full-index', '--no-color', '--no-ext-diff', '--no-textconv',
+        '--src-prefix=a/', '--dst-prefix=b/', '--'], { env: { GIT_INDEX_FILE: index.indexFile! } }));
+  }
+
   async stagedPatch() {
-    return this.run(['diff', '--cached', '--no-color', '--no-ext-diff', '--no-textconv', '-U0', '--']);
+    return gitText(this.repository, ['diff', '--cached', '--binary', '--full-index', '--no-color', '--no-ext-diff',
+      '--no-textconv', '-U3', '--'], { category: 'blob', env: this.indexFile ? { GIT_INDEX_FILE: this.indexFile } : {} });
+  }
+
+  async runAutosquash(args: string[]) {
+    await gitText(this.repository, args, { env: { GIT_SEQUENCE_EDITOR: ':', GIT_EDITOR: ':', GIT_MERGE_AUTOEDIT: 'no' } });
   }
 
   async commitIndex(message: string, options: CommitOptions, messageOnly = false, fixup?: string) {
@@ -1105,7 +1265,7 @@ export class GitService {
   // Git can exit successfully with unmerged index entries after applying its
   // autostash. Check the index instead of matching translated Git diagnostics.
   private async integrationResult(autoStash: boolean): Promise<'autostash-conflict' | void> {
-    if (autoStash && await this.run(['ls-files', '--unmerged'])) return 'autostash-conflict';
+    if (autoStash && await this.run(['ls-files', '--unmerged', '-z', '--'])) return 'autostash-conflict';
   }
 
   async pullUpstream(strategy: string, autoStash = true): Promise<'autostash-conflict' | void> {
@@ -1113,7 +1273,7 @@ export class GitService {
     return this.integrationResult(autoStash);
   }
 
-  private async integrationTarget(target: string) {
+  async integrationTarget(target: string) {
     const hash = await this.revision(target);
     return /^refs\/(heads|remotes)\//.test(target) ? target : hash;
   }
@@ -1142,7 +1302,7 @@ export class GitService {
     if (!isArgument(name) || (await this.run(['check-ref-format', '--branch', name])).trim() !== name) throw new Error(t('Invalid branch'));
   }
 
-  async checkoutRef(ref: string, localName?: string): Promise<void> {
+  async checkoutRef(ref: string, localName?: string, force = false): Promise<void> {
     const match = /^refs\/(heads|remotes|tags)\/(.+)$/.exec(ref);
     if (!match || match[2].startsWith('-')) throw new Error(t('Invalid checkout ref'));
     const [, kind, name] = match;
@@ -1151,9 +1311,9 @@ export class GitService {
     if (kind === 'remotes') {
       localName ??= name.slice(name.indexOf('/') + 1);
       await this.validateBranch(localName);
-      await this.run(['checkout', '-b', localName, '--track', ref]);
+      await this.run(['checkout', ...(force ? ['--force'] : []), '-b', localName, '--track', ref]);
     } else {
-      await this.run(['checkout', kind === 'heads' ? name : ref, '--']);
+      await this.run(['checkout', ...(force ? ['--force'] : []), kind === 'heads' ? name : ref, '--']);
     }
   }
 
@@ -1162,7 +1322,7 @@ export class GitService {
    * stash accepts an optional message as target; stash operations accept stash@{n} or empty for the latest.
    * createBranch/createTag use target as the starting commit and extra as the new name.
    */
-  async action(action: string, target: string, extra?: string): Promise<void> {
+  async action(action: string, target: string, extra?: string, force = false): Promise<void> {
     this.refIndex = undefined;
     const tag = async (name: string) => {
       if (!isArgument(name)) throw new Error(t('Invalid tag'));
@@ -1171,22 +1331,22 @@ export class GitService {
     switch (action) {
       case 'checkout': {
         if (!isArgument(target)) throw new Error(t('Invalid target'));
-        if (target.startsWith('refs/')) return this.checkoutRef(target, extra);
-        if (await this.hasLocalBranch(target)) return this.checkoutRef('refs/heads/' + target);
+        if (target.startsWith('refs/')) return this.checkoutRef(target, extra, force);
+        if (await this.hasLocalBranch(target)) return this.checkoutRef('refs/heads/' + target, undefined, force);
         if (!/^[a-f0-9]{7,64}$/i.test(target)) {
           const ref = (await this.run(['rev-parse', '--verify', '--symbolic-full-name', '--end-of-options', target])).trim();
-          return this.checkoutRef(ref, extra);
+          return this.checkoutRef(ref, extra, force);
         }
         // Only explicit commit checkout from the log should resolve a detached revision.
         await this.revision(target);
-        await this.run(['switch', '--detach', '--', target]);
+        await this.run(['switch', ...(force ? ['--force'] : []), '--detach', '--', target]);
         return;
       }
       case 'rebase':
         await this.rebaseBranch(target);
         return;
       case 'merge':
-        await this.run(['merge', await this.integrationTarget(target)]);
+        await this.run(mergeArguments(await this.integrationTarget(target), extra));
         return;
       case 'cherryPick': case 'revert': case 'reset': {
         const hash = await this.revision(target);
@@ -1279,41 +1439,6 @@ export class GitService {
       if (error instanceof GitError && error.code === 1) return false;
       throw error;
     }
-  }
-
-  async editStaged(path: string, raw: string, index: number, line: number | undefined, text: string, signal: AbortSignal) {
-    if (!isRepositoryPath(path)) throw new Error(t('Invalid path'));
-    const blob = await gitText(this.repository, ['show', ':' + path], {
-      signal, maxBytes: diffLimit, env: this.indexFile ? { GIT_INDEX_FILE: this.indexFile } : {}
-    });
-    const patch = editPatch(raw, path, index, line, text, blob);
-    if (await readRawPatch(this.repository, path, true, signal, this.indexFile) !== raw)
-      throw new Error(t('The diff changed. Refresh and review the selection.'));
-    if (patch) await this.run(['apply', '--cached', '--whitespace=nowarn', '-'], patch, signal);
-  }
-
-  async stage(paths: string[]): Promise<void> { await this.run(['add', '--', ...this.paths(paths)]); }
-  async unstage(paths: string[]): Promise<void> {
-    const valid = this.paths(paths);
-    try { await this.revision('HEAD'); }
-    catch (error) {
-      await this.unbornHead(error);
-      await this.run(['rm', '--cached', '-r', '--ignore-unmatch', '--', ...valid]);
-      return;
-    }
-    await this.run(['restore', '--staged', '--', ...valid]);
-  }
-  async commit(message: string): Promise<void> {
-    if (!message || message.includes('\0')) throw new Error(t('Invalid commit message'));
-    await this.run(['commit', '-F', '-'], message);
-  }
-  async createBranch(name: string): Promise<void> {
-    await this.validateBranch(name);
-    await this.run(['branch', '--', name]);
-  }
-  async switchBranch(name: string): Promise<void> {
-    await this.validateBranch(name);
-    await this.run(['switch', '--', name]);
   }
 }
 

@@ -1,7 +1,7 @@
 import type { CommitDetails, CommitMetadata, GitService } from './gitService';
 import { isHash } from './validation';
 
-export const detailPageSize = 500;
+const detailPageSize = 500;
 
 /** One graph owns this cache. Only immutable revisions can be reused. */
 export class CommitDetailsCache {

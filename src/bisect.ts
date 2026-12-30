@@ -26,7 +26,7 @@ export async function bisectGraph(git: GitService, marks: Map<string, string>, s
     git.revision('HEAD', signal), bisectLabel(git, marks, signal),
     gitText(git.repository, ['bisect', 'log'], { signal }),
     bad && [...marks.values()].includes('good') && gitText(git.repository,
-      ['rev-list', bad, '--not', '--glob=refs/bisect/good-*'], { signal, consume(chunk) {
+      ['rev-list', bad, '--not', '--glob=refs/bisect/good-*'], { signal, allowUnbounded: true, consume(chunk) {
         const lines = (tail + chunk).split('\n');
         tail = lines.pop()!;
         for (const hash of lines) suspects.add(hash);

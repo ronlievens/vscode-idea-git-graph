@@ -2,16 +2,17 @@
 
 ## Overview and key features
 
-Browse Git history across repositories, compare revisions, stage changes and resolve conflicts in VS Code. The extension combines multi-root workspaces and initialized submodules in one timeline. Viewport-sized pages and bounded caches keep large histories responsive.
+Use **IDEA Git Graph** to trace a bug from a line of code to the commit that changed it, compare revisions and prepare a fix without leaving VS Code. Open one repository or follow work across a multi-root workspace and its initialized submodules in a single timeline.
 
 - **Review a change.** Search commit messages or changed lines, compare two revisions and follow a file across renames.
 - **Prepare a commit.** Stage individual lines, group files into changelists and run checks before committing.
 - **Investigate a regression.** Inspect line authors, test commits with bisect and use the reflog to review recent Git actions.
+- **Integrate changes.** Compare branches, review outgoing commits before pushing and resolve conflicts in a three-way editor.
 - **Local by default.** No paywalls, extension account or telemetry. Local workflows use Git and VS Code’s built-in Git extension.
 - **Privacy.** Author avatars use initials. Configured issue links open in your browser when you follow them.
 - **Themes.** Webview colors use native `--vscode-*` tokens, including high-contrast variants.
 
-![Git Graph with a feature branch selected, its changed file and commit details](assets/screenshots/overview.png)
+![Git Graph with branches on the left, the selected commit in the log and its changed file on the right](assets/screenshots/overview.png)
 
 [Start](#quick-start) · [Git Console](#git-console) · [Graph](#read-the-commit-graph) · [Statistics](#history-statistics) · [Changes Plus](#commit-with-changes-plus) · [Branches](#branches-and-remotes) · [Editor insights](#visual-code-insights-editor-layer) · [History](#file-and-selection-history) · [LFS](#git-lfs) · [Merge](#three-way-merge) · [Rebase](#interactive-rebase) · [Recovery](#reflog-and-bisect) · [Signing](#signing-and-verification) · [Performance](#large-repositories) · [Commands](#commands-and-shortcuts) · [Settings](#extension-settings) · [Troubleshooting](#troubleshooting-and-known-issues)
 
@@ -23,6 +24,8 @@ Browse Git history across repositories, compare revisions, stage changes and res
 
 The extension activates after VS Code finishes starting or when you run **Git Graph**. It works across programming languages. Explorer actions target local files and folders. Line history and blame work best on tracked text files, and CodeLens requires language support for document symbols.
 
+To check your setup, open **Terminal > New Terminal** in the project folder. Run `git --version` to check Git is available and `git status` to see which branch and working tree you’re about to use.
+
 ## Installation
 
 Open **Extensions** with `Ctrl+Shift+X` (macOS `Cmd+Shift+X`), search for `@id:ronlievens.idea-git-graph` and select **Install**.
@@ -31,15 +34,32 @@ Alternatively, open **Quick Open** with `Ctrl+P` (macOS `Cmd+P`), enter `ext ins
 
 ## Quick start
 
+For a guided tour, run **Welcome: Open Walkthrough...** from the Command Palette and choose **Get started with IDEA Git Graph**. The four steps cover the commit graph, changelists and Shelf, three-way merge and reflog undo.
+
+### Review your first change
+
 1. Open a local repository and select **Source Control**.
 2. Click **Git Graph** in the Git toolbar or open the Command Palette with `Ctrl+Shift+P` (macOS `Cmd+Shift+P`) and run **IDEA Git Graph: Git Graph**. Pick a repository if prompted.
-3. Click a commit, then open a changed file to review its diff. To prepare your own commit, open **Source Control > Changes Plus**.
+3. Select a commit. In **Commit Details**, open a changed file to see its diff. Follow a parent hash to see what came before it.
+4. To compare two commits, select the first and Ctrl-click the second (Cmd-click on macOS). Under **COMPARE**, choose **Open multi-file diff**. Press Esc in the graph to clear the selection.
 
 ![Command Palette filtered to IDEA Git Graph commands](assets/screenshots/command-palette.png)
+
+To review your own work before committing, open a modified file in **Changes Plus**, check the diff and stage the changes you want with **+**. [Review the commit options](#commit-with-changes-plus) before you commit.
 
 Starting without a repository? In **Source Control → Changes Plus**, choose **Open Folder**. If the open folder has no Git repository, choose **Initialize Repository** to start tracking it.
 
 You can hide the standard **Changes** view by right-clicking a Source Control view heading. Keep **Git** enabled. Remote operations use your Git credentials. Fetching remote data and looking up public keys require network access.
+
+### Find the controls
+
+- **Source Control** hosts **Changes Plus** and, after you browse a commit, **Repository at Revision**. The Changes Plus toolbar lets you refresh, open the graph, update the selected repository or apply a patch.
+- Right-click a local file or folder in **Explorer** for the **Git** submenu. Right-click selected text in an editor for line history.
+- **Git Graph** opens in an editor tab. Right-click a branch, commit or changed file for actions specific to your selection. During a Git operation, click the status bar indicator for recovery actions.
+
+<!-- TODO: Capture screenshot showing two selected commits, the COMPARE file list and Open multi-file diff in one repository.
+![Two selected revisions and the files that differ between them](assets/screenshots/compare-commits.png)
+-->
 
 ### Choose where to start
 
@@ -106,7 +126,8 @@ Focus a commit row in a single repository. Text fields keep their normal editing
 | --- | --- |
 | `j` / ↓, `k` / ↑ | Select the next or previous commit |
 | Enter | Focus the first changed file. Press Enter again to open its diff or submodule graph |
-| `c` | Create a branch at the focused commit |
+| `c` | Cherry-pick the focused commit |
+| `b` | Create a branch at the focused commit |
 | `r` | Start interactive rebase from the focused commit |
 | `f` | Create a fixup for the focused commit using staged changes |
 | `u` | Review and undo the last Git action via the reflog |
@@ -125,11 +146,13 @@ In a single repository, use **Branch or tag** to search the sidebar. One click h
 
 Right-click a local or remote branch to **Pin Branch** or **Unpin Branch**. Pins are saved per repository in the workspace. **Rename Branch...** applies to local branches and updates pins. The ↑ and ↓ counts show how far a local branch is ahead of or behind its upstream. Hover for the upstream name. Empty **Pinned**, **Tags**, **Stashes** and **Worktrees** groups are hidden.
 
-Type a message fragment or hash prefix in the search bar. Combine it with filters, for example `fix author:"Ada Test" branch:main path:src,media after:last-7-days is:no-merges`. The funnel opens visual controls for the same query. Delete a term to clear that filter. **Cc** matches case and `.*` enables regular expressions for messages.
+Type a message fragment or hash prefix in the search bar. Combine it with filters, for example `fix author:"Ada Test" branch:main path:src,media after:last-7-days is:no-merges`. Use ↑ and ↓ to select a suggestion, Enter or Tab to accept it, and Escape to dismiss it. Delete a term to clear that filter. **Cc** matches case and `.*` enables regular expressions for messages.
 
 | Query | Effect |
 | --- | --- |
 | `author:"Ada Test"` or `user:Ada` | Match an author |
+| `message:"fix bug"` | Search only commit messages |
+| `hash:ab1234` | Match a commit ID prefix |
 | `branch:main` | Limit history to a ref |
 | `path:"src,a b"` | Search comma-separated repository-relative paths |
 | `after:2025-01-01 before:2025-01-31` | Include both dates |
@@ -155,7 +178,7 @@ By default, an edge spanning more than 16 rows breaks into two **Jump arrows**, 
 - Hover or focus an arrow for the destination subject and author. An unloaded destination shows its short hash. You can also click a parent hash in **Commit Details**.
 - For an unloaded target in a single repository, Git Graph verifies the commit and seeks through history in batches of 1,000. The banner counts loaded commits. Choose **Cancel** to stop. A successful jump selects the row and briefly highlights it. Scrolling respects reduced motion.
 
-Open **Presentation Settings** (the eye icon, `$(eye)`, at the right of the toolbar) and uncheck **Collapse Long Edges (Jump Arrows)** for continuous lines. The layout changes immediately without another Git query. VS Code remembers the choice in `ideaGitGraph.graph.collapseLongEdges`.
+Open **Presentation Settings** (the eye icon at the right of the toolbar) and uncheck **Collapse Long Edges (Jump Arrows)** for continuous lines. The layout changes immediately without another Git query. VS Code remembers the choice in `ideaGitGraph.graph.collapseLongEdges`.
 
 ### Inspect and compare commits
 
@@ -172,7 +195,9 @@ Ctrl-click (Cmd-click on macOS) to toggle rows or Shift-click for a range. Selec
 2. In **Source Control > Repository at Revision**, expand folders or use **Search Revision** to find a path.
 3. Open a file or compare it with your working tree. To save a separate copy, right-click a directory and choose **Export Selected Directory**. Save local edits before restoring files.
 
-<!-- TODO: Capture screenshot showing an expanded revision folder and its file comparison menu in Source Control. -->
+<!-- TODO: Capture screenshot showing an expanded revision folder and its file comparison menu in Source Control.
+![Historical file comparison menu in Repository at Revision](assets/screenshots/revision-browser.png)
+-->
 
 ## Commit with Changes Plus
 
@@ -184,6 +209,14 @@ Open **Source Control > Changes Plus**. The gear opens **Commit Options**. The a
 2. Stage with **+** and unstage with **−** on a file, folder or group. A partially staged file appears in both lists. Only its staged edits enter the commit. With an empty index, **Stage All and Commit** also includes untracked files.
 3. Enter a message, choose **Commit Templates**, or use **Recent Commit Messages** to reuse one of the last 15 messages on the current history matching your Git author email. Open the gear to review the settings below.
 4. Choose **Commit** or press Ctrl+Enter (Cmd+Enter on macOS) in the message field. For **Commit & Push** or **Commit & Sync**, open the split-button menu. If the commit succeeds and the network step fails, retry only the network step.
+
+To choose files without staging each one first, enable `ideaGitGraph.commit.checkboxes`. Check the files you want to commit. For a partially staged file, Git uses the staged version. Enable `ideaGitGraph.commit.preview` to see the temporary index as a diff after checks run. Review the diff and choose **Commit** to confirm.
+
+<!-- TODO: Capture screenshot showing checked files alongside the temporary index diff and confirmation.
+![Checked files and the staged content proposed for the commit](assets/screenshots/commit-preview.png)
+-->
+
+Use **F7** and **Shift+F7** in Changes Plus to move between changes. Press **Ctrl+M** (also on macOS) for recent messages. Right-click a file for **Add to .gitignore**. Ignore rules only affect untracked files.
 
 Changes Plus fills an empty draft from Git’s local or global `commit.template`. If unset, it looks for `.gitmessage` in the repository root. Set `ideaGitGraph.commitTemplates.autoFill` to `false` to use templates manually. Git comment lines are removed before committing unless `commit.cleanup` specifies a mode that keeps them.
 
@@ -198,7 +231,7 @@ Add named templates to VS Code settings. The picker expands the current branch a
 }
 ```
 
-For individual lines, hover over a modified text file and click the **diff icon**. Switch between **Staged** and **Unstaged**, then use the hunk buttons or check individual added and removed lines. Reverting discards the selected working-tree edits after confirmation.
+Double-click a file, press **Enter**, or choose **Show Diff** to open the native VS Code diff editor. Right-click a modified file and choose **Hunk Actions...** to stage, unstage or revert a block. Reverting requires confirmation.
 
 To correct a previous commit, choose **Fixup Commit...** from the Commit menu and select a recent commit. Git’s signing settings and commit checks still apply. On a clean working tree with linear history, you can then choose **Autosquash** to rewrite the affected commits.
 
@@ -246,27 +279,40 @@ Supply your own script that only checks the given ranges. The last argument is J
 
 ### Changelists and Shelf
 
+To set work aside quickly, right-click a file, folder or changelist and choose **Shelve Silently...** to skip the naming prompt. Check **Shelf** before continuing.
+
 Use **New Changelist...** in the Changes Plus toolbar or Commit menu. The new list becomes active and receives newly changed files. With two or more lists, headers show a file count and a check mark identifies the active list. Ctrl-click or Cmd-click files to select several, then drag them onto a list header or choose **Move to Another Changelist...**. Right-click a list to activate, edit or delete it. Deleting a list returns its files to the default list.
 
-To separate two fixes in one file, open its diff icon in Changes Plus. Choose **Move Hunk to Changelist** for a whole block, or check lines and choose **Move Selected Lines to Changelist**. Pick the destination list and review the labels next to the changes. If the file contains both staged and unstaged edits, unstage the file first. If you see **Unassigned / needs review**, move the whole file to a list to reset the assignments before splitting it again.
-
-<!-- TODO: Capture screenshot showing two labeled hunks and the Move Selected Lines to Changelist control. -->
+To separate two fixes in one file, right-click the file and choose **Hunk Actions...**. Select a block, choose **Move Hunk to Changelist**, then pick a destination list. If the file contains both staged and unstaged edits, unstage the file first.
+ -->
 
 Choose **Commit Changelist...** on a list header to review its preset message and commit just that list. A partially staged file contributes its staged version. Files without staged edits contribute their working copies. The regular Commit button retains its usual index and Stage All behavior.
 
-Choose **Shelve Changes...** for all changes, one list or selected files. Expand **Shelf** to preview a file or right-click an entry or file to unshelve it, export a patch or delete it. A normal unshelve restores the working files and staged edits separately. If a patch conflicts, **Try 3-Way Merge** stages the merged result and keeps the archive for recovery.
+Choose **Shelve Changes...** for all changes, one list or selected files. Expand **Shelf** to preview a file or right-click an entry or file to unshelve it, export a patch or delete it. A normal unshelve restores the working files and staged edits separately. If the patch check fails, an automatic three-way merge stages the merged result and keeps the archive for recovery.
 
 Search **Shelf** by shelf name, file path or text in working and staged patches. Sort by date (newest first) or name and switch between Tree and List. Check files within one shelf and choose **Unshelve Selected Files** to pick a changelist and decide whether to keep the restored files on the shelf. Check shelf names to export one patch per shelf or confirm deletion. These two actions cover entire shelves, even when a search shows only matching files.
 
-<!-- TODO: Capture screenshot showing a filtered shelf with two checked files and Unshelve Selected Files. -->
+<!-- TODO: Capture screenshot showing a filtered shelf with two checked files and Unshelve Selected Files.
+![Two files selected for restoration from Shelf](assets/screenshots/shelf-restore.png)
+-->
 
 Each worktree keeps its own `idea-git-graph/changelists.json` and `idea-git-graph/shelf/` under its Git directory. Shelf archives contain binary-capable patches, with a separate index patch for staged edits. Export important shelves before removing a worktree.
 
 ## Branches and remotes
 
-To preview outgoing commits, run **IDEA Git Graph: Push...** or choose **Push...** from the Changes Plus menu or a local branch menu. Select a commit to inspect its changed files. Fetch first to update remote-tracking refs. If the target has no local tracking ref, the preview lists the entire source history. The dialog can set the upstream, include reachable annotated tags and force push with a lease.
+### Filter history without switching branches
 
-**Smart Checkout** is offered when Git would overwrite local edits. It stashes staged, unstaged and untracked files, retries checkout and restores the index and working tree. If restoration conflicts, open files from the Conflicts Dashboard in the VS Code Merge Editor. Check the retained stash before dropping it, especially for untracked files.
+1. Press `Alt+B` in Source Control, Changes Plus or the graph. You can also run **IDEA Git Graph: Quick Select Branch**.
+2. Search for a branch or tag and press Enter. The graph filters the log while your working tree stays on its current branch.
+3. Ctrl-click (Cmd-click on macOS) another ref to add or remove it. For example, `branch:main branch:topic` includes commits reachable from either branch. Choose **All Branches** to clear the branch filters.
+
+<!-- TODO: Capture screenshot showing Quick Select Branch with two selected branches and the current branch visible in the sidebar.
+![Quick Select Branch filtering the log to main and topic](assets/screenshots/quick-select-branch.png)
+-->
+
+### Switch branches and integrate changes
+
+**Smart Checkout** is offered when Git would overwrite local edits. It saves staged, unstaged and untracked changes in a named shelf, retries checkout and restores the index and working tree. If restoration conflicts, resolve files in the Conflicts Dashboard and review the retained shelf under **Changes Plus → Shelf** before deleting it.
 
 Check out the destination branch before integrating another branch. Checking out a remote branch creates a tracking branch if its name is free. If it’s taken, choose the existing local branch or supply a different name. **Checkout...** on a commit lets you use a branch tip when available. Checking out a tag or a commit without a branch tip detaches HEAD. Create a branch to keep new work.
 
@@ -285,11 +331,16 @@ Update Project and branch rebase use autostash unless you explicitly set `git.au
 
 ### Review a push
 
+Fetch first to update remote-tracking refs. If the target has no local tracking ref, the preview lists the entire source history. The dialog can set the upstream, include reachable annotated tags and force push with a lease.
+
 1. Run **IDEA Git Graph: Push...** or right-click a local branch and choose **Push...**.
 2. Check the source branch, remote and destination branch. Select an outgoing commit to review its files. If the list includes unexpected work, close the dialog and check the branch comparison.
-3. Choose **Push** when the destination and outgoing commits are correct. If the remote has advanced, fetch and review the new history before retrying.
+3. Expand **Git command** to check the destination and flags. **Copy Command** copies the preview to the clipboard without running it.
+4. Choose **Push** when the destination and outgoing commits are correct. If the remote has advanced, fetch and review the new history before retrying.
 
-<!-- TODO: Capture screenshot showing a selected outgoing commit, its files and a sample remote destination. -->
+<!-- TODO: Capture screenshot showing a selected outgoing commit, its files and a sample remote destination and the expanded Git command.
+![Outgoing commit with its changed files and push destination](assets/screenshots/push-preview.png)
+-->
 
 **Push after a rewrite.** Coordinate with collaborators and verify the destination. Run **Push (Force)** for the current branch or choose **Push (Force)...** on a local branch with an upstream. This separate command uses `--force-with-lease` and, with Git 2.30 or later, `--force-if-includes`. It checks `git.branchProtection` and respects `git.confirmForcePush`. Replacing remote history can discard others’ commits.
 
@@ -354,6 +405,14 @@ Save outstanding edits and resolve existing conflicts before running **Apply Pat
 
 Install Git LFS, then run **IDEA Git Graph: LFS: Inspect Files, Locks and Tracking** from the Command Palette to review large files, locks and tracking rules.
 
+1. Search for a file path, lock owner or tracking pattern. Check **LFS files** to see whether the file is downloaded, missing or still a pointer.
+2. For **Pointer Only (Not Fetched)**, choose **Fetch LFS Object** on the file row to download its contents.
+3. Before editing a shared binary, check **File locks**. If your remote supports locking, choose **Lock File** on the file row. After pushing your changes, choose **Unlock File** and refresh the list.
+
+<!-- TODO: Capture screenshot showing a pointer-only file with Fetch LFS Object highlighted, a lock owner and a tracking pattern.
+![Git LFS inspector showing a file awaiting download, a locked file and tracking patterns](assets/screenshots/lfs-inspector.png)
+-->
+
 For a quick status check, right-click a file or repository folder in Explorer and open **Git**. **LFS: Status** reports the current LFS state and whether the root `.gitattributes` has an active `filter=lfs` rule. **LFS: Track Pattern...** edits `.gitattributes` for the pattern you enter. Review and commit that file to share the rule.
 
 ## Three-way merge
@@ -361,10 +420,19 @@ For a quick status check, right-click a file or repository folder in Explorer an
 With a Git repository open in a trusted workspace, use `Alt+F8` or `Shift+Alt+F8` to move to the next or previous unresolved conflict.
 
 1. Click the Git operation indicator in the status bar and choose **Conflicts Dashboard**.
-2. Choose **Open in Merge Editor** on an unresolved file. Resolve the conflict in VS Code and complete the merge for that file.
-3. Refresh the dashboard to check the remaining files. Continue or abort the operation, or skip a commit where supported.
+2. For an unresolved text file, choose **Open 3-Way Merge Editor**. Compare **Yours** and **Theirs** with the editable **Result** in the middle.
+3. For each conflict, **Accept** one side, **Combine** both, or edit the middle pane and choose **Keep Result**. Use **Next Conflict** and **Prev Conflict** to review your choices.
+4. Choose **Apply & Stage** and confirm the change to the working copy. Check the dashboard for remaining files. Use the status bar to continue or abort the operation, or skip a commit where supported.
 
-<!-- TODO: Capture screenshot showing the operation indicator and Open in Merge Editor action for an unresolved file. -->
+If you close the editor, click the status bar indicator again. **Open Conflicted Files** lets you select files to inspect. Choose **Continue** after staging your resolutions. **Skip Commit** omits the current commit during a rebase, cherry-pick or revert. **Abort** cancels the operation and can discard work you did while resolving conflicts.
+
+<!-- TODO: Capture screenshot showing the rebase status bar indicator and its menu with Conflicts Dashboard, Continue Rebase, Skip Commit and Abort Rebase.
+![Recovery actions for an interrupted rebase](assets/screenshots/rebase-status-menu.png)
+-->
+
+<!-- TODO: Capture screenshot showing Yours, Result and Theirs with one conflict selected and Apply & Stage visible.
+![Yours and Theirs beside the editable Result pane with Apply & Stage](assets/screenshots/three-way-merge.png)
+-->
 
 ## Edit commit history
 
@@ -401,9 +469,13 @@ Choose **Split Commit...** on a non-root commit in the current branch’s linear
 2. Review commits from oldest to newest. The preview renumbers the result after each edit. Autosquash arrows link matching `fixup!` and `squash!` subjects to their targets. Choose **Apply Autosquash** to move and fold those rows. Choose `pick` to keep it, `reword` to change its message, `edit` to pause or `drop` to remove it. Both `fixup` and `squash` fold changes into a preceding kept commit. Fixup discards the folded message.
 3. Confirm the plan. Use separate passes to combine reword with squash or edit. At an edit stop, stage the corrections, run `git commit --amend`, then `git rebase --continue`. For conflicts, follow [Three-way merge](#three-way-merge).
 
-<!-- TODO: Capture screenshot showing a fixup row linked to its target before applying autosquash. -->
+<!-- TODO: Capture screenshot showing a fixup row linked to its target before applying autosquash.
+![Interactive rebase plan pairing a fixup with its target commit](assets/screenshots/interactive-rebase.png)
+-->
 
 ## Reflog and bisect
+
+**Undo the last operation.** Run **IDEA Git Graph: Undo Last Git Action**. Review the proposed target before confirming. If you need to keep both versions, use the reflog to create a branch first. Undoing a hard reset can restore committed work only.
 
 **Recover a lost tip.** Click the history icon beside the graph filters or run **Show Reflog**. Search up to 200 recent local HEAD movements by action, message, author or short hash. Check **Unreachable** entries after a reset. Use the diff button to compare with HEAD, then choose **Create Branch Here...** to preserve the recovered revision. Enter also offers cherry-pick, detached checkout and reset.
 
@@ -412,7 +484,9 @@ Choose **Split Commit...** on a non-root commit in the current branch’s linear
 - Test the checkout and choose **Good**, **Bad** or **Skip** in the banner. Use **Tested commits** to jump to a previous result.
 - **Run Command** accepts a program and arguments without a shell. Exit code 0 means good and 125 skips a revision. Choose **Reset** to return to the original checkout. The status bar also offers these actions.
 
-<!-- TODO: Capture screenshot showing an unreachable tip after a reset and the Create Branch Here action. -->
+<!-- TODO: Capture screenshot showing an unreachable tip after a reset and the Create Branch Here action.
+![Unreachable reflog entry with the option to create a recovery branch](assets/screenshots/reflog-recovery.png)
+-->
 
 ## Signing and verification
 
@@ -423,6 +497,8 @@ Choose **Split Commit...** on a non-root commit in the current branch’s linear
 
 ## Large repositories
 
+Run **IDEA Git Graph: Write Commit Graph** to index reachable commits and changed paths. This can speed up history searches without rewriting commits.
+
 - **Graph loading** — Ref discovery and history run in parallel. The graph can preview HEAD and renders the viewport plus a buffer. Single-repository history starts with 100 commits by default. Subsequent requests target 2.5 screens (50–250 commits). An explicit `pageSize` sets a minimum for those requests. Unified history uses viewport sizing and processes up to four repositories concurrently.
 - **Scrolling** — Scroll within 150 px of the bottom to load more. File history uses the same viewport sizing and follows renames. Selection history uses Git’s `-L` line ranges. The file history diff renderer displays up to 10,000 lines.
 - **Graph caches** — Each graph caches up to 50 commit detail entries with a combined budget of 15,000 changed files. The sidebar ref cache holds up to 16 repositories. History statistics stream Git output and cache eight results by repository, revision and path. A new search cancels stale Git reads. Refreshes wait for a running jump.
@@ -430,7 +506,7 @@ Choose **Split Commit...** on a non-root commit in the current branch’s linear
 
 ## Commands and shortcuts
 
-Search for **IDEA Git Graph** in the Command Palette. Use the IDs in **Keyboard Shortcuts** to assign keys. A dash means no default binding. Both conflict shortcuts require a trusted workspace with an open Git repository.
+Search for **IDEA Git Graph** in the Command Palette. Use the IDs in **Keyboard Shortcuts** to assign keys. A dash means no default binding. Two entries share the title **Stash Changes**. Use the command ID to distinguish them when assigning a shortcut. Both conflict shortcuts require a trusted workspace with an open Git repository.
 
 ### Command Palette
 
@@ -468,10 +544,29 @@ Search for **IDEA Git Graph** in the Command Palette. Use the IDs in **Keyboard 
 | IDEA Git Graph: Update Project | `ideaGitGraph.updateProject` | Integrate upstream changes using your strategy | — |
 | IDEA Git Graph: View as List | `ideaGitGraph.changesPlusList` | Show Changes Plus files in a flat list | — |
 | IDEA Git Graph: View as Tree | `ideaGitGraph.changesPlusTree` | Group Changes Plus files by folder | — |
+| IDEA Git Graph: Quick Select Branch | `ideaGitGraph.quickSelectBranch` | Search branches, tags and actions | Alt+B |
+| IDEA Git Graph: Write Commit Graph | `ideaGit.writeCommitGraph` | Index reachable commits and changed paths | — |
+
+**Alt+B** works with Source Control or Changes Plus focused or the graph active.
+
+### View shortcuts and toolbar actions
+
+The first four shortcuts work in the graph and Changes Plus. The remaining shortcuts require Changes Plus focus. The second key combination is for macOS. These actions have no Palette entry. **Recent Commit Messages** is the button label for an internal shortcut.
+
+| Label | Command ID | Action | Default shortcut |
+| --- | --- | --- | --- |
+| Update Project... | `ideaGitGraph.popup.update` | Update the current repository | Ctrl+T / Cmd+T |
+| Commit... | `ideaGitGraph.popup.commit` | Focus the commit message | Ctrl+K / Cmd+K |
+| Push... | `ideaGitGraph.popup.push` | Review a push | Ctrl+Shift+K / Cmd+Shift+K |
+| New Branch... | `ideaGitGraph.popup.newBranch` | Start a branch | Ctrl+Alt+N / Cmd+Alt+N |
+| Next Change/File | `ideaGitGraph.changesPlus.nextChange` | Go to the next change | F7 |
+| Previous Change/File | `ideaGitGraph.changesPlus.previousChange` | Go to the previous change | Shift+F7 |
+| Update Project (Fetch & Merge/Rebase with Auto-Stash) | `ideaGitGraph.changesPlus.updateProject` | Update the repository selected in Changes Plus | — |
+| Recent Commit Messages | `ideaGitGraph.changesPlus.shortcut` | Open recent messages with the argument `"history"` | Ctrl+M |
 
 ### Context actions
 
-These commands are hidden from the Command Palette. The tables show their menu labels without the **IDEA Git Graph** category. Use the indicated view, menu or editor link with a suitable selection.
+These commands are hidden from the Command Palette. The tables show their action labels without the **IDEA Git Graph** category. Use the indicated view, menu or editor link with a suitable selection.
 
 #### Revision browser and local history
 
@@ -510,6 +605,8 @@ These commands are hidden from the Command Palette. The tables show their menu l
 
 | Action label | Command ID | Action | Default shortcut |
 | --- | --- | --- | --- |
+| Add to .gitignore | `ideaGitGraph.changesPlus.ignoreFile` | Add an ignore rule for a file | — |
+| Shelve Silently... | `ideaGitGraph.changesPlus.silentShelve` | Shelve changes without entering a name | — |
 | Commit Changelist... | `ideaGitGraph.changesPlus.commitList` | Commit only this list’s changes | — |
 | Create Patch from Shelf... | `ideaGitGraph.changesPlus.exportShelf` | Export archived changes as a patch | — |
 | Delete Changelist | `ideaGitGraph.changesPlus.deleteList` | Return files to the default list | — |
@@ -527,6 +624,7 @@ These commands are hidden from the Command Palette. The tables show their menu l
 
 | Action label | Command ID | Action | Default shortcut |
 | --- | --- | --- | --- |
+| Fixup and Autosquash | `ideaGit.fixupAndAutosquash` | Fold staged corrections into the target commit by rewriting history | — |
 | Amend HEAD with Staged Changes... | `ideaGitGraph.context.amendHead` | Fold staged changes into the latest commit | — |
 | Apply Stash | `ideaGitGraph.context.stashApply` | Restore changes and retain the stash | — |
 | Bisect: Mark Bad | `ideaGitGraph.context.bisectBad` | Mark the tested revision as broken | — |
@@ -615,10 +713,23 @@ The status bar also uses the internal command `ideaGitGraph.resolveGitOperation`
 
 ## Extension settings
 
-In Settings, search for `@ext:ronlievens.idea-git-graph` or use these keys in `settings.json`.
+Open **Settings** with `Ctrl+,` (macOS `Cmd+,`) and search for `@ext:ronlievens.idea-git-graph`. Choose **User** to change your defaults or **Workspace** to customize the current project.
+
+To try file selection and diff review together, run **Preferences: Open Workspace Settings (JSON)** and add these entries inside the existing object.
+
+```json
+{
+  "ideaGitGraph.commit.checkboxes": true,
+  "ideaGitGraph.commit.preview": true
+}
+```
 
 | Setting | Type | Default | Description |
 | --- | --- | --- | --- |
+| `ideaGitGraph.commit.checkboxes` | boolean | `false` | Select files for a temporary commit index. Staged edits take precedence. |
+| `ideaGitGraph.commit.preview` | boolean | `false` | Review the temporary index diff before committing selected changes. |
+| `ideaGitGraph.merge.maxHighlightLines` | number | `10000` | Use plain text above this line count per merge pane (minimum 1). |
+| `ideaGitGraph.merge.maxHighlightBytes` | number | `500000` | Use plain text above this byte count per merge pane (minimum 1). |
 | `ideaGitGraph.commitTemplates.autoFill` | boolean | `true` | Fill empty drafts from Git’s commit template or the repository’s `.gitmessage`. |
 | `ideaGitGraph.commitTemplates.custom` | object | `{}` | Map names to messages with optional `${branch}` and `${date}` placeholders. |
 | `ideaGitGraph.commitChecks.activeProfile` | string | `""` | Select a named profile. An empty name uses Changes Plus defaults. |
@@ -632,18 +743,24 @@ In Settings, search for `@ext:ronlievens.idea-git-graph` or use these keys in `s
 | `ideaGitGraph.blame.heatmap.enabled` | boolean | `false` | Show relative line age at the editor gutter. |
 | `ideaGitGraph.autolinks` | array of objects | `[]` | Set [issue links](#issue-links) for Commit Details and blame hovers. |
 | `ideaGitGraph.inlineBlame.enabled` | boolean | `false` | Show Git blame information after the active editor line. |
-| `ideaGitGraph.graph.columns` | array of strings | `["graph","subject","author","date"]` | Visible columns in order. Unified history includes `repo` by default. |
+| `ideaGitGraph.graph.columns` | array of strings | `["graph","subject","author","date"]` | Choose one or more distinct columns in display order from `graph`, `repo`, `subject`, `author`, `date` and `hash`. Unified history includes `repo` by default. |
 | `ideaGitGraph.graph.showAvatars` | boolean | `false` | Show initials in the Author column. |
 | `ideaGitGraph.graph.showTimeline` | boolean | `false` | Show the date scrubber above the log. |
 | `ideaGitGraph.graph.highlightOwnCommits` | boolean | `true` | Bold the author of commits matching your configured Git email. |
 | `ideaGitGraph.graph.dimMergeCommits` | boolean | `true` | Dim merge subjects in the graph. |
 | `ideaGitGraph.graph.collapseLongEdges` | boolean | `true` | Collapse edges spanning more than 16 rows into clickable jump arrows. Disable for continuous branch lines. Change this in **Presentation Settings** (eye icon). |
+| `ideaGitGraph.autoRefreshInterval` | integer | `15` | Seconds between checks for HEAD and ref changes while the graph is focused. Set to `0` to disable polling and show the manual refresh button. |
 | `ideaGitGraph.pageSize` | number | `100` | Initial single-repository graph batch size (20–500). Later batches use the panel height (50–250 commits), with an explicitly configured value as the minimum. |
 
 ## Troubleshooting and known issues
 
 | Symptom or message | What to do |
 | --- | --- |
+| “The index changed. Review staged changes and retry.” | Recheck the staged files in Source Control and repeat the commit preview. |
+| “Resolve pending changes first” | Use **Next Conflict** and confirm each resolution before **Apply & Stage**. |
+| A shortcut runs a different VS Code command | Click inside the [required view](#view-shortcuts-and-toolbar-actions) first. Check **Keyboard Shortcuts** for another binding using the same keys. |
+| “Branch changed while awaiting confirmation” | Check the current branch and upstream in the graph. Restart the rebase and review the new target. |
+| “Git LFS is unavailable. Showing files matching Git attributes.” | Check `git lfs version` in the integrated terminal. Install Git LFS where Git runs, restart VS Code and reopen the inspector. |
 | Changes Plus is missing | Check Workspace Trust. In Source Control, right-click a view heading and enable **Changes Plus**. |
 | “VS Code Git extension is disabled.” | Enable the built-in **Git** extension and check that `git --version` works in the terminal. |
 | “No Git repository for the selected item.” | Open the repository folder and select a local path inside it. Check that Source Control lists the repository. |
@@ -651,6 +768,7 @@ In Settings, search for `@ext:ronlievens.idea-git-graph` or use these keys in `s
 | “Local snapshot unavailable. Check the Timeline for this file.” | Select the file in Explorer and expand **Timeline**. If no snapshot exists, use **Git > Show History** for committed versions. |
 | “No unresolved conflicts.” | Check staged resolutions in the Conflicts Dashboard. Use the status bar to continue any pending operation. |
 | “HEAD is detached. Check out a branch before updating the project.” | Check out a local branch in the graph. If you made commits while detached, create a branch at the current commit first. |
+| “Skipped (detached HEAD)” | Open the skipped repository and check out a local branch before retrying the update. |
 | “Skipped (no upstream)” | Set a tracking branch for the skipped repository. For a new local branch, use **Publish Branch** in Changes Plus, then retry **Update Project**. |
 | Push fails after a commit | Check the remote, upstream and credentials in **Git Console** and your Git configuration. Verify the commit in the graph before retrying the push. |
 

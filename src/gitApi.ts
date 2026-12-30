@@ -1,10 +1,23 @@
 import type { Event, Uri } from 'vscode';
-import { realpathSync } from 'node:fs';
+import { realpath } from 'node:fs/promises';
+
+const paths = new Map<string, Promise<string>>();
+export function invalidateRepositoryPaths() { paths.clear(); }
+
+function canonical(path: string) {
+  let pending = paths.get(path);
+  if (!pending) {
+    pending = realpath(path);
+    paths.set(path, pending);
+    pending.catch(() => { if (paths.get(path) === pending) paths.delete(path); });
+  }
+  return pending;
+}
 
 // Subset of extensions/git/src/api/git.d.ts (VS Code Git API version 1).
 export const enum ChangeStatus {
   IndexModified, IndexAdded, IndexDeleted, IndexRenamed, IndexCopied,
-  Modified, Deleted, Untracked, Ignored, IntentToAdd, IntentToRename, TypeChanged
+  Modified, Deleted, Untracked, Ignored, IntentToAdd, IntentToRename
 }
 
 export interface GitChange {
@@ -77,7 +90,8 @@ export async function getGitRepository(path: string): Promise<GitRepository | un
   const repository = git.getAPI(1).getRepository(vscode.Uri.file(path));
   if (!repository || repository.rootUri.scheme !== 'file') return undefined;
   try {
-    return realpathSync(repository.rootUri.fsPath) === realpathSync(path) ? repository : undefined;
+    const [root, candidate] = await Promise.all([canonical(repository.rootUri.fsPath), canonical(path)]);
+    return root === candidate ? repository : undefined;
   } catch { return undefined; }
 }
 

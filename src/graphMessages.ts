@@ -2,9 +2,9 @@ import { t } from './l10n';
 import { isArgument, isHash, isRecord, isWebviewMessage, isRepositoryPath } from './validation';
 
 export const emptyFilters = { text: '', mode: 'message' as 'message' | 'literal' | 'pattern', branch: '', user: '', date: '', until: '', path: '', regex: false, caseSensitive: false, simplified: false, firstParent: false, noMerges: false, myBranches: false, highlight: false, collapse: false };
-export type GraphFilters = typeof emptyFilters & Partial<Pick<GraphQuery.ParsedFilterState, 'query' | 'pickaxe' | 'pattern'>>;
+export type GraphFilters = typeof emptyFilters & Partial<Pick<GraphQuery.ParsedFilterState, 'branches' | 'query' | 'hash' | 'messageOnly' | 'pickaxe' | 'pattern'>>;
 export const multiActions = ['multiSquash', 'multiCherryPick', 'multiRevert', 'multiDrop', 'copyRevisions', 'createPatch'] as const;
-export const commitActions = ['extractChanges', 'splitCommit', 'moveCommit', 'undo', 'amendHead', 'drop', 'fixup', 'squash', 'reset', 'cherryPick', 'revert', 'interactiveRebase', 'editMessage'] as const;
+export const commitActions = ['extractChanges', 'splitCommit', 'moveCommit', 'undo', 'amendHead', 'drop', 'fixup', 'fixupAndAutosquash', 'squash', 'reset', 'cherryPick', 'revert', 'interactiveRebase', 'editMessage'] as const;
 export const refActions = ['stash', 'stashApply', 'stashPop', 'stashDrop', 'stashBranch', 'remoteManage', 'createTag', 'deleteTag', 'pushTag', 'deleteRemoteTag', 'deleteRemoteBranch'] as const;
 const otherActions = ['createBranch', 'checkout', 'merge', 'rebase', 'deleteBranch'] as const;
 
@@ -19,11 +19,12 @@ export function filterPaths(input: string) {
 function parseFilters(input: unknown) {
   if (!isRecord(input)) return;
   const filters: GraphFilters = { ...emptyFilters };
-  for (const key of ['query', 'pickaxe'] as const) {
+  for (const key of ['query', 'hash', 'pickaxe'] as const) {
     if (input[key] === undefined) continue;
     if (typeof input[key] !== 'string' || input[key].length > 32768 || input[key].includes('\0')) return;
     filters[key] = input[key];
   }
+  if (input.messageOnly === true) filters.messageOnly = true;
   if (input.pattern === true) filters.pattern = true;
   for (const key of ['text', 'branch', 'user', 'date', 'until', 'path'] as const) {
     const value = input[key];
@@ -41,6 +42,11 @@ function parseFilters(input: unknown) {
     filters[key] = input[key];
   }
   if (filters.branch && !isArgument(filters.branch)) return;
+  if (input.branches !== undefined) {
+    if (!Array.isArray(input.branches) || input.branches.length < 2 || input.branches[0] !== filters.branch ||
+        !input.branches.every(isArgument) || input.branches.join(' ').length > 32768) return;
+    filters.branches = input.branches;
+  }
   if (!filterPaths(filters.path).every(isRepositoryPath)) return;
   return filters;
 }
@@ -76,9 +82,6 @@ export function parseGraphMessage(raw: unknown) {
       if (filters) return { type, filters } as const;
       return;
     }
-    case 'pickFilter':
-      if (oneOf(['branch', 'user', 'date', 'path'], raw.filter)) return { type, filter: raw.filter } as const;
-      return;
     case 'worktree':
       if (path === undefined || (typeof path === 'string' && path && !path.includes('\0'))) return { type, path } as const;
       return;

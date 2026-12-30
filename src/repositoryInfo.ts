@@ -2,7 +2,7 @@ import { stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
 export async function graphModified(info: string) {
-  const times = await Promise.all(['commit-graph', 'commit-graphs/commit-graph-chain'].map(async name => {
+  const times = await Promise.all(['commit-graph', 'commit-graphs/commit-graph-chain', 'commit-graphs/commit-graph-chain.info'].map(async name => {
     const file = await stat(resolve(info, name)).catch(() => undefined);
     return file?.isFile() && file.size ? file.mtimeMs : 0;
   }));

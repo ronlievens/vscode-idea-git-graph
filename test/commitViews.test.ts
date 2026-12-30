@@ -31,6 +31,7 @@ test('Changes Plus mirrors Git status, keeps cancelled drafts and checks only se
   const groups: [string, unknown[]][] = [];
   let multiDiffAvailable = true;
   const syncs: string[] = [];
+  const updates: unknown[] = [];
   const treeModes: boolean[] = [];
   const disposable = {dispose() {}};
   const uri = (fsPath: string) => ({scheme:'file', fsPath});
@@ -72,15 +73,6 @@ test('Changes Plus mirrors Git status, keeps cancelled drafts and checks only se
     async save() { await writeFile(join(root,'file'), text); this.isDirty = false; return true; }
   };
   const organize = {value:'source.organizeImports', contains:(kind:any) => kind.value === 'source.organizeImports'};
-  let receiveHunk!: (message: object) => Promise<void>;
-  let diff: any;
-  const panel = {
-    onDidDispose: () => disposable, dispose() {},
-    webview: { html: '', cspSource: 'test',
-      onDidReceiveMessage(handler: typeof receiveHunk) { receiveHunk = handler; return disposable; },
-      postMessage(value: object) { diff = value; }
-    }
-  };
   const mock = {
     ViewColumn: { Active: 1 },
     Range: class { contains() { return true; } },
@@ -129,6 +121,7 @@ test('Changes Plus mirrors Git status, keeps cancelled drafts and checks only se
           treeModes.push(after);
           return;
         }
+        if (id === 'ideaGitGraph.updateProject') { updates.push(target.rootUri); return; }
         if (id === 'git.sync') {
           assert.equal(main.state().isLoading, true);
           assert.equal(target, repo.rootUri);
@@ -151,7 +144,6 @@ test('Changes Plus mirrors Git status, keeps cancelled drafts and checks only se
     window: {
       showTextDocument:(file:unknown) => opened.push(file),
       registerWebviewViewProvider(id:string, provider:any) {providers.set(id,provider); return disposable;},
-      createWebviewPanel: () => panel,
       showWarningMessage:async (text:string, options:any, proceed:string) => {
         assert.ok(options.modal);
         warnings.push(text);
@@ -175,7 +167,8 @@ test('Changes Plus mirrors Git status, keeps cancelled drafts and checks only se
   } finally { loader._load = original; }
   const subscriptions: {dispose():void}[] = [];
   ctx.after(() => subscriptions.forEach(d => d.dispose()));
-  views.registerCommitViews({subscriptions, extensionUri:uri(root), workspaceState:{get() {},update:async () => {}}} as any,
+  const preferences = new Map<string, unknown>([['ideaGitGraph.changesPlusSort', 'Status']]);
+  views.registerCommitViews({subscriptions, extensionUri:uri(root), workspaceState:{get:(key:string) => preferences.get(key),update:async (key:string,value:unknown) => preferences.set(key,value)}} as any,
     async () => repo.status());
   const menus = require(`${process.cwd()}/package.json`).contributes.menus['webview/context'] as { command: string; when: string }[];
   for (const { command, when } of menus) if (when.includes(changesPlusView)) assert.ok(commands.has(command), `${command} is registered`);
@@ -254,6 +247,15 @@ test('Changes Plus mirrors Git status, keeps cancelled drafts and checks only se
   assert.equal(opened[0][0].scheme,'git');
   assert.equal(opened[0][1].fsPath,join(root,'file'));
   assert.equal(opened[1].fsPath,join(root,'new'));
+  await ctx.test('Show Diff opens native editors and New Tab disables preview', async () => {
+    const selection = { paths:['file'], stagedPaths:[] };
+    await main.send('showDiff', selection);
+    assert.equal(opened.at(-1)[0].scheme, 'git');
+    assert.equal(opened.at(-1)[1].fsPath, join(root, 'file'));
+    await main.send('diffNewTab', selection);
+    assert.deepEqual(opened.at(-1)[3], { preview:false });
+    opened.splice(2);
+  });
   await main.send('stage',{path:'file'});
   await main.send('diff',{path:'file',staged:true});
   assert.equal(JSON.parse(opened[2][0].query).revision,initial);
@@ -261,7 +263,16 @@ test('Changes Plus mirrors Git status, keeps cancelled drafts and checks only se
   await main.send('unstage',{path:'file',staged:true});
   assert.equal(run('diff','--cached','--name-only'),'');
   await main.send('stage',{path:'file'});
-  await commands.get('ideaGitGraph.changesPlusTree')();
+  await commands.get('ideaGitGraph.changesPlus.updateProject')();
+  assert.deepEqual(updates,[repo.rootUri]);
+  assert.equal(main.state().sortMode,'Status');
+  for (const mode of ['Path','Name','Status','Path']) {
+    await main.send('cycleSort');
+    assert.equal(main.state().sortMode,mode);
+    assert.equal(preferences.get('ideaGitGraph.changesPlusSort'),mode);
+  }
+  await main.send('toggleTree');
+  assert.equal(preferences.get('ideaGitGraph.changesPlusTree'),true);
   assert.equal(main.state().tree,true);
   await commands.get('ideaGitGraph.changesPlusList')();
   assert.equal(main.state().tree,false);
@@ -489,33 +500,24 @@ test('Changes Plus mirrors Git status, keeps cancelled drafts and checks only se
     await refresh();
     assert.ok(!fallback.state().files.some((f:any) => f.path === 'fallback.txt'));
   });
-  await ctx.test('hunk editor rejects stale diffs, confirms revert and refreshes both groups', async () => {
+  await ctx.test('hunk actions stage, unstage and confirm revert without vscode.git', async () => {
     const view = await resolve(changesPlusView);
-    const path = 'file';
-    await writeFile(join(root, path), 'first\nsecond\n');
+    await writeFile(join(root, 'file'), 'changed');
     await refresh();
-    await view.send('hunks', { path, staged:false });
-    assert.doesNotThrow(() => new Function(panel.webview.html.split(/<script[^>]*>/)[1].split('</script>')[0]));
-    await receiveHunk({ type:'load' });
-    assert.equal(diff.hunks.length, 1);
-    await writeFile(join(root, path), 'first\nchanged\n');
-    await receiveHunk({ type:'apply', version:diff.version, index:0 });
-    assert.match(errors.pop()!, /diff changed/);
-    await receiveHunk({ type:'load' });
-    const first = diff.hunks[0].lines.indexOf('+first');
-    assert.ok(first >= 0);
-    await receiveHunk({ type:'apply', version:diff.version, index:0, lines:[first] });
-    assert.equal(view.state().files.filter((f:any) => f.path === path).length, 2);
-    await receiveHunk({ type:'load', staged:true });
-    await receiveHunk({ type:'apply', version:diff.version, index:0 });
-    assert.equal(run('diff', '--cached', '--name-only'), '');
-    await receiveHunk({ type:'load', staged:false });
+    const selection = { paths:['file'], stagedPaths:[] };
+    await view.send('hunkAction', selection);
+    assert.equal(run('diff','--cached','--name-only'), 'file');
+    await view.send('hunkAction', { ...selection, stagedPaths:['file'] });
+    assert.equal(run('diff','--cached','--name-only'), '');
+    const originalPick = mock.window.showQuickPick;
+    mock.window.showQuickPick = async items => items.includes('Revert Hunk') ? 'Revert Hunk' : items[0];
     approve = false;
-    await receiveHunk({ type:'revert', version:diff.version, index:0 });
+    await view.send('hunkAction', selection);
     assert.match(run('diff'), /changed/);
     approve = true;
-    await receiveHunk({ type:'revert', version:diff.version, index:0 });
+    await view.send('hunkAction', selection);
     assert.equal(run('diff'), '');
+    mock.window.showQuickPick = originalPick;
   });
   await ctx.test('Fixup uses the staged snapshot and offers an immediate autosquash', async () => {
     const view = await resolve(changesPlusView);

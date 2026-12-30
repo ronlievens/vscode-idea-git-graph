@@ -4,9 +4,9 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, readFile, mkdtemp, rm, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { changeRows, changePaths, compareChangePaths } from '../src/changesPlus';
+import { sortedChanges, ChangeRow, ChangeSort, changeRows, changePaths, compareChangePaths } from '../src/changesPlus';
 import { bulkArguments, GitService } from '../src/gitService';
-import { addedTodos, defaults } from '../src/commitOptions';
+import { defaults } from '../src/commitOptions';
 
 async function fixture(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), 'changes-plus-'));
@@ -62,7 +62,9 @@ test('selection commits full checked files and ignores unchecked staged TODOs wi
   const paths = changePaths(rows);
   const check = async (index:GitService) => {
     assert.deepEqual(await index.stagedFiles(), ['new [1]','take']);
-    assert.deepEqual(addedTodos(await index.stagedPatch()), ['FIXME selected']);
+    const todos = await index.stagedTodos();
+    assert.equal(todos.count, 1);
+    assert.ok(todos.preview.includes('+FIXME selected'));
     return true;
   };
   const before = await git.stagedTree();
@@ -167,4 +169,16 @@ test('Changes Plus orders folders first at every depth', () => {
   const rows = paths.map(path => ({ path, staged: false, status: 'M' as const }));
   assert.deepEqual(rows.sort(compareChangePaths).map(row => row.path),
     ['Alpha/a.js', 'test/util/z.js', 'test/contextMenus.test.js', 'test/Z.js', 'package.json']);
+});
+
+for (const tree of [false, true]) test('Changes Plus deterministic sorting in ' + (tree ? 'tree' : 'list'), () => {
+  const rows: ChangeRow[] = ['a','b/z','b/c','b/a','b/e','b/d'].map((path,i) =>
+    ({path, staged:false, status: ('?MDURA'[i] as ChangeRow['status'])}));
+  const order = (mode: ChangeSort) => sortedChanges(rows, mode, tree).map(row => row.path);
+  for (let i = 0; i < 2; i++) {
+    assert.deepEqual(order('Path'), tree ? ['b/a','b/c','b/d','b/e','b/z','a'] : ['a','b/a','b/c','b/d','b/e','b/z']);
+    assert.deepEqual(order('Name'), [...(tree ? ['b/a','a'] : ['a','b/a']),'b/c','b/d','b/e','b/z']);
+    assert.deepEqual(order('Status'), ['b/a','b/z','b/d','b/c','b/e','a']);
+    rows.reverse();
+  }
 });

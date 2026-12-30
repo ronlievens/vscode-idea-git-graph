@@ -4,7 +4,13 @@ import { execFileSync } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BlameCache, heatBucket, issueLinks, ownership, parseBlame } from '../src/blame';
+import { BlameCache, heatBucket, issueLinks, ownership, blameParser } from '../src/blame';
+
+function parseBlame(output: string, path: string) {
+  const parser = blameParser(path);
+  parser.consume(output + '\n');
+  return parser.lines;
+}
 
 test('porcelain reuses boundary metadata and handles zero hashes and source resembling headers', () => {
   const hash = 'a'.repeat(64);

@@ -12,7 +12,7 @@ async function aggregate(root: string, hash: string, path: string, signal: Abort
   // NUL records keep tabs and newlines in filenames out of the header parser.
   await gitText(root, ['log', '--no-show-signature', '--no-ext-diff', '--no-textconv', '--find-renames', '-l1000',
     '--numstat', '-z', '--format=%x00%ct|%an', hash, '--', ...(path ? [path] : [])], {
-    signal, consume(chunk) {
+    signal, allowUnbounded: true, consume(chunk) {
       const records = (tail + chunk).split('\0');
       tail = records.pop()!;
       for (const record of records) {

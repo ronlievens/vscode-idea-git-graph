@@ -28,7 +28,7 @@ export async function atomicWrite(path: string, value: string | Buffer) {
 }
 
 export interface Changelist { id: string; name: string; message: string }
-export const defaultList = 'default';
+const defaultList = 'default';
 
 export class Changelists {
   active = defaultList;

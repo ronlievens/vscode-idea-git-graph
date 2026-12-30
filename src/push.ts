@@ -8,6 +8,8 @@ interface PushOptions {
   target: string;
   upstream: boolean;
   tags: boolean;
+  allTags?: boolean;
+  noVerify?: boolean;
   force: boolean;
 }
 
@@ -23,7 +25,9 @@ export function pushArguments(options: PushOptions, version = '') {
     throw new Error(t('Invalid push destination'));
   const flags = [];
   if (upstream) flags.push('--set-upstream');
-  if (tags) flags.push('--follow-tags');
+  if (options.allTags) flags.push('--tags');
+  else if (tags) flags.push('--follow-tags');
+  if (options.noVerify) flags.push('--no-verify');
   if (force) flags.push(...leaseFlags(version));
   return ['push', ...flags, '--', remote, 'refs/heads/' + source + ':refs/heads/' + target];
 }

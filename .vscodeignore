@@ -16,7 +16,6 @@ node_modules/@vscode/codicons/**
 !node_modules/@vscode/codicons/package.json
 
 node_modules/minimatch/dist/mjs/**
-images/icon.svg
 
 *.patch
 **/*.patch
@@ -28,3 +27,15 @@ tmp/**
 *.js
 *.cjs
 *.mjs
+out/src/**
+!out/src/queryParser.js
+benchmarks/**
+benchmark/**
+docs/**
+llms.txt
+!dist/extension.js
+!dist/rebaseEditor.js
+!out/webview/main.js
+!media/*.js
+media/modules/**
+media/main.js

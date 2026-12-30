@@ -27,6 +27,8 @@ interface Filters {
   since: string;
   until: string;
   text: string;
+  hash: string;
+  messageOnly: boolean;
   regex: boolean;
   caseSensitive: boolean;
   simplified?: boolean;
@@ -37,7 +39,7 @@ interface Filters {
   pattern: boolean;
 }
 
-export function parseFilters(value: unknown, count: number): Filters {
+function parseFilters(value: unknown, count: number): Filters {
   const invalid = () => { throw new Error(t('Invalid repository filters.')); };
   if (!isRecord(value)) return invalid();
   const string = (input: unknown) => input === undefined ? '' :
@@ -58,6 +60,7 @@ export function parseFilters(value: unknown, count: number): Filters {
     }),
     pickaxe: string(value.pickaxe), pattern: value.pattern === true,
     author: string(value.author), since: date(value.since), until: date(value.until),
+    hash: string(value.hash), messageOnly: value.messageOnly === true,
     text: string(value.text), regex: value.regex === true, caseSensitive: value.caseSensitive === true,
     simplified: value.simplified === true, firstParent: value.firstParent === true, noMerges: value.noMerges === true, mode: string(value.mode)
   };
@@ -101,14 +104,20 @@ function resolveBranch(refs: Ref[], name: string) {
 
 function logScope(filters: Filters, refs: Ref[], root: Scope): LogOptions {
   const { author, since, until, text, regex, caseSensitive, firstParent, noMerges, pickaxe, pattern, mode } = filters;
-  const revision = resolveBranch(refs, root.branch);
+  const tips = root.branch.split(' ').filter(Boolean).map(name => {
+    const revision = resolveBranch(refs, name);
+    const ref = refs.find(ref => ref.name === revision && !ref.nonCommitType && /^refs\/(heads|remotes|tags)\//.test(revision));
+    if (!ref) throw new Error(t('Unknown branch: {0}', revision));
+    return ref;
+  });
   const paths = filterPaths(root.path);
   if (!paths.every(isRepositoryPath)) throw new Error(t('Enter a repository-relative path.'));
-  if (revision && !refs.some(ref => ref.name === revision && /^refs\/(heads|remotes)\//.test(revision)))
-    throw new Error(t('Unknown branch: {0}', revision));
   return {
-    simplified: filters.simplified, all: !revision, revision: revision || undefined, committerDate: true, paths, author: author || undefined,
+    simplified: filters.simplified, all: !tips.length,
+    ...(tips.length > 1 ? { branchTips: tips.map(ref => ref.hash) } : { revision: tips[0]?.name }),
+    committerDate: true, paths, author: author || undefined,
     since: since ? since + ' 00:00:00' : undefined, until: until ? until + ' 23:59:59' : undefined,
+    hash: filters.hash, messageOnly: filters.messageOnly,
     text, regex, caseSensitive, firstParent, noMerges, pickaxe, pattern,
     mode: mode === 'literal' || mode === 'pattern' ? mode : 'message'
   };
@@ -119,9 +128,9 @@ async function read(git: GitService, source: Stream, filters: Filters, scope: Sc
   const { text, regex, caseSensitive, firstParent, noMerges, author, since, until, mode } = filters;
   const options = logScope(filters, source.refs, scope);
   const code = mode === 'literal' || mode === 'pattern';
-  if (filters.pickaxe || !text || code || (!regex && !/^[a-f0-9]+$/i.test(text))) {
+  if (filters.hash || filters.messageOnly || filters.pickaxe || !text || code || (!regex && !/^[a-f0-9]+$/i.test(text))) {
     // Resume sparse GitService searches at the first unread candidate.
-    const filtered = !!(filters.pickaxe || text || author || since || until || scope.path);
+    const filtered = !!(filters.hash || filters.pickaxe || text || author || since || until || scope.path);
     let next: number | undefined;
     const commits = await git.log({ ...options, cursor,
       skip: filtered ? 0 : offset, scanOffset: offset, limit: count + (filtered ? 1 : 0), signal,
@@ -139,7 +148,7 @@ async function read(git: GitService, source: Stream, filters: Filters, scope: Sc
   if (firstParent) args.push('--first-parent');
   else if (filters.simplified) args.push('--simplify-by-decoration', '--parents');
   if (noMerges) args.push('--no-merges');
-  args.push(options.revision || '--all', '--', ...options.paths!);
+  args.push(...(options.branchTips ?? [options.revision || '--all']), '--', ...options.paths!);
   const query = caseSensitive ? text : text.toLowerCase();
   let pattern: ReturnType<typeof matcher> | undefined;
   try {

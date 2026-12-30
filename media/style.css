@@ -1,3 +1,5 @@
+@import './commandPreview.css';
+
 :root {
   font-family: var(--vscode-font-family, sans-serif);
   font-size: var(--vscode-font-size, 13px);
@@ -8,10 +10,14 @@
 body { margin: 0; padding: 0; }
 button, input { font: inherit; }
 button { color: inherit; cursor: pointer; }
-button:focus-visible, input:focus-visible, summary:focus-visible { outline: 1px solid var(--vscode-focusBorder, var(--vscode-foreground)); outline-offset: -1px; }
+button:focus, summary:focus, .group-heading:focus { outline: none; }
+button:focus-visible, summary:focus-visible, .group-heading:focus-visible { outline: 1px solid var(--vscode-focusBorder, var(--vscode-foreground)); outline-offset: -1px; }
+input:focus-visible { outline: 1px solid var(--vscode-focusBorder, var(--vscode-foreground)); outline-offset: -1px; }
 .app { height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
 .ref-badge, .compare-badge, .repo-badge, .author-avatar { background: var(--vscode-badge-background, var(--vscode-editor-background)); color: var(--vscode-badge-foreground, var(--vscode-foreground)); }
 .ref-badge, .compare-badge { border-radius: 3px; padding: 2px 6px; font-size: 11px; }
+:where(.sidebar) button { appearance: none; -webkit-appearance: none; border: none; background: none; color: inherit; font: inherit; padding: 0; }
+.sidebar button:hover { background: var(--vscode-list-hoverBackground, var(--vscode-editor-background)); }
 .text-button { border: 0; background: none; font-size: 11px; color: var(--vscode-textLink-foreground, var(--vscode-foreground)); }
 .text-button:hover { background: var(--vscode-toolbar-hoverBackground, var(--vscode-editor-background)); }
 .error { flex: none; padding: 8px 18px; color: var(--vscode-errorForeground, var(--vscode-foreground)); background: var(--vscode-inputValidation-errorBackground, var(--vscode-editor-background)); }
@@ -46,11 +52,22 @@ button:focus-visible, input:focus-visible, summary:focus-visible { outline: 1px 
 :is(.ref-group, .ref-folder, .file-folder)[open] > .group-heading::before { content: '\eab4'; }
 :is(.ref-group, .ref-folder, .file-folder) > .group-heading:hover { background: var(--vscode-list-hoverBackground, var(--vscode-editor-background)); }
 .count { opacity: .8; }
+.ref-row .conflict-preview {
+  color: var(--vscode-problemsWarningIcon-foreground, var(--vscode-foreground));
+  background: var(--vscode-inputValidation-warningBackground, var(--vscode-editor-background));
+  border: 1px solid var(--vscode-inputValidation-warningBorder, var(--vscode-foreground));
+  border-radius: 3px;
+  padding: 1px;
+  cursor: help;
+}
 .ref-row { display: flex; align-items: center; margin-left: var(--idea-tree-indent, 8px); padding: 0 4px; min-width: 0; min-height: 24px; border-radius: 4px; }
 .branch-tracking { flex: none; white-space: nowrap; padding: 0 4px; font-size: 0.9em; color: var(--vscode-descriptionForeground, var(--vscode-foreground)); border: 1px solid var(--vscode-button-border,var(--border)); border-radius: 4px; }
 .ref-row.selected .branch-tracking { color: inherit; }
 .ref-row.selected { background: var(--vscode-list-inactiveSelectionBackground, var(--vscode-editor-background)); color: var(--vscode-list-inactiveSelectionForeground, var(--vscode-foreground)); }
-.ref-checkout { flex: none; display: grid; place-items: center; padding: 3px; opacity: 0; }
+.ref-checkout { flex: none; display: grid; place-items: center; padding: 3px; opacity: 0; border-radius: 4px; color: var(--vscode-icon-foreground, var(--vscode-foreground)); }
+.ref-checkout .codicon { font-size: 16px; }
+.ref-checkout:is(:hover, :active, :focus-visible) { color: var(--vscode-list-activeSelectionForeground, var(--vscode-foreground)); background: var(--vscode-toolbar-hoverBackground, var(--vscode-editor-background)); }
+.current-ref .ref-name { font-weight: bold; }
 .ref-row:hover .ref-checkout, .ref-row:focus-within .ref-checkout { opacity: 1; }
 .current-ref .codicon { color: var(--vscode-charts-yellow, var(--vscode-textLink-foreground, var(--vscode-foreground))); }
 .stash-action { padding: 4px; flex: none; }
@@ -63,10 +80,14 @@ button:focus-visible, input:focus-visible, summary:focus-visible { outline: 1px 
 .ref-row:has(.worktree-name:active) { background: var(--vscode-list-activeSelectionBackground, var(--vscode-editor-background)); }
 .dirty { padding: 18px 16px; color: var(--vscode-gitDecoration-modifiedResourceForeground, var(--vscode-charts-blue, var(--vscode-textLink-foreground, var(--vscode-foreground)))); }
 .history { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-.graph-toolbar { position: relative; display: flex; align-items: center; border-bottom: 1px solid var(--border); }
-.filters { flex: 1; display: flex; align-items: center; gap: 2px; padding: 4px; overflow-x: auto; }
+.graph-toolbar { position: relative; display: flex; flex-wrap: wrap; gap: 4px; padding: 4px; border-bottom: 1px solid var(--border); }
+.toolbar-row, .filters { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.toolbar-row { width: 100%; }
+.filters { flex: 1; }
+.filters > :is(.graph-mode, .branch-pill) { min-width: 0; }
+.toolbar-row > .query-funnel { flex: none; }
 .presentation-button, .presentation-option { display: flex; align-items: center; border: 0; border-radius: 3px; background: none; color: inherit; }
-.presentation-button { flex: none; padding: 5px 4px; margin: 0 4px; color: var(--vscode-icon-foreground, var(--vscode-foreground)); }
+.presentation-button { flex: none; padding: 5px 4px; color: var(--vscode-icon-foreground, var(--vscode-foreground)); }
 .presentation-button .codicon-chevron-down { font-size: 11px; }
 .presentation-button[aria-expanded="true"] { background: var(--vscode-toolbar-activeBackground, var(--vscode-editor-background)); }
 .presentation-menu {
@@ -77,20 +98,18 @@ button:focus-visible, input:focus-visible, summary:focus-visible { outline: 1px 
 .presentation-option { width: 100%; gap: 7px; padding: 5px 9px; text-align: left; }
 .presentation-option[aria-checked="false"] .codicon { visibility: hidden; }
 .presentation-option:is(:hover, :focus-visible) { background: var(--vscode-menu-selectionBackground, var(--vscode-editor-background)); color: var(--vscode-menu-selectionForeground, var(--vscode-foreground)); }
-.search-control { display: flex; align-items: center; flex: 1 0 210px; min-width: 210px; max-width: 300px; height: 30px; padding: 0 4px 0 8px; gap: 4px; border: 1px solid var(--vscode-input-border, var(--border)); border-radius: 4px; color: var(--vscode-input-foreground, var(--vscode-foreground)); background: var(--vscode-input-background, var(--vscode-editor-background)); }
-.ref-search:focus-within, .search-control:focus-within { border-color: var(--vscode-focusBorder, var(--vscode-foreground)); }
+.search-control { position: relative; display: flex; align-items: center; width: 100%; flex: 1 1 100%; min-width: 0; height: 30px; padding: 0 4px 0 8px; gap: 4px; border: 1px solid var(--vscode-input-border, var(--border)); border-radius: 4px; color: var(--vscode-input-foreground, var(--vscode-foreground)); background: var(--vscode-input-background, var(--vscode-editor-background)); }
+.ref-search:focus-within { border-color: var(--vscode-focusBorder, var(--vscode-foreground)); }
 .search-control > .codicon { color: var(--vscode-descriptionForeground, var(--vscode-foreground)); }
 .search-input { flex: 1; min-width: 0; width: 0; padding: 0; border: 0; outline: 0; color: inherit; background: none; }
-.search-input:focus-visible { outline: 0; }
+.search-control:focus-within { border: 1px solid var(--vscode-focusBorder, var(--vscode-foreground)); }
+.search-control > .search-input:focus { outline: none; border: none; }
 .ref-search-input::placeholder, .search-input::placeholder { color: var(--vscode-input-placeholderForeground, var(--vscode-foreground)); }
 .search-mode, .search-toggle { flex: none; padding: 2px 3px; border: 0; border-radius: 3px; color: var(--vscode-descriptionForeground, var(--vscode-foreground)); background: none; }
 .search-mode { color:var(--vscode-input-foreground, var(--vscode-foreground)); font-weight:600; }
 .search-mode:hover { background:var(--vscode-toolbar-hoverBackground, var(--vscode-editor-background)); }
 .search-toggle[aria-pressed='true'] { color: var(--vscode-inputOption-activeForeground, var(--vscode-foreground)); background: var(--vscode-inputOption-activeBackground, var(--vscode-editor-background)); outline: 1px solid var(--vscode-inputOption-activeBorder, var(--vscode-focusBorder, var(--vscode-foreground))); }
-.filter-control { flex: none; min-width: 0; }
-.filter-picker { display: flex; align-items: center; gap: 2px; max-width: 150px; height: 28px; padding: 0 5px; border: 0; border-radius: 3px; color: var(--vscode-descriptionForeground, var(--vscode-foreground)); background: none; }
-.filter-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.filter-picker:hover, .presentation-button:hover, .search-toggle:hover { background: var(--vscode-toolbar-hoverBackground, var(--vscode-editor-background)); }
+.presentation-button:hover, .search-toggle:hover { background: var(--vscode-toolbar-hoverBackground, var(--vscode-editor-background)); }
 .commit-list { flex: 1; overflow-y: auto; overflow-x: hidden; }
 .commit-row { padding-left: 4px; overflow: hidden; height: 32px; box-shadow: inset 0 -1px var(--border); }
 .commit-author.own-commit { font-weight: 700; color: var(--vscode-foreground); }
@@ -136,8 +155,6 @@ body .commit-row.selected :is(.issue-link, .commit-author, .commit-date, .commit
   --lane-orange: var(--vscode-charts-orange, var(--vscode-foreground));
   --lane-yellow: var(--vscode-charts-yellow, var(--vscode-foreground));
   --lane-red: var(--vscode-charts-red, var(--vscode-foreground));
-  --lane-cyan: var(--vscode-terminal-ansiCyan, var(--vscode-foreground));
-  --lane-magenta: var(--vscode-terminal-ansiMagenta, var(--vscode-foreground));
 }
 body:is(.vscode-high-contrast, .vscode-high-contrast-light) .graph circle,
 .commit-row.selected .graph circle { stroke: currentColor; }
@@ -284,20 +301,35 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) :is(.ref-badge, .com
 .author-avatar { display: inline-grid; place-items: center; width: 20px; height: 20px; margin-right: 5px; border-radius: 50%; overflow: hidden; vertical-align: middle; font-size: 10px; }
 
 .root-scopes { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px; max-height: 22vh; overflow: auto; border-bottom: 1px solid var(--border); }
-.root-scope, .root-scope label, .root-filters label { display: flex; align-items: center; gap: 4px; }
+.root-scope, .root-scope label { display: flex; align-items: center; gap: 4px; }
 .root-scope { padding: 2px 6px; background: var(--vscode-badge-background, var(--vscode-editor-background)); color: var(--vscode-badge-foreground, var(--vscode-foreground)); border-radius: 4px; }
-.root-filters { gap: 6px; white-space: nowrap; }
-.root-filters input, .root-scope input, .root-scope select { background: var(--vscode-input-background, var(--vscode-editor-background)); color: var(--vscode-input-foreground, var(--vscode-foreground)); border: 1px solid var(--vscode-input-border, var(--border)); }
+.root-scope input, .root-scope select { background: var(--vscode-input-background, var(--vscode-editor-background)); color: var(--vscode-input-foreground, var(--vscode-foreground)); border: 1px solid var(--vscode-input-border, var(--border)); }
 .root-scope select { max-width: 20ch; }
-.root-scope input[type=text], .root-filters input[type=text] { width: 14ch; }
+.root-scope input[type=text] { width: 14ch; }
 .root-status[data-status=error] { color: var(--vscode-errorForeground, var(--vscode-foreground)); background: var(--vscode-input-background, var(--vscode-editor-background)); padding: 0 4px; }
 .commit-row.reachable { box-shadow: inset 3px 0 var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-foreground)); }
 
-.graph-toolbar .search-control { max-width: none; flex: 1 1 360px; min-width: 150px; }
-.query-menu:not([hidden]), .query-suggestions:not([hidden]) { display: grid; gap: 5px; padding: 8px; min-width: 210px; }
-.query-suggestions { right: auto; left: 32px; }
+.query-menu:not([hidden]) { display: grid; gap: 5px; padding: 8px; min-width: 210px; }
+.query-suggestions {
+  position: absolute;
+  top: 100%;
+  left: -1px;
+  width: max-content;
+  z-index: 20;
+  min-width: 100%;
+  max-width: min(480px, 85vw);
+  max-height: 40vh;
+  overflow: auto;
+  border: 1px solid var(--vscode-editorSuggestWidget-border);
+  color: var(--vscode-editorSuggestWidget-foreground);
+  background: var(--vscode-editorSuggestWidget-background);
+}
+.query-option { padding: 3px 8px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; cursor: pointer; }
+.query-option:hover, .query-option[aria-selected="true"] {
+  background: var(--vscode-editorSuggestWidget-selectedBackground);
+}
 .query-menu button { text-align: left; }
-.query-menu input, .activity-controls select { color: var(--vscode-input-foreground, var(--vscode-foreground)); background: var(--vscode-input-background, var(--vscode-editor-background)); border: 1px solid var(--border); padding: 4px; }
+.activity-controls select { color: var(--vscode-input-foreground, var(--vscode-foreground)); background: var(--vscode-input-background, var(--vscode-editor-background)); border: 1px solid var(--border); padding: 4px; }
 .activity-open > :is(.commit-list, .timeline, .page-status, .load-more) { display: none; }
 .activity-panel:not([hidden]) { display: flex; flex: 1; min-height: 0; flex-direction: column; }
 .activity-controls { display: flex; align-items: center; gap: 8px; padding: 8px; color: var(--vscode-descriptionForeground, var(--vscode-foreground)); }
@@ -331,7 +363,7 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) :is(.ref-badge, .com
   display: flex;
   flex: none;
   height: 30px;
-  margin-left: 6px; /* Together with the filters gap, leave 8px after search. */
+  margin-left: auto;
   padding: 2px;
   background: var(--vscode-input-background, var(--vscode-editor-background));
   border: 1px solid var(--vscode-widget-border, var(--vscode-input-border, var(--border)));
@@ -355,9 +387,85 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) :is(.ref-badge, .com
 .graph-canvas { position: absolute; pointer-events: none; }
 span.graph { width: 100%; }
 
-.graph-mode { color: var(--vscode-dropdown-foreground, var(--vscode-foreground)); background: var(--vscode-dropdown-background, var(--vscode-editor-background)); border: 1px solid var(--vscode-dropdown-border, var(--vscode-foreground)); max-width: 16em; }
+.graph-mode, .branch-pill {
+  box-sizing: border-box;
+  height: 22px;
+  padding: 0 4px;
+  font: inherit;
+  border-radius: 2px;
+  background: var(--vscode-dropdown-background, var(--vscode-editor-background));
+  color: var(--vscode-dropdown-foreground, var(--vscode-foreground));
+  border: 1px solid var(--vscode-dropdown-border, var(--vscode-foreground));
+}
+.graph-mode:hover, .branch-pill:hover { background: var(--vscode-list-hoverBackground, var(--vscode-editor-background)); }
+.graph-mode:focus-visible, .branch-pill:focus-visible { outline: 1px solid var(--vscode-focusBorder, var(--vscode-foreground)); outline-offset: -1px; }
+.graph-mode { max-width: 16em; }
 .range-patch { font-family: var(--vscode-editor-font-family, var(--vscode-font-family)); white-space: pre-wrap; }
 .range-warning { color: var(--vscode-editorWarning-foreground, var(--vscode-foreground)); }
 .file-row.submodule-range { flex-wrap: wrap; }
 .submodule-hashes, .submodule-log { flex-basis: 100%; overflow-wrap: anywhere; font-family: var(--vscode-editor-font-family, var(--vscode-font-family)); color: var(--vscode-textLink-foreground, var(--vscode-foreground)); }
 .submodule-range > .submodule-log { white-space: pre-wrap; color: var(--vscode-editor-foreground); }
+.load-remaining { margin: 4px; padding: 4px 8px; background: var(--vscode-button-background, var(--vscode-editor-background)); color: var(--vscode-button-foreground, var(--vscode-foreground)); border: 1px solid var(--vscode-button-border, var(--vscode-foreground)); }
+.load-remaining:hover { background: var(--vscode-button-hoverBackground, var(--vscode-editor-background)); }
+.sidebar { position: relative; }
+.ref-viewport > * { box-sizing: border-box; height: 24px; overflow: hidden; white-space: nowrap; }
+.ref-viewport > .group-heading { display: flex; align-items: center; gap: 4px; padding: 2px 4px; font-size: inherit; letter-spacing: normal; color: inherit; }
+
+.graph-shortcuts { display: flex; align-items: center; gap: 4px; padding: 3px 6px; font-size: 11px; overflow: hidden; white-space: nowrap; }
+.graph-shortcuts kbd {
+  margin-left: 4px;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: var(--vscode-keybindingLabel-background, var(--vscode-editor-background));
+  color: var(--vscode-keybindingLabel-foreground, var(--vscode-foreground));
+  border: 1px solid var(--vscode-keybindingLabel-border, var(--vscode-foreground));
+  border-bottom-color: var(--vscode-keybindingLabel-bottomBorder, var(--vscode-foreground));
+}
+.graph-shortcuts[hidden], .activity-open > .graph-shortcuts { display: none; }
+
+.commit-cell { grid-area: 1 / 1 / 2 / -1; min-width: 0; }
+.commit-main:focus-visible {
+  outline: 2px solid var(--vscode-focusBorder, var(--vscode-foreground));
+  outline-offset: -2px;
+}
+
+.branch-popup, .branch-popup input {
+  color: var(--vscode-editorSuggestWidget-foreground);
+  background: var(--vscode-editorSuggestWidget-background);
+  border: 1px solid var(--vscode-editorSuggestWidget-border);
+}
+.branch-pill, .branch-option { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.branch-pill { appearance: none; justify-content: space-between; max-width: 20ch; }
+.branch-pill > .codicon { flex: none; }
+.branch-pill > span:first-child, .branch-option > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.branch-popup { position: fixed; z-index: 100; top: 5vh; left: 50%; transform: translateX(-50%); width: min(460px, 96vw); padding: 6px; border-radius: 5px; }
+.branch-popup input { width: 100%; padding: 6px; }
+.branch-popup input:focus { outline: 1px solid var(--vscode-focusBorder, var(--vscode-editorSuggestWidget-foreground)); outline-offset: -1px; }
+.branch-results { max-height: 60vh; overflow-y: auto; margin: 6px 0; }
+.branch-option { padding: 2px 6px; }
+.branch-option > span:first-child { flex: 1; }
+.branch-option > .codicon { flex: none; }
+.branch-option[aria-checked=false] { padding-right: 28px; }
+.branch-popup small, .branch-popup input::placeholder { color: var(--vscode-descriptionForeground, var(--vscode-editorSuggestWidget-foreground)); }
+.branch-option[aria-selected=true], .branch-option:hover { background: var(--vscode-editorSuggestWidget-selectedBackground); }
+.graph-key-help:not([hidden]) {
+  display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; position: fixed;
+  bottom: 32px; right: 16px; z-index: 20; padding: 14px;
+  color: var(--vscode-editorWidget-foreground, var(--vscode-foreground));
+  background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+  border: 1px solid var(--vscode-widget-border, var(--vscode-contrastBorder, var(--vscode-foreground)));
+}
+.root-patch { overflow: auto; max-height: 45vh; user-select: text; }
+.branch-repository { width:100%; margin-top:5px; min-width:0; color:inherit; background:var(--vscode-editorSuggestWidget-background); }
+
+.branch-menu {
+  position: fixed; z-index: 10000; box-sizing: border-box; max-width: 100vw; max-height: 100vh;
+  overflow: auto; padding: 4px; background: var(--vscode-menu-background, var(--vscode-editor-background));
+  color: var(--vscode-menu-foreground, var(--vscode-foreground)); border: 1px solid var(--vscode-menu-border, var(--border));
+  border-radius: 5px; box-shadow: 0 2px 8px var(--vscode-widget-shadow, var(--border));
+}
+.branch-menu button, .branch-upstream { display: block; padding: 4px 12px; text-align: left; }
+.branch-upstream { overflow-wrap: anywhere; color: var(--vscode-descriptionForeground, var(--vscode-foreground)); }
+.branch-menu hr { border: 0; border-top: 1px solid var(--vscode-menu-separatorBackground, var(--border)); }
+.branch-menu button { width: 100%; color: inherit; background: inherit; border: 0; }
+.branch-menu button:enabled:focus { background: var(--vscode-menu-selectionBackground, var(--vscode-editor-background)); color: var(--vscode-menu-selectionForeground, var(--vscode-foreground)); }

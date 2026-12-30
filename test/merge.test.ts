@@ -5,7 +5,9 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { GitService } from '../src/gitService';
-test('dashboard opens only current conflicts in the native merge editor', async ctx => {
+import { parseChanges, resolveChange, loadMerge } from '../src/threeWay';
+import { readFileSync } from 'node:fs';
+test('dashboard opens current conflicts internally and offers the native editor explicitly', async ctx => {
   const cwd = await mkdtemp(join(tmpdir(), 'idea-merge-panel-'));
   ctx.after(() => rm(cwd, { recursive:true, force:true }));
   const run = (args: string[], input = '') => execFileSync('git', args, {cwd, input}).toString();
@@ -36,6 +38,7 @@ test('dashboard opens only current conflicts in the native merge editor', async 
         selections.push([file, options.selection.line]);
       },
       createWebviewPanel: () => ({ webview, onDidDispose() { } }),
+      showWarningMessage: () => 'Apply & Stage',
       showErrorMessage(message: string) { errors.push(message); }
     }
   };
@@ -50,6 +53,17 @@ test('dashboard opens only current conflicts in the native merge editor', async 
   } finally { loader._load = original; }
   await panel.openMergePanel(new GitService(cwd), { label:'Conflicts', conflicts:[name] }, async () => {}, name);
   await receive({ type:'ready' });
+  assert.deepEqual(opened, []);
+  const transfer = messages.find(m => m.type === 'merge');
+  assert.ok(transfer, errors.join());
+  assert.equal(transfer.model, undefined);
+  await receive({ type: 'chunk', id: transfer.id, offset: 0 });
+  const merge = JSON.parse(messages.find(m => m.type === 'chunk').data).model;
+  assert.ok(merge, errors.join());
+  assert.match(webview.html, /Resolve Simple Conflicts/);
+  assert.deepEqual([merge.base, merge.yours, merge.theirs], ['base', 'left', 'right']);
+  assert.equal(merge.hunks.length, 1);
+  await receive({ type: 'native', name });
   assert.deepEqual(opened, [['git.openMergeEditor', path]]);
   assert.ok(messages.some(m => m.type === 'status' && m.files[0].unresolved));
   await receive({ type: 'open', name: '../outside' });
@@ -68,4 +82,80 @@ test('dashboard opens only current conflicts in the native merge editor', async 
   for (const type of ['next', 'next', 'next', 'next', 'previous']) await receive({ type });
   assert.deepEqual(selections, [[path, 0], [path, 5], [second, 0], [path, 0], [second, 0]]);
   assert.deepEqual(errors, []);
+  await receive({ type: 'open', name });
+  await writeFile(path, 'external edit');
+  await receive({ type: 'stage', name, result: 'stale' });
+  assert.match(errors.pop()!, /working copy changed/);
+  assert.equal(await readFile(path, 'utf8'), 'external edit');
+  await receive({ type: 'open', name });
+  await receive({ type: 'stage', name, result: 'combined' });
+  assert.deepEqual(errors, []);
+  assert.equal(run(['show', ':' + name]), 'combined');
+  for (const missing of [0, 1, 2]) {
+    run(['update-index', '--force-remove', '--', name]);
+    run(['update-index', '--index-info'], entries.filter((_, i) => i !== missing).join(''));
+    const { model } = await loadMerge(cwd, name, new AbortController().signal);
+    assert.equal(model.deleted, ['', 'Yours', 'Theirs'][missing]);
+    assert.equal(model.hunks.length, 1);
+  }
+});
+
+test('three-way ranges and Apply Non-Conflicting preserve independent additions', () => {
+  const hunks = parseChanges(['a\nb\n', 'x\na\nb\n', 'a\nb\ny\n'], ['@@ -0,0 +1 @@', '@@ -2,0 +3 @@']);
+  assert.deepEqual(hunks.map(h => [h.start, resolveChange(h, false)]), [[0, 'x\n'], [4, 'y\n']]);
+});
+
+test('Magic Resolve handles whitespace, identical edits and independent additions conservatively', () => {
+  const h = { start: 0, end: 1, left: 0, right: 0, base: 'a', yours: 'a b\r\n', theirs: 'ab\n' };
+  assert.equal(resolveChange(h, false), undefined);
+  assert.equal(resolveChange(h, true), h.yours);
+  assert.equal(resolveChange({ ...h, theirs: h.yours }, true), h.yours);
+  assert.equal(resolveChange({ ...h, yours: 'xa', theirs: 'ay' }, true), 'xay');
+  assert.equal(resolveChange({ ...h, yours: 'x', theirs: 'y' }, true), undefined);
+});
+
+test('merge styles use only theme colors', () => {
+  const css = readFileSync('src/mergePanel.ts', 'utf8').split('const styles = `')[1].split('`')[0];
+  assert.doesNotMatch(css, /#[\da-f]{3,8}\b|(?:rgb|hsl)a?\(/i);
+  for (const [, value] of css.matchAll(/(?:color|background|border(?:-bottom)?|outline):([^;}]+)/g))
+    assert.match(value, /var\(--vscode-|^(?:0|transparent)$/);
+});
+
+test('large merge stores only changed ranges after 12k common lines', () => {
+  const prefix = 'same\n'.repeat(12000);
+  const patch = '@@ -12001 +12001 @@';
+  const hunks = parseChanges(['base', 'left', 'right'].map(s => prefix + s), [patch, patch]);
+  assert.deepEqual(hunks, [{ start: prefix.length, end: prefix.length + 4, left: prefix.length,
+    right: prefix.length, base: 'base', yours: 'left', theirs: 'right' }]);
+});
+
+test('Resolve Simple Conflicts accepts only one-sided edits, including deletion', () => {
+  const hunks = parseChanges(['a\nb\nc\n', 'b\nleft\n', 'a\nB\nright\n'],
+    ['@@ -1 +0,0 @@\n@@ -3 +2 @@', '@@ -2,2 +2,2 @@']);
+  assert.deepEqual(hunks.map(h => resolveChange(h, 'simple')), ['', undefined]);
+  const h = hunks[0];
+  assert.equal(resolveChange({ ...h, yours: h.base, theirs: 'new' }, 'simple'), 'new');
+  assert.equal(resolveChange({ ...h, yours: 'same', theirs: 'same' }, 'simple'), undefined);
+});
+
+test('TextMate spans use inherited theme colors, UTF-16 offsets and independent multiline states', async ctx => {
+  const { tokenizeMerge } = await import('../src/mergeTokens');
+  const { writeFile } = await import('node:fs/promises');
+  const dir = await mkdtemp(join(tmpdir(), 'merge-tokens-'));
+  ctx.after(() => rm(dir, { recursive: true, force: true }));
+  const grammar = join(dir, 'grammar.json');
+  const theme = join(dir, 'theme.json');
+  await writeFile(grammar, JSON.stringify({ scopeName: 'source.test', patterns: [
+    { begin: '<', end: '>', name: 'comment.block' }, { match: 'let', name: 'keyword' }
+  ] }));
+  await writeFile(join(dir, 'parent.json'), JSON.stringify({ tokenColors: [
+    { scope: 'comment', settings: { foreground: '#123456' } }
+  ] }));
+  await writeFile(theme, JSON.stringify({ include: './parent.json', tokenColors: [
+    { scope: 'keyword', settings: { foreground: '#ABCDEF' } }
+  ] }));
+  const { colors, spans } = await tokenizeMerge(['<a\nb', '😀 let', 'let'], 'source.test',
+    new Map([['source.test', grammar]]), theme);
+  const comment = colors.indexOf('#123456'), keyword = colors.indexOf('#ABCDEF');
+  assert.deepEqual(spans, [[0, 2, comment, 3, 4, comment], [3, 6, keyword], [0, 3, keyword]]);
 });

@@ -4,6 +4,9 @@ import { execFileSync } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { localDirectory } from '../src/changelists';
+import { registerConflictHandler } from '../src/gitProcess';
+import { Shelf } from '../src/shelf';
 import { GitService } from '../src/gitService';
 import { checkoutRef, commitCheckoutTarget, sidebarRef } from '../src/refCheckout';
 
@@ -120,12 +123,13 @@ test('Smart Checkout preserves staged, unstaged and untracked changes and leaves
   await checkoutRef({ showWarningMessage: async () => 'Smart Checkout' } as any, service, 'refs/heads/topic');
   assert.equal(git('branch', '--show-current'), 'topic');
   assert.equal(git('rev-parse', 'refs/stash'), old);
+  assert.deepEqual(await (await Shelf.open(service, await localDirectory(service))).list(), []);
   assert.match(git('show', ':file'), /^A[\s\S]*H$/);
   assert.match(await readFile(file, 'utf8'), /^A[\s\S]*HH\n$/);
   assert.equal(await readFile(join(cwd, 'new'), 'utf8'), 'untracked');
 });
 
-test('Smart Checkout keeps the recovery stash on a restore conflict', async t => {
+async function blockedCheckout(t: import('node:test').TestContext) {
   const cwd = await mkdtemp(join(tmpdir(), 'restore-'));
   t.after(() => rm(cwd, { recursive: true, force: true }));
   const run = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
@@ -142,8 +146,71 @@ test('Smart Checkout keeps the recovery stash on a restore conflict', async t =>
   run('switch', '-q', 'main');
   await writeFile(join(cwd, 'file'), 'local\n');
   const git = new GitService(cwd);
-  await assert.rejects(checkoutRef({ showWarningMessage: async () => 'Smart Checkout' } as any,
-    git, 'refs/heads/topic'), /retained/);
+  const shelf = await Shelf.open(git, await localDirectory(git));
+  const checkout = (choice = 'Smart Checkout') => checkoutRef({ showWarningMessage: async () => choice } as any,
+    git, 'refs/heads/topic');
+  return { cwd, git, run, shelf, checkout };
+}
+
+test('Smart Checkout opens conflict resolution and retains the exact shelf', async t => {
+  const { cwd, git, run, shelf, checkout } = await blockedCheckout(t);
+  const opened: string[] = [];
+  const handler = registerConflictHandler(async repo => { opened.push(repo); });
+  t.after(() => handler.dispose());
+  await assert.rejects(checkout(), /“Smart checkout before switching to topic” retained in Changes Plus → Shelf/);
+  assert.deepEqual(opened, [cwd]);
   assert.deepEqual(await git.unmergedPaths(), ['file']);
-  assert.equal(run('show', 'stash:file'), 'local');
+  assert.equal(run('branch', '--show-current'), 'topic');
+  const [entry] = await shelf.list();
+  assert.equal(entry.name, 'Smart checkout before switching to topic');
+  assert.ok(entry.timestamp > 0);
+  assert.match((await shelf.patches(entry)).work.toString(), /\+local/);
+});
+
+test('failed Smart Checkout restores index, worktree and untracked files on the original branch', async t => {
+  const { cwd, git, run, shelf, checkout } = await blockedCheckout(t);
+  const { writeFile, readFile } = await import('node:fs/promises');
+  run('add', 'file');
+  await writeFile(join(cwd, 'file'), 'working');
+  await writeFile(join(cwd, 'new'), 'untracked');
+  const original = git.checkoutRef.bind(git);
+  let attempts = 0;
+  git.checkoutRef = async ref => {
+    if (++attempts === 1) return original(ref);
+    assert.equal(run('status', '--porcelain'), '');
+    assert.equal((await shelf.list()).length, 1);
+    throw new Error('checkout failed');
+  };
+  await assert.rejects(checkout(), /checkout failed/);
+  assert.equal(run('branch', '--show-current'), 'main');
+  assert.equal(run('show', ':file'), 'local');
+  assert.equal(await readFile(join(cwd, 'file'), 'utf8'), 'working');
+  assert.equal(await readFile(join(cwd, 'new'), 'utf8'), 'untracked');
+  assert.deepEqual(await shelf.list(), []);
+});
+
+test('Force Checkout discards blocking edits without shelving', async t => {
+  const { run, shelf, checkout } = await blockedCheckout(t);
+  await checkout('Force Checkout');
+  assert.equal(run('branch', '--show-current'), 'topic');
+  assert.equal(run('status', '--porcelain'), '');
+  assert.deepEqual(await shelf.list(), []);
+});
+
+test('detached switch offers Smart and Force Checkout and respects cancellation', async t => {
+  const { run, git, shelf } = await blockedCheckout(t);
+  const target = run('rev-parse', 'topic');
+  const prompt = (choice?: string) => ({
+    showWarningMessage: async (_message: string, options: { modal: boolean }, ...actions: string[]) => {
+      assert.equal(options.modal, true);
+      assert.deepEqual(actions, ['Smart Checkout', 'Force Checkout']);
+      return choice;
+    }
+  }) as any;
+  assert.equal(await checkoutRef(prompt(), git, target), false);
+  assert.equal(run('branch', '--show-current'), 'main');
+  assert.equal(await checkoutRef(prompt('Force Checkout'), git, target), true);
+  assert.equal(run('branch', '--show-current'), '');
+  assert.equal(run('rev-parse', 'HEAD'), target);
+  assert.deepEqual(await shelf.list(), []);
 });

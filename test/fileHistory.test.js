@@ -269,14 +269,16 @@ test('side-by-side hunks align changes, preserve line numbers and render text sa
   const gaps = grid.filter(row => row.className === 'diff-grid context-gap');
   assert.equal(gaps.length, 3);
   const controls = gaps[0].children[0].children;
-  assert.deepEqual(controls.map(button => button.textContent), ['Expand +5 lines', 'Expand +20 lines', 'Expand all']);
+  assert.deepEqual(controls.map(button => button.textContent), ['Expand 20 lines up']);
   controls[0].onclick();
   const request = messages.at(-1);
   assert.equal(request.type, 'context');
   assert.equal(request.hash, commits[0].hash);
-  send({ type:'context', request:request.request, lines:Array.from({length:35}, (_, i) => 'row ' + i) });
-  assert.equal(gaps[0].children[2].children[1].textContent, 'row 2');
-  controls[2].onclick();
+  assert.deepEqual([request.from, request.count], [0, 7]);
+  assert.deepEqual(gaps[1].children[0].children.map(b => b.textContent), ['Expand 20 lines down', 'Expand 20 lines up']);
+  send({ type:'context', request:request.request, lines:Array.from({length:7}, (_, i) => 'row ' + i) });
+  assert.equal(gaps[0].children[4].children[1].textContent, 'row 2');
+
   assert.equal(gaps[0].children.length, 14);
   const rows = grid.filter(row => !gaps.includes(row));
   assert.equal(rows[2].textContent, '@@ -5,3 +8,4 @@');

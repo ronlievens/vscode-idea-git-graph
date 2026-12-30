@@ -5,14 +5,13 @@ import { randomUUID } from 'node:crypto';
 import { Changelists } from './changelists';
 import { ChangeRow } from './changesPlus';
 import { GitService } from './gitService';
-import { GitError } from './gitProcess';
 import { detectOperation, gitDirectory } from './gitOperation';
 import { t } from './l10n';
 import { openMergePanel } from './mergePanel';
-import { Shelf, ShelfEntry } from './shelf';
+import { isShelfConflict, Shelf, ShelfEntry } from './shelf';
 import { isRepositoryPath } from './validation';
 
-export const listActions = ['newList', 'editList', 'activateList', 'moveList', 'deleteList', 'commitList', 'shelve',
+export const listActions = ['newList', 'editList', 'activateList', 'moveList', 'deleteList', 'commitList', 'shelve', 'silentShelve', 'ignoreFile',
   'unshelve', 'exportShelf', 'deleteShelf', 'renameShelf', 'previewShelf'] as const;
 
 export interface LocalState {
@@ -165,11 +164,23 @@ export async function shelfAction(context: vscode.ExtensionContext, git: GitServ
     if (await vscode.window.showWarningMessage(t('Permanently delete {0} from the shelf?', file?.path ?? entry.name),
       { modal: true }, confirm) === confirm) await shelf.remove(entry.id, paths);
   } else if (action === 'unshelve') {
+    const path = paths?.length === 1 ? paths[0] : undefined;
+    const hunks = path ? await shelf.hunkChoices(entry, path) : [];
     const choice = await vscode.window.showQuickPick([
+      ...(hunks.length > 1 ? [{ label: t('Restore selected hunks and remove them from Shelf…'), remove: true, partial: true }] : []),
       { label: t('Keep a copy on the Shelf'), remove: false },
       { label: t('Remove successfully applied files from Shelf'), remove: true }
     ], { placeHolder: t('Unshelve {0}', file?.path ?? entry.name) });
     if (!choice) return;
+    let selected: number[] | undefined;
+    if ('partial' in choice) {
+      const picked = await vscode.window.showQuickPick(hunks.map(({ hunk, w, s }, index) => ({
+        index, label: hunk.header, description: s < 0 ? t('Working tree') : w < 0 ? t('Index only') : t('Staged'),
+        detail: hunk.lines.find(line => /^[+-]/.test(line))
+      })), { canPickMany: true, placeHolder: t('Select hunks to restore') });
+      if (!picked?.length) return;
+      selected = picked.map(item => item.index);
+    }
     const { lists } = state;
     const target = await vscode.window.showQuickPick([
       ...lists.lists.map(list => ({ label: list.name, id: list.id })),
@@ -190,19 +201,19 @@ export async function shelfAction(context: vscode.ExtensionContext, git: GitServ
     const affected = files.flatMap(item => item.oldPath ? [item.oldPath, item.path] : [item.path]);
     if (!affected.every(isRepositoryPath)) return;
     await check(affected);
-    try { await shelf.unshelve(entry.id, paths, choice.remove, signal, false, assign); }
-    catch (error) {
-      if (!(error instanceof GitError && error.args.includes('--check'))) throw error;
-      const retry = t('Try 3-Way Merge');
-      if (await vscode.window.showWarningMessage(t('The patch did not apply. A three-way merge stages the result and keeps the shelf.'),
-        { modal: true, detail: error.message }, retry) !== retry) return;
-      await check(affected);
-      try { await shelf.unshelve(entry.id, paths, false, signal, true, assign); }
-      catch (mergeError) {
-        const operation = await detectOperation(git, await gitDirectory(git, signal), signal);
-        if (!operation?.conflicts.length) throw mergeError;
-        await openMergePanel(git, operation, refresh);
+    try {
+      if (selected && path) {
+        await shelf.restoreHunks(entry, path, selected, signal);
+        await assign([path]);
+        return;
       }
+      const merged = await shelf.unshelve(entry.id, paths, choice.remove, signal, undefined, assign, () => check(affected));
+      if (merged) void vscode.window.showInformationMessage(t('Three-way merge staged the result and kept the shelf.'));
+    } catch (error) {
+      if (!isShelfConflict(error)) throw error;
+      const operation = await detectOperation(git, await gitDirectory(git, signal), signal);
+      if (!operation?.conflicts.length) throw error;
+      await openMergePanel(git, operation, refresh);
     }
   }
 }

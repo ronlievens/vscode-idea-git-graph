@@ -10,6 +10,10 @@ export class BranchPins {
     this.names = new Set(state.get<string[]>(this.key));
   }
 
+  get priority() {
+    return [...this.names].filter(name => name.startsWith('refs/remotes/') && !/[\\*?\[\0\r\n]/.test(name));
+  }
+
   visible(refs: { name: string }[]) {
     if (!this.names.size) return [];
     return refs.filter(ref => this.names.has(ref.name)).map(ref => ref.name);
@@ -30,10 +34,10 @@ export function parseTracking(raw: string) {
   const result = [];
   for (const line of raw.split('\n')) {
     const [ref, upstream, track] = line.split('\0');
-    if (!upstream || !track) continue;
+    if (!ref || track === undefined) continue;
     const ahead = Number(/ahead (\d+)/.exec(track)?.[1] ?? 0);
     const behind = Number(/behind (\d+)/.exec(track)?.[1] ?? 0);
-    if (ahead || behind) result.push({ ref, upstream, ahead, behind });
+    result.push({ ref, upstream: upstream || null, ahead, behind, gone: track === '[gone]' });
   }
   return result;
 }
@@ -53,7 +57,7 @@ export function localHistory(root: string, head: string) {
     let tail = '', next = '';
     const prefix: string[] = [];
     pending = gitText(root, ['rev-list', '--first-parent', '--parents', cursor, '--not', '--remotes', '--'], {
-      signal, consume(chunk) {
+      signal, allowUnbounded: true, consume(chunk) {
         const lines = (tail + chunk).split('\n');
         tail = lines.pop()!;
         for (const line of lines) {
@@ -81,5 +85,23 @@ export function localHistory(root: string, head: string) {
 export function trackingTargets(names: unknown[]) {
   return [...new Set(names.filter((name): name is string =>
     typeof name === 'string' && name.startsWith('refs/heads/') && name.length > 11 &&
-    !/[\x00-\x20*?[]/.test(name)))].slice(0, 32);
+    !/[\x00-\x20*?[\\]/.test(name)))].slice(0, 32);
+}
+
+// Serialize visible batches and discard queued work from superseded snapshots.
+export class TrackingQueue {
+  private pending = Promise.resolve();
+
+  enqueue(signal: AbortSignal, current: () => boolean, names: unknown[], allowed: Set<string>,
+    read: (names: string[]) => Promise<ReturnType<typeof parseTracking>>,
+    publish: (counts: ReturnType<typeof parseTracking>) => unknown) {
+    const batch = trackingTargets(names.slice(0, 32)).filter(name => allowed.has(name));
+    const valid = () => !signal.aborted && current();
+    if (!batch.length || !valid()) return this.pending;
+    return this.pending = this.pending.then(async () => {
+      if (!valid()) return;
+      const counts = await read(batch);
+      if (valid()) await publish(counts);
+    }).catch(error => { if (valid()) console.warn(error); });
+  }
 }

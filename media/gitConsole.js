@@ -1,5 +1,36 @@
 (() => {
-  const vscode = acquireVsCodeApi();
+  const bar = document.querySelector('.command-preview');
+  const vscode = bar && typeof api !== 'undefined' ? api : acquireVsCodeApi();
+  if (bar) {
+    const code = bar.querySelector('code');
+    const copy = bar.querySelector('button');
+    const run = document.getElementById('run');
+    const flags = () => Array.from(document.querySelectorAll('input[type=checkbox]:checked,input[type=radio]:checked'),
+      input => input.id || input.value).filter(Boolean);
+    let sequence = 0;
+    function update() {
+      code.textContent = '';
+      copy.disabled = true;
+      if (run) run.disabled = true;
+      vscode.postMessage({ type: 'command', flags: flags(), sequence: ++sequence,
+        remote: document.getElementById('remote')?.value, target: document.getElementById('target')?.value });
+    }
+    window.addEventListener('message', ({ data }) => {
+      if (data.type !== 'command' || data.sequence !== sequence) return;
+      code.textContent = data.command;
+      copy.disabled = !data.command;
+      if (run) run.disabled = !data.command;
+    });
+    copy.onclick = () => vscode.postMessage({ type: 'copyCommand', command: code.textContent });
+    document.addEventListener('input', update);
+    document.addEventListener('preview', update);
+    if (run) {
+      run.onclick = () => vscode.postMessage({ type: 'run', flags: flags() });
+      document.getElementById('cancel').onclick = () => vscode.postMessage({ type: 'cancel' });
+      update();
+    }
+    return;
+  }
   const send = (type, id) => vscode.postMessage({ type, id });
   const [search, hide] = document.querySelectorAll('input');
   const [repo, status] = document.querySelectorAll('select');
@@ -11,6 +42,7 @@
     element.className = className;
     return element;
   };
+  const elapsed = e => '(' + (e.duration ?? Date.now() - e.timestamp) + 'ms)';
   function render(e) {
     const article = node('article', '');
     const row = node('div', '', 'row');
@@ -42,7 +74,7 @@
       old.article.replaceWith(article);
     } else main.prepend(article);
     rows.set(e.id, { e, article, duration, details });
-    duration.textContent = (e.duration ?? Date.now() - e.timestamp) + ' ms';
+    duration.textContent = elapsed(e);
   }
   function filter() {
     const term = search.value.toLowerCase();
@@ -76,7 +108,7 @@
   });
   setInterval(() => {
     for (const { e, duration } of rows.values()) if (e.status === 'running')
-      duration.textContent = (Date.now() - e.timestamp) + ' ms';
+      duration.textContent = elapsed(e);
   }, 250);
   document.querySelector('header').oninput = filter;
   document.querySelector('button').onclick = () => send('clear');

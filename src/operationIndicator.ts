@@ -1,7 +1,8 @@
+import { resolveWithUndo } from './reflogUndo';
 import { bisectMenu, runBisect, ShowCommit } from './bisectActions';
 import { openMergePanel } from './mergePanel';
 import * as vscode from 'vscode';
-import { errorMessage, getGitApi, GitRepository } from './gitApi';
+import { invalidateRepositoryPaths, errorMessage, getGitApi, GitRepository } from './gitApi';
 import { detectOperation, gitDirectory, OperationState } from './gitOperation';
 import { GitService } from './gitService';
 import { t } from './l10n';
@@ -46,7 +47,7 @@ async function resolveOperation(repo: GitRepository, git: GitService, state: Ope
     const proceed = choice.action === 'abort' ? t('Abort') : t('Skip Commit');
     if (await vscode.window.showWarningMessage(t('{0}?', choice.label), { modal: true, detail: git.repository }, proceed) !== proceed) return;
   }
-  try { await git.resolveOperation(operation, choice.action); }
+  try { await resolveWithUndo(git, operation, choice.action, refresh); }
   finally { await refresh(); }
 }
 
@@ -152,7 +153,8 @@ export function registerOperationIndicator(context: vscode.ExtensionContext, gra
     api = await getGitApi();
     if (!api || disposed) return;
     const update = () => select();
-    context.subscriptions.push(api.onDidOpenRepository(update), api.onDidCloseRepository(update), vscode.window.onDidChangeActiveTextEditor(update));
+    const changed = () => { invalidateRepositoryPaths(); select(); };
+    context.subscriptions.push(api.onDidOpenRepository(changed), api.onDidCloseRepository(changed), vscode.window.onDidChangeActiveTextEditor(update));
     select();
   }
   if (vscode.workspace.isTrusted) void start();

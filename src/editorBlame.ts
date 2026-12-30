@@ -157,7 +157,7 @@ export function registerEditorBlame(context: vscode.ExtensionContext, reveal: (r
       md.appendMarkdown('\n\n' + [t('Open in Git Graph'), t('Diff with Previous'), t('Copy Commit Hash')]
         .map((label, i) => `[${label}](command:${command}${actions[i]}?${args})`).join(' · '));
       return new vscode.Hover(md);
-    } catch (error) {
+    } catch {
       if (!request.signal.aborted) return new vscode.Hover(new vscode.MarkdownString().appendText(line.summary));
     } finally { cancel.dispose(); }
   }

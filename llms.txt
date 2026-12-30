@@ -4,24 +4,29 @@
 - Extension ID `ronlievens.idea-git-graph`. Requires VS Code 1.85.0 or later within `^1.85.0`, Git, the built-in Git extension and a trusted workspace.
 - Explicit activation events are `onStartupFinished` and `onCommand:ideaGitGraph.open`. Local file actions are language independent. Symbol CodeLens requires a document symbol provider.
 - Start with `ideaGitGraph.open` (Git Graph), `ideaGitGraph.console` (Git Console), `ideaGitGraph.compareBranches` or `ideaGitGraph.updateProject`. Use `ideaGitGraph.nextConflict` (Alt+F8) and `ideaGitGraph.previousConflict` (Shift+Alt+F8) with an open Git repository.
-- Source Control hosts `ideaGitGraph.changesPlusView` and the conditional `ideaGitGraph.revision` tree. Check `menus.commandPalette` for hidden context actions before calling commands directly.
+- Source Control hosts `ideaGitGraph.changesPlusView` and the conditional `ideaGitGraph.revision` tree. Of 143 contributed commands, 34 appear in the Command Palette. Check `contributes.menus.commandPalette` and the target view’s context before invoking an action.
 - Graph defaults include `ideaGitGraph.pageSize` (100), `ideaGitGraph.graph.columns` (["graph","subject","author","date"]) and `ideaGitGraph.graph.collapseLongEdges` (true).
 - Editor defaults include `ideaGitGraph.codeLens.enabled` (true), `ideaGitGraph.codeLens.maxLines` (5000), `ideaGitGraph.inlineBlame.enabled` (false) and `ideaGitGraph.blame.heatmap.enabled` (false).
 - Commit and update defaults include `ideaGitGraph.commitTemplates.autoFill` (true), `ideaGitGraph.commitChecks.activeProfile` (""), `ideaGitGraph.commitChecks.profiles` ({}), `ideaGitGraph.updateProject.strategy` ("rebase") and `ideaGitGraph.updateProject.submodules` (false).
 - Other graph defaults include `ideaGitGraph.graph.showAvatars` (false), `ideaGitGraph.graph.showTimeline` (false), `ideaGitGraph.graph.highlightOwnCommits` (true) and `ideaGitGraph.graph.dimMergeCommits` (true).
 - Both `ideaGitGraph.codeLens.recentChange.enabled` (true) and `ideaGitGraph.codeLens.authors.enabled` (true) depend on the main CodeLens switch. Issue rules use `ideaGitGraph.autolinks` ([]). Named templates use `ideaGitGraph.commitTemplates.custom` ({}).
+- Polling uses `ideaGitGraph.autoRefreshInterval` (15 seconds, 0 disables it). File selection and diff confirmation use `ideaGitGraph.commit.checkboxes` (false) and `ideaGitGraph.commit.preview` (false).
+- Merge pane highlighting limits are `ideaGitGraph.merge.maxHighlightLines` (10000) and `ideaGitGraph.merge.maxHighlightBytes` (500000).
+- `ideaGitGraph.quickSelectBranch` opens the branch filter (Alt+B in Source Control, Changes Plus or the graph). Preserve the shorter namespace for `ideaGit.writeCommitGraph` and `ideaGit.fixupAndAutosquash`. The internal `ideaGitGraph.changesPlus.shortcut` binding passes `"history"` for recent messages.
 
 ## Documentation
 
 - [Quick start](README.md#quick-start): Open a repository and find the graph in the Command Palette.
 - [Git Console guide](README.md#git-console): Inspect command output, cancellation and masking limits.
+- [Branch workflows](README.md#branches-and-remotes): Filter history, check out refs, integrate upstream changes and preview a push.
+- [Troubleshooting](README.md#troubleshooting-and-known-issues): User-visible errors and recovery steps.
 - [Release notes](CHANGELOG.md): Release history.
 - [User guide](README.md): Setup, graph navigation, Changes Plus, changelists, Shelf, Git LFS, signing and recovery.
 - [Editor insights](README.md#visual-code-insights-editor-layer): CodeLens for active files up to 5,000 lines by default, line age and blame hovers.
 - [Graph controls](README.md#read-the-commit-graph): Configurable columns, avatars, jump arrows, branch pins, upstream counts, code search, filters and commit comparison.
 - [Commit preparation](README.md#commit-with-changes-plus): Hunk staging, checks, fixup and autosquash.
 - [History](README.md#file-and-selection-history): Rename and selection history, patch export and application.
-- [Three-way merge](README.md#three-way-merge): Conflicts Dashboard and the native VS Code Merge Editor.
+- [Three-way merge](README.md#three-way-merge): Conflicts Dashboard and the extension’s three-pane editor with an editable result.
 - [History editing](README.md#edit-commit-history): Interactive rebase, multi-commit actions and guarded force push.
 - [Recovery](README.md#reflog-and-bisect): Reflog recovery and Git bisect controls.
 - [Signing and verification](README.md#signing-and-verification): Local signing and verification through Git.
@@ -31,24 +36,36 @@
 
 ## Source and configuration
 
+- [Extension host](src/extension.ts): Start here for activation, graph lifecycle, cancellable history requests and Commit Details payloads.
 - [Manifest](package.json): Commands, menus, settings, defaults and build scripts.
 - [English labels](package.nls.json): Command titles and setting descriptions.
+- [Graph commands](src/commands/graph.ts): Branch picker and context action registration.
+- [Repository commands](src/commands/repository.ts): Repository operations and commit graph indexing.
+- [File commands](src/commands/files.ts): File and editor actions.
 
 ## Graph and editor
 
 - [Activity timeline](media/activity.js): Date buckets, file and folder lanes, commit types and chart interactions.
-- [Extension host](src/extension.ts): Graph lifecycle, cancellable history requests and Commit Details payloads.
+- [History cursor](src/gitCursor.ts): Read successive batches of Git history.
+- [Webview security](src/webviewSecurity.ts): Content security policy and message delivery to active views.
+- [Filter controls](media/modules/filterBar.js): Query input and suggestions in the graph.
+- [History statistics](src/historyStats.ts): Monthly activity, contributor counts and line changes.
+- [Graph rendering](media/modules/graphRenderer.js): Draw commit lanes and edges.
+- [Virtual list](media/modules/virtualList.js): Render visible history rows.
 - [Git service](src/gitService.ts): History paging, refs, comparisons, file history and the 200-entry HEAD reflog.
 - [Multi-repository log](src/multiRepo.ts): Multi-root and submodule discovery, unified timeline, per-root actions and failure isolation.
 - [Graph messages](src/graphMessages.ts): Filter state, action names and validation of incoming messages.
 - [Graph presentation](src/graphPresentation.ts): Column configuration and presentation preferences.
 - [Activity data](src/timeline.ts): Group history by author, branch or repository.
 - [Webview styling](media/style.css): Graph layout and VS Code theme colors.
-- [Graph webview](media/main.js): Visible rows, columns, timeline and clickable links in Commit Details subjects and bodies. Commit table rows stay plain text.
+- [Graph webview](media/main.js): Dispatch host messages to graph modules.
+- [Branch picker](media/modules/branchSelect.js): Branch search, menus and scoped shortcuts.
+- [Commit details](media/modules/detailsPane.js): Changed files, metadata and issue links.
+- [Refresh scheduling](src/autoRefresh.ts): Polling for repository changes.
 - [Blame and issue links](src/blame.ts): Configured prefix and URL rules for Commit Details and blame hovers.
 - [Editor providers](src/editorBlame.ts): Symbol ownership, heatmaps and hovers for inline blame, heatmaps and annotation snapshots.
 - [CodeLens](src/codeLens.ts): Symbol filtering and file size limits.
-- [Query parser](src/search/queryParser.ts): Search syntax and filter parsing.
+- [Query parser](src/queryParser.ts): Search syntax and filter parsing.
 - [Revision browser](src/revisionBrowser.ts): Historical tree view, search, restore and export.
 - [File history](src/fileHistory.ts): Revision and selection history UI.
 - [Local history](src/localHistory.ts): VS Code snapshot discovery and comparison.
@@ -57,7 +74,8 @@
 
 - [Changes Plus](src/commitViews.ts): Source Control view registration and commit interactions.
 - [Commit controls](src/commitViewHtml.ts): Changes Plus markup, options and action menus.
-- [Hunk panel](src/hunkPanel.ts): Line selection, staging and changelist actions.
+- [Hunk actions](src/hunks.ts): Work with individual sections of a Git diff.
+- [Commit templates](src/commitTemplates.ts): Load repository templates and expand named messages.
 - [Hunk assignments](src/hunkChangelists.ts): Match partial file changes to changelists.
 - [Commit checks](src/commitCheckRunner.ts): Run checks before committing.
 - [Changelists](src/changelists.ts): Per-worktree file groups and list-specific commits.
@@ -66,16 +84,27 @@
 - [Git Console panel](src/gitConsolePanel.ts): Open the console and connect webview actions to command records.
 - [Git Console](src/gitConsoleStore.ts): In-memory command records and output limits.
 - [Operation indicator](src/operationIndicator.ts): Status bar actions for ongoing Git operations.
-- [Merge panel](src/mergePanel.ts): Conflict navigation and dashboard.
+- [Merge panel](src/mergePanel.ts): Dashboard, conflict resolution and staging.
+- [Merge highlighting](src/mergeTokens.ts): Token rendering and size limits.
+- [Silent shelving](src/silentShelve.ts): Validate the selected paths and choose shelf contents.
+- [Operation detection](src/gitOperation.ts): Identify in-progress operations and conflicts for the status bar.
+- [Command preview](src/commandPreview.ts): Build command text and validate copy requests from operation dialogs.
+- [Checkout recovery](src/refCheckout.ts): Smart checkout and restoration of local edits.
 - [Push dialog](src/pushDialog.ts): Outgoing commit review and destination controls.
 - [Rebase plan](src/rebasePlan.ts): Interactive rebase steps and range selection.
 - [History refactoring](src/historyRefactor.ts): Move and extract committed changes.
 - [Bisect actions](src/bisectActions.ts): Regression search commands.
+- [LFS inspector](src/lfsInspector.ts): File hydration, lock actions and tracking patterns.
+- [Reflog undo](src/reflogUndo.ts): Determine recovery targets and check whether undo is safe.
 - [Git LFS](src/lfs.ts): LFS command registration and tracking.
 - [Update Project](src/updateProject.ts): Upstream integration and submodule updates.
 
 ## Optional
 
+- [Search tests](test/queryParser.test.ts): Query syntax and filter behavior.
+- [Update tests](test/updateProject.test.ts): Project updates and upstream handling.
+- [Console tests](test/gitConsole.test.ts): Git process logging and output handling.
+- [Graph presentation tests](test/graphPresentation.test.ts): Check graph display preferences.
 - [Graph tests](test/collapseRows.test.js): Folding behavior for linear history.
 - [Changes Plus tests](test/changesPlus.test.ts): Change presentation and grouping.
 - [License](LICENSE): MIT terms.

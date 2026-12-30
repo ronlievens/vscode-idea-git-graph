@@ -40,7 +40,7 @@ test('patch commands have localized titles, icons and only Apply Patch appears i
   }
   const menus = manifest.contributes.menus;
   assert.deepEqual(menus['view/title'].filter(item => item.command === 'ideaGitGraph.applyPatch'), [
-    {command:'ideaGitGraph.applyPatch', when:'view == ideaGitGraph.changesPlusView', group:'navigation@3'}
+    {command:'ideaGitGraph.applyPatch', when:'view == ideaGitGraph.changesPlusView', group:'navigation@4'}
   ]);
   assert.equal(manifest.contributes.commands.find(item => item.command === 'ideaGitGraph.applyPatch').enablement, 'isWorkspaceTrusted');
   for (const menu of ['scm/inputBox', 'scm/title', 'view/title']) {
@@ -80,7 +80,7 @@ test('amend with staged changes is offered only on the HEAD commit', () => {
 test('Changes Plus exposes repository icons in the native title toolbar', () => {
   const toolbar = manifest.contributes.menus['view/title'].filter(item =>
     item.when === 'view == ideaGitGraph.changesPlusView' && item.group.startsWith('navigation@'));
-  for (const [i,action] of ['refreshChangesPlus','open','applyPatch'].entries()) {
+  for (const [i,action] of ['refreshChangesPlus','open','changesPlus.updateProject','applyPatch'].entries()) {
     const id = 'ideaGitGraph.' + action;
     assert.equal(toolbar[i].command,id);
     assert.equal(toolbar[i].group,'navigation@' + (i+1));
@@ -88,19 +88,10 @@ test('Changes Plus exposes repository icons in the native title toolbar', () => 
   }
 });
 
-test('Changes Plus exposes a single direct mode toggle and no overflow or Commit shortcut', () => {
-  const view = 'view == ideaGitGraph.changesPlusView';
-  const menu = manifest.contributes.menus['view/title'].filter(item => item.when.startsWith(view));
-  assert.equal(menu.length, 5);
-  for (const action of ['changesPlus.newList', 'changesPlus.shelve', 'stash', 'createPatch'])
-    assert.ok(!menu.some(item => item.command === 'ideaGitGraph.' + action));
+test('Changes Plus keeps view switches out of the title toolbar', () => {
+  const menu = manifest.contributes.menus['view/title'].filter(item => item.when.startsWith('view == ideaGitGraph.changesPlusView'));
+  assert.equal(menu.length, 4);
   assert.ok(menu.every(item => item.group.startsWith('navigation')));
-  for (const [mode, prefix, icon] of [['Tree', '!', '$(list-tree)'], ['List', '', '$(list-flat)']]) {
-    const command = 'ideaGitGraph.changesPlus' + mode;
-    const when = view + ' && ' + prefix + 'ideaGitGraph.changesPlusTreeView';
-    assert.deepEqual(menu.find(item => item.command === command), {command, when, group:'navigation'});
-    assert.equal(manifest.contributes.commands.find(item => item.command === command).icon, icon);
-  }
 });
 
 test('commit menu offers only Start before bisect and only mark, skip and reset during bisect', () => {

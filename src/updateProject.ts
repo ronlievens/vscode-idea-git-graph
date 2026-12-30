@@ -30,15 +30,15 @@ export async function rebaseBranch(api: Pick<Api, 'workspace' | 'window'>, git: 
   if (result === 'autostash-conflict') warnRestoreConflict(api, t('Rebase'));
 }
 
-export async function pullWithSettings(api: Pick<Api, 'workspace' | 'window'>, git: GitService, root: vscode.Uri): Promise<boolean> {
-  const strategy = api.workspace.getConfiguration('ideaGitGraph', root).get<string>('updateProject.strategy', 'rebase');
+export async function pullWithSettings(api: Pick<Api, 'workspace' | 'window'>, git: GitService, root: vscode.Uri, override?: string): Promise<boolean> {
+  const strategy = override ?? api.workspace.getConfiguration('ideaGitGraph', root).get<string>('updateProject.strategy', 'rebase');
   const result = await smartUpdate(api.window, git, () => git.pullUpstream(strategy, autoStashEnabled(api.workspace, root)));
   if (result !== 'autostash-conflict') return true;
   warnRestoreConflict(api, t('Pull'));
   return false;
 }
 
-export async function updateProject(api: Api, repository: GitRepository, refreshGraph: () => Promise<void> | undefined): Promise<void> {
+export async function updateProject(api: Api, repository: GitRepository, refreshGraph: () => Promise<void> | undefined, strategy?: string): Promise<void> {
   const git = new GitService(repository.rootUri.fsPath);
   const { branch, upstream } = await git.trackingBranch();
   if (!branch) {
@@ -54,7 +54,7 @@ export async function updateProject(api: Api, repository: GitRepository, refresh
     const updated = await api.window.withProgress(
       { location: api.ProgressLocation.Notification, title: t('Updating project...') },
       async () => {
-        const success = await pullWithSettings(api, git, repository.rootUri);
+        const success = await pullWithSettings(api, git, repository.rootUri, strategy);
         if (success && api.workspace.getConfiguration('ideaGitGraph', repository.rootUri).get<boolean>('updateProject.submodules', false) === true)
           await git.updateSubmodules();
         return success;

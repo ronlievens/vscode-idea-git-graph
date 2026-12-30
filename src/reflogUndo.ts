@@ -1,16 +1,12 @@
-import { readdir } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { readFile, readdir } from 'node:fs/promises';
+import { resolve, relative, isAbsolute, sep } from 'node:path';
 import { GitService } from './gitService';
 import { gitText } from './gitProcess';
 import { t } from './l10n';
 
 export async function planUndo(git: GitService, signal: AbortSignal) {
   const read = async (...args: string[]) => (await gitText(git.repository, args, {signal})).trimEnd();
-  const markers = ['rebase-merge', 'rebase-apply', 'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'sequencer', 'BISECT_LOG'];
-  const files = await readdir(resolve(git.repository, await git.gitDirectory(signal)));
-  if (markers.some(name => files.includes(name))) throw new Error(t('Finish the current Git operation first.'));
-  if (await gitText(git.repository, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none'], {signal, maxBytes: 1}))
-    throw new Error(t('Commit or stash all changes and untracked files first.'));
+  await checkClean(git, signal);
   const branch = await read('branch', '--show-current');
   const log = async (ref: string) => (await read('reflog', 'show', '-2', '--format=%H%x00%gs', ref, '--')).split('\n');
   const [last, previous] = await log('HEAD');
@@ -46,4 +42,83 @@ export async function restoreUndo(git: GitService, plan: Awaited<ReturnType<type
   if (JSON.stringify(current) !== JSON.stringify(plan)) throw new Error(t('Repository changed. Retry Undo.'));
   checkEditors();
   await gitText(git.repository, current.args, {signal});
+}
+
+async function checkClean(git: GitService, signal?: AbortSignal) {
+  const markers = ['rebase-merge', 'rebase-apply', 'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'sequencer', 'BISECT_LOG'];
+  const files = await readdir(resolve(git.repository, await git.gitDirectory(signal)));
+  if (markers.some(name => files.includes(name))) throw new Error(t('Finish the current Git operation first.'));
+  if (await gitText(git.repository, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none'], {signal, maxBytes: 1}))
+    throw new Error(t('Commit or stash all changes and untracked files first.'));
+}
+
+export function editorGuard(git: GitService) {
+  const vscode = require('vscode') as typeof import('vscode');
+  const checkEditors = () => {
+    if (vscode.workspace.textDocuments.some(doc => {
+      if (!doc.isDirty || doc.uri.scheme !== 'file') return false;
+      const path = relative(git.repository, doc.uri.fsPath);
+      return !isAbsolute(path) && path !== '..' && !path.startsWith('..' + sep);
+    })) throw new Error(t('Save unsaved files before undoing a Git action.'));
+  };
+  return checkEditors;
+}
+
+export type Refresh = () => void | Promise<void>;
+export type OfferUndo = (message: string, restore: (checkEditors: () => void) => Promise<unknown>) => void;
+
+export function undoNotification(git: GitService, refresh: Refresh): OfferUndo {
+  return (message, restore) => {
+    const vscode = require('vscode') as typeof import('vscode');
+    const undo = t('Undo');
+    void (async () => {
+      if (await vscode.window.showInformationMessage(message, undo) !== undo) return;
+      if (!vscode.workspace.isTrusted) throw new Error(t('Workspace trust required.'));
+      try { await restore(editorGuard(git)); }
+      finally { await refresh(); }
+    })().catch(error => vscode.window.showErrorMessage(String(error)));
+  };
+}
+
+export async function withHeadUndo(git: GitService, operation: 'reset' | 'merge' | 'rebase',
+  run: () => Promise<unknown>, offer: OfferUndo) {
+  const read = async (...args: string[]) => (await gitText(git.repository, args)).trimEnd();
+  const state = async () => ({ head: await git.revision('HEAD'), branch: await read('branch', '--show-current') });
+  const before = await state();
+  const mergeHeads = operation === 'merge'
+    ? (await readFile(resolve(git.repository, await git.gitDirectory(), 'MERGE_HEAD'), 'utf8')).trim().split(/\s+/) : [];
+  if (mergeHeads.some(hash => !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(hash))) throw new Error(t('Invalid merge head'));
+  await run();
+  const after = await state();
+  const message = operation === 'merge' ? t('Merge aborted. Undo restarts the merge without prior resolutions.')
+    : operation === 'rebase' ? t('Rebase aborted. Undo restores the previous HEAD only.')
+    : t('Hard reset completed. Undo restores committed changes only.');
+  offer(message, async checkEditors => {
+    await checkClean(git);
+    const current = await state();
+    if (current.head !== after.head || current.branch !== after.branch)
+      throw new Error(t('Repository changed. Retry Undo.'));
+    checkEditors();
+    if (operation === 'merge') {
+      if (before.head !== current.head || before.branch !== current.branch) throw new Error(t('Repository changed. Retry Undo.'));
+      try { await read('merge', '--no-commit', '--no-ff', ...mergeHeads); }
+      catch (error) {
+        // Git returns nonzero when the original conflicts recur.
+        if (!(await read('ls-files', '-u', '-z', '--'))) throw error;
+      }
+    } else if (operation === 'rebase' && !before.branch) {
+      await read('checkout', '--no-overwrite-ignore', '--detach', before.head, '--');
+    } else {
+      if (before.branch !== current.branch) throw new Error(t('Repository changed. Retry Undo.'));
+      await read('reset', '--keep', before.head);
+    }
+  });
+}
+
+export async function resolveWithUndo(git: GitService, operation: Parameters<GitService['resolveOperation']>[0],
+  action: Parameters<GitService['resolveOperation']>[1], refresh: Refresh) {
+  const run = () => git.resolveOperation(operation, action);
+  if (action === 'abort' && (operation === 'merge' || operation === 'rebase'))
+    return withHeadUndo(git, operation, run, undoNotification(git, refresh));
+  await run();
 }

@@ -2,6 +2,12 @@ import type { Ref } from './gitService';
 import type * as vscode from 'vscode';
 import { isRecord } from './validation';
 
+// A v2 SHA-1 pack index uses at least 28 bytes per object. Estimate size
+// from filesystem metadata so the first page never waits for a history walk.
+export function largePackedHistory(indexBytes: number) {
+  return indexBytes >= 28 * 100000;
+}
+
 const columns = ['graph', 'repo', 'subject', 'author', 'date', 'hash'];
 export function graphColumns(value: unknown, unified = false) {
   const valid = Array.isArray(value) ? [...new Set(value.filter((key): key is string => columns.includes(key)))] : [];

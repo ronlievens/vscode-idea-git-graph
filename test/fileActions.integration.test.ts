@@ -61,6 +61,7 @@ test('view actions use the correct revisions, local URI, and reject invalid sele
   assert.equal(revision(f.commands[0][1]), f.base);
   assert.equal(revision(f.commands[0][2]), f.hash);
   await f.actions.run(f.request('diffNewTab'));
+  assert.equal(f.commands[1][0], 'vscode.diff');
   assert.deepEqual(f.commands[1][4], { preview: false });
   await f.actions.run(f.request('diffLocal'));
   assert.equal(revision(f.commands[2][1]), f.hash);

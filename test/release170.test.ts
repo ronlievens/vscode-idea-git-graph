@@ -70,17 +70,19 @@ test('push panel previews files, rejects protected force and stale tips, then pu
   await writeFile(join(root, 'a'), 'content');
   git('add', 'a');
   git('commit', '-qm', 'one');
-  let receive!: (message: object) => Promise<void>, dispose!: () => void;
+  const listeners: ((message: object) => Promise<void>)[] = [];
+  const receive = (msg: object) => Promise.all(listeners.map(fn => fn(msg)));
+  const disposers: (() => void)[] = [];
   let refreshed = 0, disconnected = false;
   const sent: any[] = [];
   const errors: string[] = [];
   const panel = {
-    onDidDispose(fn: () => void) { dispose = fn; }, dispose() { dispose(); },
-    webview: { html: '', cspSource: 'test', postMessage(value: object) { sent.push(value); },
-      onDidReceiveMessage(fn: typeof receive) { receive = fn; return { dispose() { disconnected = true; } }; } }
+    onDidDispose(fn: () => void) { disposers.push(fn); }, dispose() { disposers.forEach(fn => fn()); },
+    webview: { html: '', asWebviewUri: String, cspSource: 'test', postMessage(value: object) { sent.push(value); },
+      onDidReceiveMessage(fn: typeof listeners[number]) { listeners.push(fn); return { dispose() { disconnected = true; } }; } }
   };
   const vscode = {
-    l10n: { t: (value: string) => value }, ViewColumn: { Active: 1 }, ProgressLocation: { Notification: 1 }, Uri: { file: (path: string) => path },
+    l10n: { t: (value: string) => value }, ViewColumn: { Active: 1 }, ProgressLocation: { Notification: 1 }, Uri: { file: (path: string) => path, joinPath: join },
     workspace: { isTrusted: true, getConfiguration: () => ({ get: () => ['release/*'] }) },
     window: { createWebviewPanel: () => panel, showErrorMessage: (text: string) => errors.push(text),
       withProgress: (_options: unknown, run: () => Promise<void>) => run() }
@@ -90,23 +92,28 @@ test('push panel previews files, rejects protected force and stale tips, then pu
   try {
     loader._load = (id: string, ...args: unknown[]) => id === 'vscode' ? vscode : original.call(loader, id, ...args);
     const { showPushDialog } = require('../src/pushDialog') as typeof import('../src/pushDialog');
+    require('../src/commandPreview').configurePreview('/extension');
     await showPushDialog(new GitService(root), async () => { refreshed++; });
   } finally { loader._load = original; }
   assert.doesNotThrow(() => new Function(panel.webview.html.split(/<script[^>]*>/)[1].split('</script>')[0]));
   await receive({ type: 'ready' });
   assert.equal(sent.at(-1).target, 'main');
   const preview = { type: 'preview', id: 1, remote: 'origin', target: 'release/topic' };
+  await receive({ ...preview, type: 'command', flags: ['allTags', 'noVerify'], sequence: 1 });
+  assert.equal(sent.at(-1).command, 'git push --tags --no-verify -- origin refs/heads/main:refs/heads/release/topic');
+  await receive({ ...preview, type: 'command', flags: [], sequence: 2 });
+  assert.equal(sent.at(-1).command, 'git push -- origin refs/heads/main:refs/heads/release/topic');
   await receive(preview);
   assert.equal(sent.at(-1).commits[0].subject, 'one');
   await receive({ type: 'files', id: 1, hash: git('rev-parse', 'HEAD') });
   assert.equal(sent.at(-1).files[0].path, 'a');
-  await receive({ type: 'push', id: 1, force: true });
+  await receive({ type: 'push', id: 1, flags: ['force'] });
   assert.match(errors.pop()!, /protected/);
   git('commit', '--allow-empty', '-qm', 'two');
-  await receive({ type: 'push', id: 1 });
+  await receive({ type: 'push', id: 1, flags: [] });
   assert.match(errors.pop()!, /tips changed/);
   await receive({ ...preview, id: 2 });
-  await receive({ type: 'push', id: 2, upstream: true });
+  await receive({ type: 'push', id: 2, flags: ['upstream'] });
   assert.deepEqual(errors, []);
   assert.equal(refreshed, 1);
   assert.ok(disconnected);

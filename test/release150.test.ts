@@ -26,14 +26,17 @@ test('branch pins persist per root, distinguish remote names and hide deleted re
   assert.deepEqual(pins.visible(refs), [renamed]);
 });
 
-test('tracking ignores synchronized, missing and gone upstreams', () => {
+test('tracking distinguishes synchronized, missing and gone upstreams', () => {
   assert.deepEqual(parseTracking('a\0origin/a\0[ahead 23, behind 1]\nb\0origin/b\0[behind 4]\nc\0\0\nd\0origin/d\0[gone]\ne\0origin/e\0'), [
-    { ref: 'a', upstream: 'origin/a', ahead: 23, behind: 1 },
-    { ref: 'b', upstream: 'origin/b', ahead: 0, behind: 4 }
+    { ref: 'a', upstream: 'origin/a', ahead: 23, behind: 1, gone: false },
+    { ref: 'b', upstream: 'origin/b', ahead: 0, behind: 4, gone: false },
+    { ref: 'c', upstream: null, ahead: 0, behind: 0, gone: false },
+    { ref: 'd', upstream: 'origin/d', ahead: 0, behind: 0, gone: true },
+    { ref: 'e', upstream: 'origin/e', ahead: 0, behind: 0, gone: false }
   ]);
 });
 
-test('rename, tracking, author enumeration and date-bounded multi-path history', async t => {
+test('rename, tracking and date-bounded multi-path history', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'idea-graph-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
@@ -57,8 +60,11 @@ test('rename, tracking, author enumeration and date-bounded multi-path history',
   await assert.rejects(service.renameBranch('topic', 'main', signal));
   await service.renameBranch('topic', 'new/topic', signal);
   assert.equal(git('branch', '--show-current'), 'new/topic');
-  assert.deepEqual(await service.branchTracking(signal), [{ ref: 'refs/heads/new/topic', upstream: 'main', ahead: 1, behind: 0 }]);
-  assert.equal((await service.authors(signal)).length, 5);
+  assert.deepEqual(await service.branchTracking(signal), [{ ref: 'refs/heads/new/topic', upstream: 'main', ahead: 1, behind: 0, gone: false }]);
+  assert.deepEqual(await service.branchTracking(signal, ['refs/heads/new']), []);
+  git('branch', '--track', 'feature/sub', 'main');
+  assert.deepEqual(await service.branchTracking(signal, ['refs/heads/feature']), []);
+  git('branch', '-D', 'feature/sub');
   const commits = await service.log({ all: true, paths: filterPaths('first, two words, last'),
     since: '2025-01-02T00:00:00Z', until: '2025-01-04T23:59:59Z' });
   assert.deepEqual(commits.map(commit => commit.subject), ['last', 'two words']);

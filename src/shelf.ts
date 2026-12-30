@@ -1,14 +1,27 @@
+import { parseHunks } from './hunks';
 import type { PartialFile } from './hunkChangelists';
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdtemp, readFile, readdir, rm, unlink } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { open, lstat, mkdtemp, readFile, readdir, rm, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { atomicWrite, ensureDirectory } from './changelists';
 import { changePaths, changeRows } from './changesPlus';
-import { gitText, runGit } from './gitProcess';
+import { GitError, gitText, runGit } from './gitProcess';
 import { GitService } from './gitService';
 import { t } from './l10n';
 import { isHash, isRepositoryPath } from './validation';
+
+interface Section { source: string; start: number; length: number }
+
+async function archive(path: string, sections: Section[], signal: AbortSignal) {
+  const output = await open(path, 'wx', 0o600);
+  try {
+    for (const { source, start, length } of sections)
+      for await (const chunk of createReadStream(source, { start, end: start + length - 1, signal }))
+        await output.writeFile(chunk);
+  } finally { await output.close(); }
+}
 
 interface ShelfFile {
   path: string;
@@ -33,6 +46,10 @@ export interface ShelfEntry {
 const invalid = () => new Error(t('Invalid shelf entry or file selection.'));
 const pathsOf = (file: ShelfFile) => file.oldPath ? [file.oldPath, file.path] : [file.path];
 const idPattern = /^[a-f0-9-]{36}$/;
+
+export function isShelfConflict(error: unknown) {
+  return error instanceof GitError && error.args.includes('-3');
+}
 
 export class Shelf {
   private constructor(private git: GitService, private dir: string) {}
@@ -118,27 +135,39 @@ export class Shelf {
   }
 
   // Pair the NUL-delimited names and patch sections from the same immutable trees.
-  private async diff(base: string, tree: string, paths: string[], signal: AbortSignal) {
-    const result = new Map<string, Buffer>();
-    const allowed = new Set(paths);
+  private async diff(folder: string, base: string, tree: string, paths: string[], signal: AbortSignal) {
+    const result = new Map<string, Section>();
     for (let i = 0; i < paths.length; i += 100) {
-      const args = ['diff', '--no-renames', '--no-ext-diff', '--no-textconv', '--no-color', '--src-prefix=a/', '--dst-prefix=b/'];
+      const args = ['-c', 'core.quotePath=false', 'diff', '--no-renames', '--no-ext-diff', '--no-textconv', '--no-color', '--src-prefix=a/', '--dst-prefix=b/'];
       const scope = [base, tree, '--', ...paths.slice(i, i + 100)];
-      const [names, patch] = await Promise.all([
-        gitText(this.git.repository, [...args, '--name-only', '-z', ...scope], { signal }),
-        runGit(this.git.repository, [...args, '--binary', '--full-index', ...scope], { signal })
-      ]);
-      let start = 0;
-      for (const name of names.split('\0').filter(Boolean)) {
-        if (!allowed.has(name) || patch.subarray(start, start + 11).toString() !== 'diff --git ') throw invalid();
-        const end = patch.indexOf('\ndiff --git ', start);
-        const next = end < 0 ? patch.length : end + 1;
-        result.set(name, patch.subarray(start, next));
-        start = next;
+      const names = (await gitText(this.git.repository, [...args, '--name-only', '-z', ...scope], { signal })).split('\0').filter(Boolean);
+      if (!names.length) continue;
+      const source = join(folder, randomUUID());
+      await runGit(this.git.repository, [...args, '--binary', '--full-index', '--output=' + source, ...scope], { signal });
+      // Keep just enough overlap to detect a section marker split across reads.
+      const marker = Buffer.from('\ndiff --git ');
+      let tail = Buffer.from('\n'), size = 0;
+      const offsets: number[] = [];
+      for await (const chunk of createReadStream(source, { signal })) {
+        const data = Buffer.concat([tail, chunk]);
+        for (let at = data.indexOf(marker); at >= 0; at = data.indexOf(marker, at + 1))
+          offsets.push(size - tail.length + at + 1);
+        size += chunk.length;
+        tail = data.subarray(1 - marker.length);
       }
-      if (start !== patch.length) throw invalid();
+      if (offsets.length !== names.length || offsets[0] !== 0) throw invalid();
+      offsets.push(size);
+      names.forEach((name, j) => {
+        if (!paths.slice(i, i + 100).includes(name)) throw invalid();
+        result.set(name, { source, start: offsets[j], length: offsets[j + 1] - offsets[j] });
+      });
     }
     return result;
+  }
+
+  async createAll(name: string, signal: AbortSignal) {
+    const paths = changeRows(await this.git.status(true, signal)).map(row => row.path);
+    return this.create(name, paths, signal);
   }
 
   async create(name: string, selected: string[], signal: AbortSignal, partial = new Map<string, PartialFile>()) {
@@ -165,12 +194,14 @@ export class Shelf {
       await gitText(root, ['add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul'],
         { input: paths.join('\0') + '\0', env, signal });
       const tree = (await gitText(root, ['write-tree'], { env, signal })).trim();
-      const [work, staged] = await Promise.all([this.diff(base, tree, paths, signal), this.diff(base, index, paths, signal)]);
+      const folder = join(env.GIT_INDEX_FILE!, '..');
+      const work = await this.diff(folder, base, tree, paths, signal);
+      const staged = await this.diff(folder, base, index, paths, signal);
       if (partial.size) {
         for (const file of partial.values()) for (const patch of file.reverse)
           await this.apply(Buffer.from(patch), ['--cached', '--reverse'], signal, env);
         const remaining = (await gitText(root, ['write-tree'], { env, signal })).trim();
-        const selected = await this.diff(remaining, tree, [...partial.keys()], signal);
+        const selected = await this.diff(folder, remaining, tree, [...partial.keys()], signal);
         for (const [path, file] of partial) {
           const patch = selected.get(path);
           if (!patch || staged.has(path) !== file.staged) throw invalid();
@@ -180,30 +211,46 @@ export class Shelf {
         await gitText(root, ['read-tree', tree], { env, signal });
       }
       const files: ShelfFile[] = [];
-      const working: Buffer[] = [], cached: Buffer[] = [];
+      const working: Section[] = [], cached: Section[] = [];
       for (const path of wanted) {
         const oldPath = renames.get(path);
         const names = oldPath ? [oldPath, path] : [path];
-        const collect = (map: Map<string, Buffer>) => Buffer.concat(names.map(key => map.get(key) ?? Buffer.alloc(0)));
+        const collect = (map: Map<string, Section>) => names.flatMap(key => map.get(key) ?? []);
         const patch = collect(work), stagedPatch = collect(staged);
-        if (!patch.length && !stagedPatch.length) throw invalid();
-        const header = (patch.length ? patch : stagedPatch).subarray(0, 8192).toString().split('\n')[1] ?? '';
+        const first = patch[0] ?? stagedPatch[0];
+        if (!first) throw invalid();
+        const handle = await open(first.source, 'r');
+        const bytes = Buffer.alloc(Math.min(first.length, 8192));
+        try { await handle.read(bytes, 0, bytes.length, first.start); }
+        finally { await handle.close(); }
+        const header = bytes.toString().split('\n')[1] ?? '';
+        const length = (parts: Section[]) => parts.reduce((sum, part) => sum + part.length, 0);
         const status = oldPath ? 'renamed' : header.startsWith('new file') ? 'added' : header.startsWith('deleted file') ? 'deleted' : 'modified';
-        files.push({ path, oldPath, status, ...(partial.has(path) && { partial: true }), work: patch.length, staged: stagedPatch.length });
-        working.push(patch);
-        cached.push(stagedPatch);
+        files.push({ path, oldPath, status, ...(partial.has(path) && { partial: true }), work: length(patch), staged: length(stagedPatch) });
+        working.push(...patch);
+        cached.push(...stagedPatch);
       }
       const entry = { id: randomUUID(), timestamp: Date.now(), name: name.trim(), baseCommitHash, branchName, files };
-      const patch = Buffer.concat(working), stagedPatch = Buffer.concat(cached);
-      await this.apply(patch, ['--reverse', '--check'], signal);
-      await this.apply(stagedPatch, ['--reverse', '--cached', '--check'], signal);
-      await this.write(entry, patch, stagedPatch);
+      const patch = this.path(entry.id, '.patch'), stagedPatch = this.path(entry.id, '.index.patch');
+      const reverse = async (check: boolean) => {
+        const flags = ['apply', '--whitespace=nowarn', '--reverse', ...(check ? ['--check'] : [])];
+        if (working.length) await runGit(root, [...flags, patch], { signal });
+        if (cached.length) await runGit(root, [...flags, '--cached', stagedPatch], { signal });
+      };
+      try {
+        await archive(patch, working, signal);
+        if (cached.length) await archive(stagedPatch, cached, signal);
+        await reverse(true);
+        await atomicWrite(this.path(entry.id), JSON.stringify(entry));
+      } catch (error) {
+        await Promise.all([patch, stagedPatch].map(file => rm(file, { force: true })));
+        throw error;
+      }
       if (await this.git.headHash(signal) !== baseCommitHash || await this.git.stagedTree() !== index)
         throw new Error(t('HEAD or the index changed. The shelf was kept.'));
       for (let i = 0; i < paths.length; i += 100)
         await gitText(root, ['diff', '--quiet', '--no-ext-diff', '--', ...paths.slice(i, i + 100)], { signal, env });
-      await this.apply(patch, ['--reverse'], signal);
-      await this.apply(stagedPatch, ['--reverse', '--cached'], signal);
+      await reverse(false);
       return entry;
     });
   }
@@ -258,22 +305,110 @@ export class Shelf {
     if (entry.files.some(file => file.staged)) await unlink(this.path(patchId, '.index.patch'));
   }
 
-  async unshelve(id: string, selected: string[] | undefined, remove: boolean, signal: AbortSignal, threeWay = false,
-    assign?: (paths: string[]) => Promise<void>) {
+  async hunkChoices(entry: ShelfEntry, path: string) {
+    const file = entry.files.find(item => item.path === path);
+    if (file?.status !== 'modified') return [];
+    const { work, staged } = await this.patches(entry, [path]);
+    try {
+      const choices = parseHunks(work.toString(), path).map((hunk, w) => ({ hunk, w, s: -1 }));
+      parseHunks(staged.toString(), path).forEach((hunk, s) => {
+        const same = choices.find(item => item.hunk.oldStart === hunk.oldStart &&
+          item.hunk.lines.join('\n') === hunk.lines.join('\n'));
+        if (same) same.s = s;
+        else choices.push({ hunk, w: -1, s });
+      });
+      return choices;
+    } catch { return []; } // Binary, mode changes and unsupported text stay whole.
+  }
+
+  async restoreHunks(entry: ShelfEntry, path: string, selected: number[], signal: AbortSignal) {
+    const current = await this.get(entry.id);
+    if (current.patchId !== entry.patchId) throw invalid();
+    const choices = await this.hunkChoices(current, path);
+    if (!selected.length || selected.some(i => !choices[i])) throw invalid();
+    if (new Set(selected).size === choices.length)
+      return this.unshelve(entry.id, [path], true, signal, false);
+    const { work, staged } = await this.patches(current);
+    const files = current.files.map(file => ({ ...file }));
+    const index = files.findIndex(file => file.path === path);
+    const split = async (archive: Buffer, side: 'work' | 'staged') => {
+      const start = files.slice(0, index).reduce((n, file) => n + file[side], 0);
+      const end = start + files[index][side];
+      const raw = archive.subarray(start, end).toString();
+      const hunks = parseHunks(raw, path);
+      const picked = new Set(selected.map(i => side === 'work' ? choices[i].w : choices[i].s));
+      const part = (take: boolean) => {
+        const body: string[] = [];
+        let offset = 0;
+        for (const [i, hunk] of hunks.entries()) {
+          if (picked.has(i) !== take) continue;
+          const removed = hunk.lines.filter(line => line[0] !== '+').length;
+          const added = hunk.lines.filter(line => line[0] !== '-').length;
+          const start = hunk.oldStart + offset + Number(!removed) - Number(!added);
+          body.push('@@ -' + hunk.oldStart + ',' + removed + ' +' + start + ',' + added + ' @@', ...hunk.lines);
+          offset += added - removed;
+        }
+        if (!body.length) return Buffer.alloc(0);
+        return Buffer.from([...raw.split('\n', 4).slice(2), ...body, ''].join('\n'));
+      };
+      const rest = part(false);
+      // Rebuild blob IDs and offsets against the original base for future previews and merges.
+      const residual = !rest.length ? rest : await this.temporary(current.baseCommitHash, signal, async env => {
+        const match = /^index ([a-f0-9]+)\.\.[a-f0-9]+ (100644|100755)$/m.exec(raw);
+        if (!match || !isHash(match[1])) throw invalid();
+        const root = this.git.repository;
+        await gitText(root, ['update-index', '--add', '--cacheinfo', match[2], match[1], path], { env, signal });
+        const base = (await gitText(root, ['write-tree'], { env, signal })).trim();
+        await this.apply(rest, ['--cached'], signal, env);
+        return runGit(root, ['-c', 'core.quotePath=false', 'diff', '--cached', '--full-index', '--no-ext-diff', '--no-textconv',
+          '--no-color', '--src-prefix=a/', '--dst-prefix=b/', base, '--', path], { env, signal, maxBytes: Buffer.byteLength(raw) * 4 + 8192,
+            onTruncate() { throw invalid(); } });
+      });
+      files[index][side] = residual.length;
+      return { apply: part(true), next: Buffer.concat([archive.subarray(0, start), residual, archive.subarray(end)]) };
+    };
+    const w = await split(work, 'work'), s = await split(staged, 'staged');
+    await this.apply(w.apply, ['--check'], signal);
+    await this.apply(s.apply, ['--check', '--cached'], signal);
+    await this.apply(w.apply, [], signal);
+    await this.apply(s.apply, ['--cached'], signal);
+    await this.write({ ...current, files, patchId: randomUUID() }, w.next, s.next);
+    await unlink(this.path(current.patchId ?? current.id, '.patch'));
+    if (staged.length) await unlink(this.path(current.patchId ?? current.id, '.index.patch'));
+    return false;
+  }
+
+  async unshelve(id: string, selected: string[] | undefined, remove: boolean, signal: AbortSignal, threeWay?: boolean,
+    assign?: (paths: string[]) => Promise<void>, beforeRetry?: () => Promise<void>) {
     const entry = await this.get(id);
     const { files, work, staged } = await this.patches(entry, selected);
     signal.throwIfAborted();
+    if (!threeWay) {
+      // Only preflight failures are safe to retry. Neither side has been written yet.
+      try {
+        await this.apply(work, ['--check'], signal, { LC_ALL: 'C' });
+        await this.apply(staged, ['--check', '--cached'], signal, { LC_ALL: 'C' });
+      } catch (error) {
+        if (threeWay === false || !(error instanceof GitError) || !/patch (failed:|does not apply)|already exists in working directory/.test(error.stderr)) throw error;
+        signal.throwIfAborted();
+        await beforeRetry?.();
+        threeWay = true;
+      }
+    }
     if (threeWay) {
       if (!work.length || files.some(file => file.staged && !file.work)) throw invalid();
-      await this.apply(work, ['--3way'], signal);
+      // A gitlink points at a commit, never a blob for a text merge.
+      // Inspect only patch headers and keep the original bytes (including CRLF).
+      if (/^(?:index [a-f0-9]+\.\.[a-f0-9]+ 160000|(?:new file|deleted file|old|new) mode 160000)$/m.test(work.toString('latin1')))
+        throw invalid();
+      await this.apply(work, ['-3'], signal);
     } else {
-      await this.apply(work, ['--check'], signal);
-      await this.apply(staged, ['--check', '--cached'], signal);
       await this.apply(work, [], signal);
       await this.apply(staged, ['--cached'], signal);
     }
     await assign?.(files.flatMap(file => file.oldPath ? [file.oldPath, file.path] : [file.path]));
-    if (remove) await this.remove(id, selected);
+    if (remove && !threeWay) await this.remove(id, selected);
+    return !!threeWay;
   }
 
   async preview(entry: ShelfEntry, file: ShelfFile, signal: AbortSignal) {

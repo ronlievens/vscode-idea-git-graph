@@ -3,8 +3,7 @@ import * as vscode from 'vscode';
 import { runCommitActionWorkflow } from './commitActions';
 import { GitService } from './gitService';
 import { t } from './l10n';
-import { isAbsolute, relative, sep } from 'node:path';
-import { planUndo, restoreUndo } from './reflogUndo';
+import { editorGuard, planUndo, restoreUndo } from './reflogUndo';
 
 const requests = new Map<string, AbortController>();
 
@@ -73,20 +72,14 @@ export async function showReflog(git: GitService, refresh: () => Promise<void>,
   // Use the captured hash even if the reflog shifts while the picker is open.
   try {
     if (action === 'reset' || action === 'cherryPick') {
-      await runCommitActionWorkflow(git.repository, action, pick.item.hash, ['soft', 'mixed', 'hard']);
-    } else await smartCheckout(vscode.window, git, () => git.checkoutRecovery(pick.item.hash, name), refresh);
+      await runCommitActionWorkflow(git.repository, action, pick.item.hash, ['soft', 'mixed', 'hard'], refresh);
+    } else await smartCheckout(vscode.window, git, force => git.checkoutRecovery(pick.item.hash, name, force), refresh, name ?? pick.item.hash);
   } finally { await refresh(); }
 }
 
 
 export async function undoLastAction(git: GitService, refresh: () => Promise<void>) {
-  const checkEditors = () => {
-    if (vscode.workspace.textDocuments.some(doc => {
-      if (!doc.isDirty || doc.uri.scheme !== 'file') return false;
-      const path = relative(git.repository, doc.uri.fsPath);
-      return !isAbsolute(path) && path !== '..' && !path.startsWith('..' + sep);
-    })) throw new Error(t('Save unsaved files before undoing a Git action.'));
-  };
+  const checkEditors = editorGuard(git);
   checkEditors();
   const request = new AbortController();
   const undo = t('Undo Last Git Action');

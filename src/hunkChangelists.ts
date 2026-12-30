@@ -77,8 +77,8 @@ export class HunkChangelists {
     for (const path of paths) {
       const entry = this.entries.get(path);
       if (!entry) continue;
-      const staged = !!(await gitText(root, ['diff', '--cached', '--name-only', '--', path], { signal }));
-      if (staged && await gitText(root, ['diff', '--name-only', '--', path], { signal }))
+      const staged = !!(await gitText(root, ['diff', '--cached', '--name-only', '-z', '--', path], { signal }));
+      if (staged && await gitText(root, ['diff', '--name-only', '-z', '--', path], { signal }))
         throw new Error(t('Unstage all changes in {0} before splitting this file.', path));
       const { raw, hunks } = await readPatch(root, path, staged, signal);
       const { groups, review } = this.inspect(path, hunks, owner(path));

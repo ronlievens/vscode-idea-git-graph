@@ -49,6 +49,13 @@ test('filtered cursor pages merge in date order with independent branch and path
   assert.deepEqual((await log.page(10, false, signal)).commits.map(row => row.hash), ['0:' + a.head]);
   log.reset({ text: b.head.slice(0, 10) });
   assert.deepEqual((await log.page(10, false, signal)).commits.map(row => row.hash), ['1:' + b.head]);
+  for (const regex of [false, true]) {
+    log.reset({ text: 'token', regex, roots: [
+      { enabled: true, branch: 'refs/heads/main refs/heads/feature' }, { enabled: false }
+    ] });
+    assert.deepEqual((await log.page(10, false, signal)).commits.map(row => row.subject),
+      ['change 7', 'change 5', 'change 3', 'change 1']);
+  }
   log.reset({ author: 'Bob' });
   assert.equal((await log.page(5, false, signal)).commits.length, 0);
   assert.deepEqual(errors, []);

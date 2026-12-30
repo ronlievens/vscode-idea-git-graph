@@ -80,9 +80,3 @@ export function todoScanner(hit: (file: string, hunk: string, line: string) => v
     return false;
   };
 }
-
-export function addedTodos(diff: string): string[] {
-  const hits: string[] = [];
-  todoScanner((_, __, line) => hits.push(line.slice(1).trim()))(diff + '\n');
-  return hits;
-}

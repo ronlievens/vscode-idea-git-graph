@@ -11,7 +11,22 @@ export interface ChangeRow {
   staged: boolean;
 }
 
-const pathOrder = new Intl.Collator(undefined, { sensitivity: 'base' });
+export const changeSortModes = ['Path', 'Name', 'Status'] as const;
+export type ChangeSort = typeof changeSortModes[number];
+const pathOrder = new Intl.Collator('en', { sensitivity: 'base' });
+function compareText(a: string, b: string) {
+  return pathOrder.compare(a, b) || (a < b ? -1 : a > b ? 1 : 0);
+}
+
+export function sortedChanges(rows: ChangeRow[], mode: ChangeSort, tree: boolean) {
+  const priority = 'UMADR?';
+  return [...rows].sort((a, b) => {
+    const status = mode === 'Status' ? priority.indexOf(a.status) - priority.indexOf(b.status) : 0;
+    const name = mode === 'Name' ? compareText(a.path.slice(a.path.lastIndexOf('/') + 1), b.path.slice(b.path.lastIndexOf('/') + 1)) : 0;
+    return status || name || (tree ? compareChangePaths(a, b) : compareText(a.path, b.path)) || Number(b.staged) - Number(a.staged);
+  });
+}
+
 export function compareChangePaths(a: ChangeRow, b: ChangeRow) {
   const left = a.path.split('/');
   const right = b.path.split('/');
@@ -19,7 +34,7 @@ export function compareChangePaths(a: ChangeRow, b: ChangeRow) {
     const leftDir = i < left.length - 1;
     const rightDir = i < right.length - 1;
     if (leftDir !== rightDir) return leftDir ? -1 : 1;
-    const order = pathOrder.compare(left[i], right[i]);
+    const order = compareText(left[i], right[i]);
     if (order) return order;
   }
   return 0;
@@ -82,4 +97,18 @@ export function repositoryRows(repo: GitRepository): ChangeRow[] {
   for (const change of untrackedChanges ?? []) add(change, false, '?');
   for (const change of mergeChanges) add(change, false, 'U');
   return rows;
+}
+
+export function selectedChanges(rows: ChangeRow[], paths: unknown[], staged: Set<unknown>): ChangeRow[] {
+  const byPath = new Map<string, ChangeRow>();
+  for (const row of rows) {
+    if (row.staged === staged.has(row.path)) byPath.set(row.path, row);
+  }
+  const selected: ChangeRow[] = [];
+  for (const path of new Set(paths)) {
+    const row = typeof path === 'string' && byPath.get(path);
+    if (!row) return [];
+    selected.push(row);
+  }
+  return selected;
 }

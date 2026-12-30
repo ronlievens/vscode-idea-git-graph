@@ -6,7 +6,7 @@ import { gitText } from './gitProcess';
 import { t } from './l10n';
 import { pushArguments, pushTips } from './push';
 import { isProtectedBranch, isWebviewMessage } from './validation';
-import { webviewSecurity } from './webviewSecurity';
+import { previewAssets, previewOptions, attachPreview } from './commandPreview';
 
 export async function confirmForcePush(uri: vscode.Uri, source: string, remote: string, target: string) {
   const config = vscode.workspace.getConfiguration('git', uri);
@@ -24,10 +24,16 @@ export async function showPushDialog(git: GitService, refresh: () => Promise<voi
   const [names, dest] = await Promise.all([git.remoteNames(), git.pushDestination(undefined, source)]);
   if (!names.length) throw new Error(t('Configure a remote before pushing.'));
   const upstream = dest && names.includes(dest.remote) && dest.ref.startsWith('refs/heads/') ? dest : undefined;
+  const version = await gitText(git.repository, ['--version']);
   const panel = vscode.window.createWebviewPanel('ideaGitGraph.push', t('Push...'), vscode.ViewColumn.Active,
-    { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [] });
+    previewOptions());
   const view = panel.webview;
-  const { nonce, meta } = webviewSecurity(view);
+  const { nonce, meta, footer } = previewAssets(view);
+  const build = (flags: string[], remote: string, target: string) => pushArguments({
+    source, remote, target, upstream: flags.includes('upstream'), tags: flags.includes('tags'),
+    allTags: flags.includes('allTags'), noVerify: flags.includes('noVerify'), force: flags.includes('force')
+  }, version);
+  attachPreview(panel, build);
   const root = git.repository;
   let request = new AbortController(), detail = new AbortController();
   let pushing = false, disposed = false;
@@ -98,14 +104,15 @@ export async function showPushDialog(git: GitService, refresh: () => Promise<voi
       if (msg.type !== 'push') return;
       pushing = true;
       const { remote, target } = current;
-      const force = msg.force === true;
+      if (!Array.isArray(msg.flags)) return;
+      const flags = msg.flags;
+      const force = flags.includes('force');
       if (force && !await confirmForcePush(vscode.Uri.file(root), source, remote, target)) return;
       await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: t('Push...') }, async () => {
-        const version = force ? await gitText(root, ['--version'], { signal }) : '';
         const tips = await pushTips(root, remote, source, target, signal);
         if (tips.revision !== current.revision || tips.exclude !== current.exclude || !(await git.remoteNames(signal)).includes(remote))
           throw new Error(t('Branch tips changed. Refresh the preview.'));
-        const args = pushArguments({ source, target, remote, force, tags: msg.tags === true, upstream: msg.upstream === true }, version);
+        const args = build(flags, remote, target);
         try { await gitText(root, args, { signal }); }
         finally { await refresh(); }
       });
@@ -124,6 +131,7 @@ export async function showPushDialog(git: GitService, refresh: () => Promise<voi
   });
   const labels = JSON.stringify({
     remote: t('Target remote'), target: t('Target branch'), refresh: t('Refresh preview'), push: t('Push'),
+    allTags: t('Push all tags (--tags)'), noVerify: t('Skip pre-push hook (--no-verify)'),
     tags: t('Push reachable annotated tags (--follow-tags)'), force: t('Force with lease'), upstream: t('Set upstream'),
     loading: t('Loading…'), more: t('Show more'), files: t('Changed files'), outgoing: t('Outgoing commits'),
     existing: t('Compared with the local remote-tracking ref. Fetch to update it.'),
@@ -155,6 +163,7 @@ export async function showPushDialog(git: GitService, refresh: () => Promise<voi
   <main><section><h3 id="outgoing"></h3><div id="list"></div><button id="more" hidden></button></section>
   <section><h3 id="files"></h3><div id="paths"></div></section></main>
   <footer><label><input id="upstream" type="checkbox"></label><label><input id="tags" type="checkbox"></label>
+  <label><input id="allTags" type="checkbox"></label><label><input id="noVerify" type="checkbox"></label>
   <label><input id="force" type="checkbox"></label><button id="push" disabled></button></footer>
   <script nonce="${nonce}">
   const api=acquireVsCodeApi(), labels=${labels}, get=id=>document.getElementById(id);
@@ -162,9 +171,13 @@ export async function showPushDialog(git: GitService, refresh: () => Promise<voi
   let id=0, timer, selected, active;
   for(const key of ['push','refresh','outgoing','files','more']) get(key).textContent=labels[key];
   for(const key of ['remote','target']) get(key).setAttribute('aria-label',labels[key]);
-  for(const key of ['force','tags','upstream']) get(key).parentNode.append(labels[key]);
+  for(const key of ['force','tags','upstream','allTags','noVerify']) get(key).parentNode.append(labels[key]);
+  for(const key of ['tags','allTags']) get(key).oninput=()=>{
+    if(get(key).checked) get(key==='tags'?'allTags':'tags').checked=false;
+  };
   const send=type=>api.postMessage({type,id,remote:remote.value,target:target.value,limit:Math.ceil(innerHeight/24)});
   function preview() {
+    document.dispatchEvent(new Event('preview'));
     clearTimeout(timer);
     send('cancel'); id++;
     list.replaceChildren(); paths.replaceChildren(); selected=active=undefined;
@@ -177,7 +190,7 @@ export async function showPushDialog(git: GitService, refresh: () => Promise<voi
   get('push').onclick=()=>{
     get('controls').disabled=get('push').disabled=true;
     for(const input of document.querySelectorAll('footer input,#more')) input.disabled=true;
-    api.postMessage({type:'push',id,force:get('force').checked,tags:get('tags').checked,upstream:get('upstream').checked});
+    api.postMessage({type:'push',id,flags:Array.from(document.querySelectorAll('footer input:checked'),input=>input.id)});
   };
   window.addEventListener('message',({data})=>{
     if(data.type==='init'){
@@ -220,6 +233,5 @@ export async function showPushDialog(git: GitService, refresh: () => Promise<voi
     }
     get('more').hidden=!data.more; get('push').disabled=false;
   });
-  send('ready');
-  </script></body></html>`;
+  </script>${footer}<script nonce="${nonce}">send('ready');</script></body></html>`;
 }

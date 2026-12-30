@@ -9,6 +9,8 @@ class Node {
     this.classList = { contains: (name) => this.className.split(' ').includes(name), add: (name) => { this.className += ' ' + name; }, remove: name => { this.className = this.className.split(' ').filter(value => value !== name).join(' '); } };
     this.events = {};
   }
+  click() { this.events.click(); }
+  removeAttribute(key) { delete this.attributes[key]; }
   append(...nodes) { this.children.push(...nodes); }
   prepend(...nodes) { this.children.unshift(...nodes); }
   get firstChild() { return this.children[0]; }
@@ -21,16 +23,31 @@ class Node {
 function setup(timers = { setTimeout, clearTimeout }, Element = Node) {
   const body = new Element('body');
   const document = { body, createElement: (tag) => new Element(tag), createElementNS: (_, tag) => new Element(tag), createDocumentFragment: () => new Element('fragment'), createTextNode: (text) => Object.assign(new Element('#text'), { textContent: text }) };
-  const window = { addEventListener: (name, callback) => { window[name] = callback; } };
+  const window = { addEventListener(name, callback, capture) {
+    const old = window[name];
+    window[name] = !old ? callback : event => {
+      if (capture) callback(event);
+      old(event);
+      if (!capture) callback(event);
+    };
+  } };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../media/collapseRows.js'), 'utf8'), { window });
   const messages = [];
+  let lastRequest = 0;
+  let savedState;
+  const getState = () => savedState;
+  const setState = value => savedState = value;
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../media/activity.js'), 'utf8'), { window });
-  require('../out/src/search/queryParser');
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../media/main.js'), 'utf8'), { GraphQuery, document, window, acquireVsCodeApi: () => ({ postMessage(message) { messages.push(message); } }), ResizeObserver: class { observe() {} }, Intl, Date, ...timers });
+  require('../out/src/queryParser');
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../out/webview/main.js'), 'utf8'), { GraphQuery, document, window, acquireVsCodeApi: () => ({ getState, setState, postMessage({ requestId, ...message }) {
+    if (!Number.isSafeInteger(requestId) || requestId <= lastRequest) throw new Error('Non-monotonic graph request');
+    lastRequest = requestId;
+    messages.push(message);
+  } }), ResizeObserver: class { observe() {} }, Intl, Date, ...timers });
   const send = (data) => window.message({ data });
   const all = (node = body) => [node, ...node.children.flatMap(all)];
   const byClass = (name) => all().find((node) => node.className.split(' ').includes(name));
-  return { send, byClass, all, messages, window, body, document };
+  return { send, byClass, all, messages, window, body, document, getState, setState };
 }
 
 

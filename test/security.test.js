@@ -30,7 +30,7 @@ test('issue links stay on http(s) and markup stays text', () => {
 });
 
 test('webview scripts use no HTML string sinks', () => {
-  for (const name of readdirSync('media').filter(name => name.endsWith('.js')))
+  for (const name of readdirSync('media', { recursive: true }).filter(name => name.endsWith('.js')))
     assert.doesNotMatch(readFileSync('media/' + name, 'utf8'), /innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\(/);
 });
 
@@ -55,7 +55,7 @@ test('webview paint stays theme-driven, including high-contrast lanes and badges
 });
 
 test('webview theme fallbacks end in usable VS Code tokens', () => {
-  for (const file of ['media/style.css', 'media/main.js', 'src/commitViewHtml.ts', 'src/webviewSecurity.ts']) {
+  for (const file of ['media/style.css', 'out/webview/main.js', 'src/commitViewHtml.ts', 'src/webviewSecurity.ts']) {
     const source = readFileSync(file, 'utf8');
     for (const match of source.matchAll(/var\(\s*--vscode-([\w-]+)\s*/g)) {
       const token = match[1];
@@ -75,7 +75,7 @@ test('webview theme fallbacks end in usable VS Code tokens', () => {
       if (vulnerable) {
         assert.match(tail, /^,\s*(?:var\(--vscode-[\w-]+,\s*)*var\(--vscode-(?:foreground|editor-foreground|focusBorder|textLink-foreground)\)\)*$/, label);
       } else if (!tail) {
-        assert.match(token, /^(foreground|editor-foreground|editor-background|font-family)$/, label);
+        assert.match(token, /^(foreground|editor-foreground|editor-background|font-family|editorSuggestWidget-(background|border|foreground|selectedBackground))$/, label);
       } else {
         assert.match(tail, /^,\s*(?:(?:var\(--vscode-[\w-]+,\s*)*var\(--(?:vscode-[\w-]+|border)\)\)*|sans-serif|monospace|13px)$/, label);
       }
@@ -87,11 +87,11 @@ test('option-like filenames remain literal Git operands', async () => {
   const { GitService } = require('../out/src/gitService');
   const service = new GitService(process.cwd());
   const calls = [];
-  service.run = async args => calls.push(args);
-  await service.stage(['--help', '-n']);
-  assert.deepStrictEqual(calls, [['add', '--', '--help', '-n']]);
+  service.run = async (args, input) => calls.push([args, input]);
+  await service.stageChanges(['--help', '-n'], true);
+  assert.deepStrictEqual(calls, [[['add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul'], '--help\0-n\0']]);
   await assert.rejects(service.checkoutRef('refs/heads/--help'));
-  await assert.rejects(service.stage(['C:/escape']));
+  await assert.rejects(service.stageChanges(['C:/escape'], true));
   assert.equal(calls.length, 1);
 });
 

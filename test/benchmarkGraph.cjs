@@ -43,15 +43,39 @@ async function benchmark() {
       }
       if (!child.stdin.write(data)) await once(child.stdin, 'drain');
     }
-    child.stdin.end();
+    child.stdin.end('commit refs/heads/files\ncommitter T <t@example.org> 1602000000 +0000\ndata 4\ntest\n' +
+      Array.from({length:10000}, (_,i) => 'M 100644 inline f' + String(i).padStart(5,'0') + '\ndata 1\nx\n').join('') + '\n');
     if ((await done)[0]) throw Error('fast-import failed');
     git('commit-graph', 'write', '--reachable');
     const service = new GitService(root), signal = new AbortController().signal;
+    const files = git('rev-parse', 'files').trim();
+    git('branch', '-D', 'files');
+    const fileCursor = new GitCursor();
+    const pageTimes = [];
+    const diffStart = performance.now();
+    try {
+      for (let offset = 0; offset < 10000; offset += limit) {
+        const start = performance.now();
+        const page = await service.diff(files, undefined, { signal, patch:false, fileLimit:limit, page:{cursor:fileCursor, offset} });
+        pageTimes.push(performance.now() - start);
+        if (page.files.length !== limit || !!page.more !== (offset + limit < 10000) ||
+            page.files.some((f,i) => f.path !== 'f' + String(offset+i).padStart(5,'0'))) throw Error('Diff gap at ' + offset);
+      }
+    } finally { fileCursor.dispose(); }
+    const diffMs = performance.now() - diffStart;
+    if (diffMs > 5000) throw Error('Slow diff pagination ' + diffMs);
     const tip = git('rev-parse', 'HEAD').trim();
     execFileSync('git', ['update-ref', '--stdin'], { cwd: root,
-      input: Array.from({length: 20000}, (_,i) => 'create refs/remotes/origin/b' + i + ' ' + tip + '\n').join('') });
+      input: Array.from({length: 50000}, (_,i) => 'create refs/remotes/origin/b' + i + ' ' + tip + '\n').join('') });
     const startRefs = performance.now();
-    const refs = await service.refs(signal);
+    const { refs, byHash } = await service.indexedRefs(signal);
+    const lookup = performance.now();
+    for (let i = 0; i < 100000; i++) {
+      if (!(byHash.get(tip)?.length >= 50000) || byHash.has(String(i))) throw Error('Ref index mismatch');
+    }
+    const lookupMs = performance.now() - lookup;
+    console.log({diffMs, maxDiffPageMs: Math.max(...pageTimes), lookupMs});
+    if (lookupMs > 250) throw Error('Slow ref lookup');
     console.log({ refs: refs.length, refsMs: performance.now() - startRefs });
     let active = [], times = [], max = 0;
     for (let skip = 0; skip < size; skip += limit) {
@@ -63,11 +87,13 @@ async function benchmark() {
       await window.trim(active, signal);
       max = Math.max(max, active.length);
       times.push(performance.now() - start);
-      if (skip % 250000 === 0) {
+      if (times.length === 500 || skip + limit >= size) {
         global.gc?.();
         times.sort((a,b) => a - b);
         console.log({ skip, p95ms: times[Math.floor(times.length * .95)], max,
           heapMiB: Math.round(process.memoryUsage().heapUsed / 1048576) });
+        if (times[Math.floor(times.length * .95)] > 100 || process.memoryUsage().heapUsed > 256 * 1048576)
+          throw Error('Page latency or heap budget exceeded');
         times = [];
       }
     }

@@ -22,7 +22,7 @@ export function maskGit(value: string, env: NodeJS.ProcessEnv = process.env) {
     .replace(/(?:gh[pousr]_|github_pat_|glpat-|xox[baprs]-|sk-)[\w-]+|\beyJ[\w-]+\.[\w-]+\.[\w-]+/g, hidden);
 }
 
-function commandLine(args: string[], env: NodeJS.ProcessEnv) {
+export function commandLine(args: string[], env: NodeJS.ProcessEnv = { ...process.env }) {
   let hideNext = false;
   return ['git', ...args.map((arg, index) => {
     const hide = hideNext;
@@ -75,7 +75,7 @@ export class GitConsoleStore {
     this.extra.delete(id);
   }
 
-  start(root: string, args: string[], cancel: () => void, env = process.env) {
+  start(root: string, args: string[], cancel: () => void, env = process.env, started = performance.now()) {
     const id = ++this.sequence;
     const index = id % this.capacity;
     const old = this.slots[index];
@@ -96,7 +96,6 @@ export class GitConsoleStore {
     };
     this.slots[index] = entry;
     this.cancellations.set(id, cancel);
-    const started = performance.now();
     this.changed?.();
     return (code: number | null, stdout: string, stderr: string, cancelled = false, complete = false) => {
       if (this.get(id) !== entry || !this.cancellations.delete(id)) return;
@@ -130,14 +129,14 @@ export const gitConsole = new GitConsoleStore();
 
 // Capture independently of Git's parser, including streamed reads. Never record stdin.
 export function observeGit(child: ChildProcess, root: string, args: string[], cancel: () => void,
-  signal?: AbortSignal, env = process.env, complete = () => false) {
+  started: number, signal?: AbortSignal, env = process.env, complete = () => false) {
   let cancelled = false, stdout = '', stderr = '', error = '';
   const finish = gitConsole.start(root, args, () => {
     if (!cancelled && child.exitCode === null && child.signalCode === null) {
       cancelled = true;
       cancel();
     }
-  }, env);
+  }, env, started);
   child.stderr?.on('data', chunk => {
     if (stderr.length <= limit) stderr += chunk.toString().slice(0, limit + 1 - stderr.length);
   });

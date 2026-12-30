@@ -1,7 +1,9 @@
 import type * as vscode from 'vscode';
 import { randomUUID } from 'node:crypto';
 import { detectOperation, gitDirectory } from './gitOperation';
-import { gitText, GitError } from './gitProcess';
+import { localDirectory } from './changelists';
+import { Shelf, isShelfConflict } from './shelf';
+import { gitText, GitError, notifyConflicts } from './gitProcess';
 import { GitService } from './gitService';
 import { t } from './l10n';
 
@@ -16,9 +18,13 @@ export function sidebarRef(kind: unknown, target: unknown): string {
   }
 }
 
-export async function checkoutRef(window: typeof vscode.window, git: GitService, ref: string, refresh?: () => Promise<void>): Promise<void> {
+export async function checkoutRef(window: typeof vscode.window, git: GitService, ref: string, refresh?: () => Promise<void>) {
   const checkout = (target: string, name?: string) => smartCheckout(window, git,
-    () => name ? git.checkoutRef(target, name) : target.startsWith('refs/') ? git.checkoutRef(target) : git.action('checkout', target), refresh);
+    force => {
+      if (!target.startsWith('refs/')) return git.action('checkout', target, undefined, force);
+      if (force) return git.checkoutRef(target, name, true);
+      return name ? git.checkoutRef(target, name) : git.checkoutRef(target);
+    }, refresh, name ?? target.replace(/^refs\/[^/]+\//, ''));
   const remote = /^refs\/remotes\/([^/]+)\/(.+)$/.exec(ref);
   if (!remote) return checkout(ref);
 
@@ -40,7 +46,7 @@ export async function checkoutRef(window: typeof vscode.window, git: GitService,
       return undefined;
     }
   });
-  if (name) await checkout(ref, name);
+  if (name) return checkout(ref, name);
 }
 
 export async function commitCheckoutTarget(window: typeof vscode.window, git: GitService, hash: string) {
@@ -59,32 +65,67 @@ export async function commitCheckoutTarget(window: typeof vscode.window, git: Gi
   ]))?.target;
 }
 
-export async function smartCheckout(window: typeof vscode.window, git: GitService, checkout: () => Promise<void>,
-  refresh: () => Promise<void> = async () => {}) {
-  try { return await checkout(); }
+export async function smartCheckout(window: typeof vscode.window, git: GitService, checkout: (force?: boolean) => Promise<void>,
+  refresh: () => Promise<void> = async () => {}, target = 'HEAD') {
+  try { await checkout(); return true; }
   catch (error) {
-    if (!(error instanceof GitError) || !/would be overwritten by (checkout|switch)|would be removed by checkout/.test(error.stderr)) throw error;
+    if (!(error instanceof GitError) || !/would be (?:overwritten|removed) by (?:checkout|switch)/i.test(error.stderr)) throw error;
   }
-  await withSmartStash(window, git, checkout, false);
+  const directory = await gitDirectory(git);
+  const head = async () => (await gitText(git.repository, ['rev-parse', '--symbolic-full-name', 'HEAD'])) + await git.headHash();
+  const before = await head();
+  const smart = t('Smart Checkout'), force = t('Force Checkout');
+  const choice = await window.showWarningMessage(t('Local changes block checkout of {0}.', target), {
+    modal: true, detail: t('Smart Checkout shelves and restores changes, including untracked files. Force Checkout discards tracked changes and deletes obstructing untracked files.')
+  }, smart, force);
+  if (choice !== smart && choice !== force) return false;
+  if (await detectOperation(git, directory) || before !== await head())
+    throw new Error(t('HEAD changed or a Git operation is active. Finish it and retry.'));
+  if (choice === force) { await checkout(true); return true; }
+
+  const signal = new AbortController().signal;
+  const shelf = await Shelf.open(git, await localDirectory(git));
+  const entry = await shelf.createAll(t('Smart checkout before switching to {0}', target), signal);
+  const restore = async (rollback: boolean) => {
+    if ((rollback && before !== await head()) || await detectOperation(git, directory) || (await git.status()).length)
+      throw new Error(t('Repository changed. Restore changes manually from shelf “{0}” in Changes Plus → Shelf.', entry.name));
+    try {
+      const merged = await shelf.unshelve(entry.id, undefined, true, signal);
+      if (merged) void window.showInformationMessage(t('Three-way merge staged the result and kept shelf “{0}” in Changes Plus → Shelf.', entry.name));
+    } catch (error) {
+      if (isShelfConflict(error) && (await git.unmergedPaths()).length) await notifyConflicts(git.repository);
+      throw new Error(t('{0} Shelf “{1}” retained in Changes Plus → Shelf.', String(error), entry.name));
+    }
+  };
+  try {
+    if ((await git.status()).length || before !== await head() || await detectOperation(git, directory))
+      throw new Error(t('Repository changed after shelving. Shelf “{0}” retained in Changes Plus → Shelf.', entry.name));
+    try { await checkout(); }
+    catch (error) {
+      await restore(true);
+      throw error;
+    }
+    await restore(false);
+  } finally { await refresh(); }
+  return true;
 }
 
 export async function smartUpdate(window: typeof vscode.window, git: GitService, update: () => Promise<'autostash-conflict' | void>) {
   try { return await update(); }
   catch (error) {
     if (!(error instanceof GitError) || !/would be (?:overwritten|removed) by (?:merge|checkout|switch|rebase)|unstaged changes|index contains uncommitted changes|not uptodate/i.test(error.stderr)) throw error;
-    if (!await withSmartStash(window, git, update, true)) throw error;
+    if (!await withSmartStash(window, git, update)) throw error;
   }
 }
 
-async function withSmartStash(window: typeof vscode.window, git: GitService, retry: () => Promise<unknown>,
-  update: boolean) {
+async function withSmartStash(window: typeof vscode.window, git: GitService, retry: () => Promise<unknown>) {
   // stash internally uses pathspec magic to clean the saved untracked files.
   const run = (...args: string[]) => gitText(git.repository, args, { env: { LC_ALL: 'C', GIT_LITERAL_PATHSPECS: '0' } });
   const directory = await gitDirectory(git);
   const head = () => run('rev-parse', '--symbolic-full-name', 'HEAD').then(async ref => ref + await git.headHash());
   const before = await head();
-  const action = update ? t('Smart Update') : t('Smart Checkout');
-  if (await window.showWarningMessage(update ? t('Local changes block the update. Stash them, update and restore them?') : t('Local changes block checkout. Stash them, switch and restore them?'),
+  const action = t('Smart Update');
+  if (await window.showWarningMessage(t('Local changes block the update. Stash them, update and restore them?'),
     { modal: true, detail: t('Includes untracked files. Conflicts leave the stash available for recovery.') }, action) !== action) return false;
   if (await detectOperation(git, directory) || before !== await head())
     throw new Error(t('HEAD changed or a Git operation is active. Finish it and retry.'));

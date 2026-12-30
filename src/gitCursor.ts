@@ -1,37 +1,42 @@
 import { observeGit } from './gitConsoleStore';
-import { spawn } from 'node:child_process';
-import { resolveExecutable } from './executable';
-import { GitError, diffLimit, truncatedDiff } from './gitProcess';
+import { GitError, startGitStream, budgets, diffLimit, truncatedDiff } from './gitProcess';
 
-type Format = 'message' | 'hash' | 'commit' | 'range' | 'files';
+type Format = 'line' | 'message' | 'hash' | 'commit' | 'range' | 'files';
 
 /** Keep Git's own traversal frontier, including disconnected tips and merge ordering.
  * A suspended async iterator applies pipe backpressure between pages. */
 async function* records(root: string, args: string[], format: Format, signal: AbortSignal) {
-  const child = spawn(resolveExecutable('git'), args, {
-    cwd: root, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1', GIT_LITERAL_PATHSPECS: '1' }
-  });
+  const { child, abort: stop, started } = startGitStream(root, args, { allowUnbounded: true, signal });
   let stderr = '', failure: Error | undefined;
-  child.stderr.setEncoding('utf8').on('data', chunk => { stderr = (stderr + chunk).slice(-65536); });
+  child.stderr!.setEncoding('utf8').on('data', chunk => { stderr = (stderr + chunk).slice(-65536); });
   child.on('error', error => { failure = error; });
   const closed = new Promise<number | null>(resolve => child.once('close', resolve));
-  const stop = () => { child.kill(); };
-  const record = observeGit(child, root, args, stop, signal);
+  const record = observeGit(child, root, args, stop, started, signal);
   signal.addEventListener('abort', stop, { once: true });
-  const delimiter = format === 'hash' ? '\n' : '\0';
-  let width = format === 'hash' ? 1 : format === 'message' ? 7 : 6;
+  const delimiter = format === 'hash' || format === 'line' ? '\n' : '\0';
+  let width = delimiter === '\n' ? 1 : format === 'message' ? 7 : 6;
   let pending = '', row = '', fields = 0, clipped = false;
+  function patch(text: string) {
+    if (clipped || Buffer.byteLength(text) <= diffLimit) return text;
+    clipped = true;
+    const data = Buffer.from(text);
+    let end = diffLimit;
+    while (end && (data[end] & 192) === 128) end--;
+    return data.toString('utf8', 0, end) + truncatedDiff;
+  }
   try {
-    for await (const chunk of child.stdout.setEncoding('utf8')) {
+    for await (const chunk of child.stdout!.setEncoding('utf8')) {
       signal.throwIfAborted();
       record(chunk);
-      const parts = (pending + chunk).split(delimiter);
+
+      if (clipped && !chunk.includes(delimiter)) continue;
+      const parts = (pending + (clipped ? chunk.slice(chunk.indexOf(delimiter)) : chunk)).split(delimiter);
       pending = parts.pop()!;
       for (const part of parts) {
         if (format === 'range' && fields === 0 && !row) { row = '\0'; continue; }
         if (format === 'files' && fields === 0) width = /(?:^| )[RC]\d*$/.test(part.trimStart()) ? 3 : 2;
-        row += part + delimiter;
+        row += (format === 'range' && fields === 5 ? patch(part) : part) + delimiter;
+        if (Buffer.byteLength(row) > budgets.metadata) throw new GitError(args, null, 'Git record too large');
         if (++fields === width) {
           yield row;
           row = format === 'range' ? '\0' : '';
@@ -39,10 +44,8 @@ async function* records(root: string, args: string[], format: Format, signal: Ab
           clipped = false;
         }
       }
-      if (format === 'range' && fields === 5 && (clipped || pending.length > diffLimit)) {
-        pending = pending.slice(0, diffLimit) + truncatedDiff;
-        clipped = true;
-      }
+      if (format === 'range' && fields === 5) pending = patch(pending);
+      if (Buffer.byteLength(pending) > budgets.metadata) throw new GitError(args, null, 'Git field too large');
     }
     const code = await closed;
     signal.throwIfAborted();
@@ -56,17 +59,18 @@ async function* records(root: string, args: string[], format: Format, signal: Ab
 }
 
 export class GitCursor {
-  private walk?: { key: string; abort: AbortController; iterator: AsyncGenerator<string>; start: number; rows: string[]; busy: boolean };
+  private walk?: { key: string; abort: AbortController; iterator: AsyncGenerator<string>; start: number; rows: string[]; busy: boolean; detach?: () => void };
   dispose() {
     const walk = this.walk;
     this.walk = undefined;
+    walk?.detach?.();
     walk?.abort.abort();
     void walk?.iterator.return(undefined).catch(() => {});
   }
 
-  async read(root: string, args: string[], format: Format, offset: number, count: number, signal?: AbortSignal) {
+  async read(root: string, args: string[], format: Format, offset: number, count: number, signal?: AbortSignal, match?: (row: string) => boolean, filterKey?: string) {
     signal?.throwIfAborted();
-    const key = JSON.stringify([root, args, format]);
+    const key = JSON.stringify([root, args, format, filterKey]);
     let walk = this.walk;
     if (!walk || walk.busy || walk.key !== key || !offset || offset < walk.start) {
       this.dispose();
@@ -74,6 +78,8 @@ export class GitCursor {
       walk = this.walk = { key, abort, iterator: records(root, args, format, abort.signal), start: 0, rows: [], busy: false };
     }
     const cancel = () => { if (this.walk === walk) this.dispose(); };
+    walk.detach?.();
+    walk.detach = () => signal?.removeEventListener('abort', cancel);
     signal?.addEventListener('abort', cancel, { once: true });
     walk.busy = true;
     try {
@@ -90,12 +96,13 @@ export class GitCursor {
         }
         const item = await walk.iterator.next();
         walk.abort.signal.throwIfAborted();
-        if (item.done) break;
+        if (item.done) { walk.detach(); break; }
+        if (match && !match(item.value)) continue;
         if (walk.start < offset) { walk.start++; continue; }
         walk.rows.push(item.value);
       }
       return walk.rows.slice(0, take);
     } catch (error) { cancel(); throw error; }
-    finally { walk.busy = false; signal?.removeEventListener('abort', cancel); }
+    finally { walk.busy = false; }
   }
 }

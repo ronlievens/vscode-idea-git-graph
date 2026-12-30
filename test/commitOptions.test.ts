@@ -5,7 +5,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { Memento } from 'vscode';
-import { addedTodos, commitArguments, CommitDraft, defaults } from '../src/commitOptions';
+import { todoScanner, commitArguments, CommitDraft, defaults } from '../src/commitOptions';
 import { GitService, parseSignature } from '../src/gitService';
 
 test('SCM contributes Changes Plus without a built-in input toggle', () => {
@@ -48,11 +48,14 @@ test('commit CLI flags keep author as one argument and read the message from std
 });
 
 test('TODO detection only counts added lines inside hunks, including lines beginning with ++', () => {
-  assert.deepEqual(addedTodos([
+  const hits: string[] = [];
+  const scan = todoScanner((_, __, line) => hits.push(line.slice(1).trim()));
+  scan([
     'diff --git a/TODO b/TODO','--- a/TODO','+++ b/TODO','@@ -1,2 +1,4 @@ TODO',
     ' TODO unchanged','-FIXME removed','+// todo: new','+++FIXME','+TODOS',
     'diff --git a/FIXME b/FIXME','+++ b/FIXME','@@ -0,0 +1 @@','+FIXME later'
-  ].join('\n')), ['// todo: new','++FIXME','FIXME later']);
+  ].join('\n') + '\n');
+  assert.deepEqual(hits, ['// todo: new','++FIXME','FIXME later']);
 });
 
 test('literal staging paths, history, author, amend and upstream pushes use a real index', async ctx => {
@@ -74,7 +77,9 @@ test('literal staging paths, history, author, amend and upstream pushes use a re
   await writeFile(join(cwd, name),'TODO added\n');
   await git.stageChanges([name, 'unrelated'], false);
   assert.deepEqual(await git.stagedFiles(), [name]);
-  assert.deepEqual(addedTodos(await git.stagedPatch()), ['TODO added']);
+  const todos = await git.stagedTodos();
+  assert.equal(todos.count, 1);
+  assert.ok(todos.preview.includes('+TODO added'));
   await git.commitIndex('amended', { ...defaults, amend:true, signoff:true, author:'Pat Doe <p@example.com>' });
   assert.equal(run('rev-list','--count','HEAD'), '1');
   assert.equal(run('log','-1','--format=%an'), 'Pat Doe');

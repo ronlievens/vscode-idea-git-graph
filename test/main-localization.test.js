@@ -7,14 +7,14 @@ test('initialization keeps controls in English regardless of locale or overrides
   assert.equal(byClass('search-input').placeholder, 'Search commits, hashes, or filters (author:, branch:, is:no-merges)…');
   send({ type: 'init', locale: 'nl-NL', translations: { 'Search commits': 'Zoeken!', 'Choose {name}': 'Selecteer {name}' } });
   assert.equal(byClass('search-input').placeholder, 'Search commits, hashes, or filters (author:, branch:, is:no-merges)…');
-  assert.equal(byClass('filter-picker').attributes['aria-label'], 'Choose Branch');
+  assert.equal(byClass('filter-picker'), undefined);
   assert.ok(!all().some((node) => node.textContent === 'HEAD (Current Branch)'));
   assert.ok(all().some((node) => node.textContent === 'No commits to display'));
   send({ type: 'init', locale: 'invalid_locale' });
   assert.equal(byClass('search-input').placeholder, 'Search commits, hashes, or filters (author:, branch:, is:no-merges)…');
 });
 
-test('search toggles and native filter controls send their selected values', () => {
+test('search toggles send their selected values and incoming filters restore the query', () => {
   const { send, all, messages } = setup();
   const toggles = all().filter(node => node.classList.contains('search-toggle'));
   toggles[0].events.click();
@@ -22,31 +22,87 @@ test('search toggles and native filter controls send their selected values', () 
   assert.equal(toggles[0].attributes['aria-pressed'], 'true');
   assert.equal(messages.at(-1).filters.regex, true);
   assert.equal(messages.at(-1).filters.caseSensitive, true);
-  const pickers = all().filter(node => node.classList.contains('filter-picker'));
-  pickers[0].events.click();
-  assert.equal(messages.at(-1).filter, 'branch');
   send({ type: 'state', state: { filters: { branch: 'feature/test' } } });
-  assert.equal(pickers[0].children[0].textContent, 'feature/test');
+  assert.equal(all().find(node => node.classList.contains('search-input')).value, 'branch:feature/test');
 });
 
-test('pending text filter is sent before opening a native filter picker', () => {
-  const pending = new Map();
-  let nextId = 0;
-  const { send, byClass, messages } = setup({
-    setTimeout: (callback) => { const id = ++nextId; pending.set(id, callback); return id; },
-    clearTimeout: (id) => pending.delete(id)
-  });
-  const search = byClass('search-input');
-  search.value = 'fix';
-  search.events.input();
-  byClass('filter-picker').events.click();
-  assert.equal(messages.at(-2).type, 'filter');
-  assert.equal(messages.at(-2).filters.text, 'fix');
-  assert.equal(messages.at(-1).type, 'pickFilter');
-  send({ type: 'state', state: { filters: { text: 'fix', branch: 'feature/test' } } });
-  for (const callback of pending.values()) callback();
-  assert.equal(messages.at(-1).type, 'pickFilter');
-  assert.equal(byClass('filter-picker').children[0].textContent, 'feature/test');
+test('focus opens prefixes and keyboard completion limits matching refs', () => {
+  const { send, byClass, messages } = setup({ setTimeout: () => 1, clearTimeout() {} });
+  const names = Array.from({ length: 40 }, (_, i) => 'release-' + i);
+  send({ type: 'init', refs: { local: ['main', ...names], tags: ['old', ...names] } });
+  const input = byClass('search-input');
+  const list = byClass('query-suggestions');
+  const key = key => input.events.keydown({ key, preventDefault() {} });
+  input.value = '';
+  input.events.focus();
+  assert.equal(list.hidden, false);
+  assert.equal(list.firstChild.textContent, 'author:');
+  input.value = 'br';
+  input.events.input();
+  key('Tab');
+  assert.equal(input.value, 'branch:');
+  assert.equal(list.children.length, 25);
+  key('ArrowDown');
+  key('Enter');
+  assert.equal(input.value, 'branch:main ');
+  input.value = 'ta';
+  input.events.input();
+  key('Tab');
+  assert.equal(input.value, 'tag:');
+  input.value += 'rel';
+  input.events.input();
+  assert.equal(list.children.length, 25);
+  key('ArrowUp');
+  key('Enter');
+  assert.equal(input.value, 'tag:release-24 ');
+  key('Enter');
+  assert.equal(messages.at(-1).filters.branch, 'refs/tags/release-24');
+});
+
+test('autocomplete wraps, accepts prefixes and quoted values, dismisses and submits', () => {
+  const { send, byClass, messages } = setup({ setTimeout: () => 1, clearTimeout() {} });
+  send({ type: 'state', state: { commits: [{ hash: 'ab12345', author: 'Ada Test', subject: 'Fix bug', parents: [] }] } });
+  const input = byClass('search-input');
+  const list = byClass('query-suggestions');
+  const key = key => input.events.keydown({ key, preventDefault() {} });
+  input.value = 'branch:main a';
+  input.events.input();
+  key('ArrowUp');
+  assert.equal(list.children[1].attributes['aria-selected'], 'true');
+  key('ArrowDown');
+  assert.equal(input.attributes['aria-activedescendant'], list.firstChild.id);
+  key('Enter');
+  assert.equal(input.value, 'branch:main author:');
+  key('Tab');
+  assert.equal(input.value, 'branch:main author:"Ada Test" ');
+  input.value += 'hash:ab';
+  input.events.input();
+  assert.equal(list.firstChild.textContent, 'hash:ab12345');
+  key('Escape');
+  assert.equal(list.hidden, true);
+  assert.equal(input.attributes['aria-expanded'], 'false');
+  key('Enter');
+  assert.equal(messages.at(-1).filters.hash, 'ab');
+  assert.equal(messages.at(-1).filters.user, 'Ada Test');
+  input.value = 'message:Fi';
+  input.events.input();
+  list.firstChild.click();
+  assert.equal(input.value, 'message:"Fix bug" ');
+});
+
+test('branch completion preserves following terms and ignores quoted prose', () => {
+  const { send, byClass } = setup({ setTimeout: () => 1, clearTimeout() {} });
+  send({ type: 'init', refs: { local: ['main'] } });
+  const input = byClass('search-input');
+  const list = byClass('query-suggestions');
+  input.value = 'message:"look at branch:ma';
+  input.events.input();
+  assert.equal(list.hidden, true);
+  input.value = 'branch:ma path:src';
+  input.selectionStart = 'branch:ma'.length;
+  input.events.input();
+  list.firstChild.click();
+  assert.equal(input.value, 'branch:main path:src');
 });
 
 test('relative and absolute dates stay in English', () => {
@@ -70,10 +126,9 @@ test('branch names form collapsible folders while retaining complete context tar
   assert.deepEqual(rows.map((row) => JSON.parse(row.attributes['data-vscode-context']).target).sort(), ['feature/one', 'feature/team/two', 'main', 'origin/feature/one', 'origin/main'].sort());
   assert.ok(rows.some((row) => JSON.parse(row.attributes['data-vscode-context']).isHead));
   const folder = folders()[0];
-  folder.open = false;
-  folder.events.toggle();
+  folder.events.click();
   send({ type: 'state', state });
-  assert.equal(folders()[0].open, false);
+  assert.equal(folders()[0].attributes['aria-expanded'], 'false');
 });
 
 test('startup only fills an underfilled viewport and waits for each page', () => {
@@ -150,20 +205,25 @@ test('startup paints commits before refs and bounds large sidebar groups', () =>
   const tags = Array.from({ length: 101 }, (_, i) => 'v' + i);
   send({ type: 'state', state: { commits, refs: { tags } } });
   const rows = () => all().filter(node => node.classList.contains('ref-row'));
-  assert.equal(rows().length, 100);
-  all().find(node => node.textContent === 'Show all (101)').events.click();
-  assert.equal(rows().length, 101);
+  assert.ok(rows().length > 0 && rows().length <= 20);
+  const sidebar = byClass('sidebar');
+  sidebar.scrollTop = 2180;
+  sidebar.events.scroll();
+  assert.ok(rows().length <= 20);
+  assert.ok(rows().some(row => row.dataset.rowKey === 'tags:v100'));
 });
 
-test('remote previews expand independently and include unfetched remotes', () => {
-  const { send, all } = setup();
+test('remote viewport includes unfetched remotes at the end', () => {
+  const { send, all, byClass } = setup();
   const remote = ['origin', 'upstream'].flatMap(name => Array.from({ length: 60 }, (_, i) => name + '/team/b' + i));
-  send({ type: 'refList', refs: { remote, emptyRemotes: ['empty'] } });
+  send({ type: 'init', refs: { remote, emptyRemotes: ['empty'] } });
   const rows = () => all().filter(node => node.classList.contains('ref-row'));
-  assert.equal(rows().length, 100);
+  assert.ok(rows().length > 0 && rows().length <= 20);
+  const sidebar = byClass('sidebar');
+  sidebar.scrollTop = 2780;
+  sidebar.events.scroll();
   assert.ok(all().some(node => node.textContent === 'empty'));
-  all().find(node => node.textContent === 'Show all (60)').events.click();
-  assert.equal(rows().length, 110);
+  assert.ok(rows().length <= 20);
 });
 
 test('large ref searches cancel the preceding timer', () => {
@@ -203,14 +263,14 @@ test('explorer search filters branch and tag names without changing the commit f
 test('a single worktree is shown directly below Stashes', () => {
   const { send, all } = setup();
   send({ type: 'state', state: { refs: { stashes: ['stash@{0}: WIP'], worktrees: [{ path: '/repo', branch: 'main' }], submodules: [{ path: 'lib', status: ' ', hash: 'abc' }] } } });
-  const headings = all().filter(node => node.classList.contains('group-heading')).map(node => node.children[0].textContent);
+  const headings = all().filter(node => node.classList.contains('group-heading')).map(node => node.dataset.label || node.children[0].textContent);
   assert.equal(headings.indexOf('Worktrees'), headings.indexOf('Stashes') + 1);
 });
 
 test('empty optional sections disappear on refresh', () => {
   const { send, all } = setup();
   const update = refs => send({ type: 'state', state: { refs } });
-  const headings = () => all().filter(node => node.classList.contains('ref-group')).map(node => node.children[0].children[0].textContent);
+  const headings = () => all().filter(node => node.classList.contains('ref-group')).map(node => node.dataset.label || node.children[0].children[0].textContent);
   update({ tags: ['v1'], stashes: ['stash@{0}'], worktrees: [{ path: '/other', branch: 'dev' }] });
   assert.deepEqual(headings(), ['Local', 'Remote', 'Tags', 'Stashes', 'Worktrees']);
   update({ tags: [], stashes: [], worktrees: [] });
@@ -265,9 +325,8 @@ test('stash action tooltips show a readable name while retaining the Git ref', (
 test('branch folders and branches retain the newest-first ref order', () => {
   const { send, all } = setup();
   send({ type: 'state', state: { refs: { local: ['new/one', 'middle', 'new/two', 'old/one'] } } });
-  const section = all().find(node => node.classList.contains('ref-group'));
-  const children = section.children.filter(node => node.classList.contains('ref-folder') || node.classList.contains('ref-row'));
-  assert.deepEqual(children.map(node => node.classList.contains('ref-folder') ? node.children[0].children[1].textContent : JSON.parse(node.attributes['data-vscode-context']).target), ['new', 'middle', 'old']);
+  const children = all().filter(node => node.classList.contains('ref-folder') || node.dataset.rowKey === 'local:middle');
+  assert.deepEqual(children.map(node => node.dataset.label || JSON.parse(node.attributes['data-vscode-context']).target), ['new', 'middle', 'old']);
 });
 
 test('changed files show file icons and status after the name', () => {
@@ -291,8 +350,11 @@ test('commit selection supports ranges and toggling while retaining comparison',
   const { send, all, messages } = setup();
   send({ type: 'state', state: { commits: ['a', 'b', 'c', 'd'].map(hash => ({ hash, parents: [] })) } });
   const rows = () => all().filter(node => node.classList.contains('commit-row'));
-  const click = (index, event = {}) => rows()[index].children[0].events.click(event);
+  const click = (index, event = {}) => rows()[index].firstChild.firstChild.events.click(event);
   click(0);
+  assert.equal(rows()[0].attributes.role, 'row');
+  assert.equal(rows()[0].firstChild.attributes.role, 'gridcell');
+  assert.equal(rows()[0].attributes['aria-selected'], 'true');
   click(1, { metaKey: true });
   assert.equal(messages.at(-1).compare, 'b');
   assert.equal(rows().filter(row => row.classList.contains('selected')).length, 2);
@@ -485,12 +547,9 @@ test('sidebar clicks preserve the branch chosen in the top filter bar', () => {
     assert.equal(rows().filter(r => r.classList.contains('selected')).length, 1);
   }
   assert.equal(messages.length, 0);
-  assert.equal(byClass('filter-picker').children[0].textContent, 'main');
+  assert.match(byClass('search-input').value, /branch:main/);
   byClass('search-toggle').events.click({});
   assert.equal(messages.at(-1).filters.branch, 'main');
-  byClass('filter-picker').events.click();
-  assert.equal(messages.at(-1).type, 'pickFilter');
-  assert.equal(messages.at(-1).filter, 'branch');
   send({ type: 'state', state: { filters: { branch: '' } } });
   byClass('search-toggle').events.click({});
   assert.equal(messages.at(-1).filters.branch, '');
@@ -511,6 +570,9 @@ test('double-click and inline checkout preserve the full sidebar name and ref ki
     const { target, kind } = JSON.parse(row.attributes['data-vscode-context']);
     assert.equal(target, refs[kind][0]);
     const [name, checkout] = row.children;
+    assert.ok(checkout.classList.contains('ref-checkout'));
+    assert.ok(checkout.firstChild.classList.contains('codicon-arrow-swap'));
+    assert.equal(checkout.title, 'Checkout ' + target);
     messages.length = 0;
     name.events.click({ detail: 1 });
     name.events.click({ detail: 2 });
@@ -520,6 +582,10 @@ test('double-click and inline checkout preserve the full sidebar name and ref ki
     const expected = { type: 'action', action: 'checkout', target, kind };
     assert.deepEqual(messages.map(message => ({ ...message })), [expected, expected]);
   }
+  send({ type: 'state', state: { refs: { ...refs, head: 'team/local' } } });
+  const head = all().find(node => node.classList.contains('current-ref'));
+  assert.ok(head);
+  assert.ok(!head.children.some(node => node.classList.contains('ref-checkout')));
 });
 
 test('filtered pages reuse sidebar nodes and move the branch highlight', () => {
@@ -629,7 +695,7 @@ test('long edges release lanes immediately and reconnect with bidirectional chev
   const graphs = all().filter(node => node.attributes.class === 'graph');
   assert.equal(graphs.length, 40);
   for (const row of all().filter(node => node.classList.contains('commit-row'))) {
-    assert.equal(row.firstChild.tag, 'button');
+    assert.equal(row.firstChild.firstChild.tag, 'button');
     assert.equal(row.children[1].tag, 'svg');
     assert.ok(!all(row.firstChild).some(node => node.attributes.role === 'button'));
   }
@@ -809,9 +875,11 @@ test('pinned rows retain checkout targets and display tracking on both local cop
     pinned: ['refs/heads/topic', 'refs/remotes/origin/topic'] } } });
   send({ type: 'tracking', counts: [{ ref: 'refs/heads/topic', upstream: 'origin/topic', ahead: 2, behind: 1 }] });
   const badges = all().filter(node => node.classList.contains('branch-tracking'));
-  assert.deepEqual(badges.map(node => node.textContent), ['↑2 ↓1', '↑2 ↓1']);
+  assert.deepEqual(badges.map(node => node.textContent), ['↙ 1 / ↗ 2', '↙ 1 / ↗ 2']);
   assert.match(badges[0].title, /origin\/topic/);
   const rows = all().filter(node => node.classList.contains('ref-row'));
+  const local = rows.find(row => JSON.parse(row.attributes['data-vscode-context']).kind === 'local');
+  assert.equal(local.title, 'Tracks origin/topic (1 behind, 2 ahead)');
   assert.equal(rows.length, 4);
   for (const row of rows.slice(0, 2)) {
     const data = JSON.parse(row.attributes['data-vscode-context']);
@@ -827,8 +895,7 @@ test('pinned rows retain checkout targets and display tracking on both local cop
 test('a To-only date remains visible and survives a text filter change', () => {
   const { send, all, messages } = setup();
   send({ type: 'state', state: { filters: { until: '2025-06-30' } } });
-  const date = all().filter(node => node.classList.contains('filter-picker'))[2];
-  assert.equal(date.title, 'To 2025-06-30');
+  assert.equal(all().find(node => node.classList.contains('search-input')).value, 'before:2025-06-30');
   all().find(node => node.classList.contains('search-toggle')).events.click();
   assert.equal(messages.at(-1).filters.until, '2025-06-30');
 });
@@ -914,7 +981,7 @@ test('unified graph dispatches a commit to the root owning its row', () => {
     commits: [{ hash: '1:abc', repo: 1, subject: 'Demo', parents: [] }] } });
   assert.equal(byClass('repo-badge').textContent, 'beta');
   byClass('commit-main').events.click({});
-  assert.deepEqual({ ...messages.at(-1) }, { type: 'openRoot', repo: 1, target: 'abc' });
+  assert.deepEqual({ ...messages.at(-1) }, { type: 'select', hash: '1:abc', request: 1 });
 });
 
 test('only details link issue tokens and clicks leave graph selection alone', () => {
@@ -1073,7 +1140,7 @@ test(mode + ' timeline filters, details and date brushing stay in sync', () => {
   const filters = messages.at(-1).filters;
   assert.equal(filters.user, 'Ada Test');
   assert.equal(filters.noMerges, true);
-  assert.equal(byClass('filter-picker').children[0].textContent, 'main');
+  assert.match(byClass('search-input').value, /branch:main/);
   send({ type: 'state', state: { filters, commits: [] } });
   all().find(node => node.textContent === 'Timeline').events.click();
   byClass('activity-chart').clientWidth = 750;
@@ -1108,7 +1175,11 @@ test('Find focuses the unified search and the trailing funnel toggles structured
   const main = byClass('search-input');
   assert.equal(byClass('search-control').children.at(-1), byClass('query-help'));
   assert.match(toggle.children[0].className, /codicon-filter/);
-  const controls = byClass('graph-toolbar').children;
+  const row = byClass('toolbar-row');
+  assert.equal(byClass('graph-toolbar').children[0], row);
+  assert.equal(byClass('graph-toolbar').children[1], byClass('search-control'));
+  assert.equal(byClass('filters').children.at(-1), byClass('view-switcher'));
+  const controls = row.children;
   assert.equal(controls[controls.indexOf(toggle) - 1].title, 'History statistics');
   for (const modifier of ['metaKey', 'ctrlKey']) {
     let focused = false;
@@ -1121,7 +1192,7 @@ test('Find focuses the unified search and the trailing funnel toggles structured
   assert.equal(toggle.attributes['data-active'], 'true');
   toggle.events.click();
   assert.equal(menu.hidden, false);
-  assert.equal(byClass('filter-input').value, 'main');
+  assert.equal(byClass('filter-input'), undefined);
   menu.children.find(node => node.textContent === 'No Merges').events.click();
   assert.match(main.value, /is:no-merges/);
   toggle.events.click();
@@ -1217,12 +1288,12 @@ test('tracking requests only active, pinned and intersecting local branches once
     observe() {}
   } });
   const local = Array.from({ length: 10000 }, (_, i) => 'branch' + i);
-  send({ type: 'refList', refs: { local, tracked: local, head: local[0], pinned: ['refs/heads/branch9999'], trackingGeneration: 1 } });
+  send({ type: 'init', refs: { local, tracked: local, head: local[0], pinned: ['refs/heads/branch9999'], trackingGeneration: 1 } });
   const target = all().find(node => node.dataset.track === 'refs/heads/branch3');
   intersect([{ target, isIntersecting: true }]);
   intersect([{ target, isIntersecting: true }]);
   assert.deepEqual(messages.filter(m => m.type === 'trackVisible').map(m => [...m.names]),
-    [['refs/heads/branch0', 'refs/heads/branch9999'], ['refs/heads/branch3']]);
+    [['refs/heads/branch3']]);
 });
 
 test('graph mode changes immediately and a range renders its combined patch', () => {
@@ -1251,7 +1322,7 @@ test('graph keys target the focused commit and ignore typing and repeats', () =>
   send({ type: 'state', state: { commits: ['a', 'b'].map(hash => ({ hash, subject: hash, parents: [] })) } });
   const press = (key, repeat = false) => byClass('commit-list').events.keydown({ key, repeat, preventDefault() {} });
   document.activeElement = byClass('commit-main');
-  for (const [key, action] of [['c', 'createBranch'], ['f', 'fixup'], ['r', 'interactiveRebase']]) {
+  for (const [key, action] of [['c', 'cherryPick'], ['b', 'createBranch'], ['f', 'fixup'], ['r', 'interactiveRebase']]) {
     press(key);
     assert.deepEqual({ ...messages.at(-1) }, { type: 'action', action, target: 'a' });
   }
@@ -1283,4 +1354,152 @@ test('submodule preview keeps the file button and opens the selected range', () 
   button.events.click({});
   assert.equal(messages.at(-1).path, 'module');
   assert.equal(messages.at(-1).type, 'diff');
+});
+
+test('large ref trees bound mounted rows across folders and tags', () => {
+  const { send, all, byClass } = setup();
+  const local = Array.from({length: 50001}, (_, i) => 'topic/b' + i);
+  send({ type: 'state', state: { commits: [], refs: { local, tags: ['release'] } } });
+  const rows = () => all().filter(node => node.classList.contains('ref-row'));
+  assert.ok(rows().length > 0 && rows().length < 25);
+  const sidebar = byClass('sidebar');
+  sidebar.scrollTop = 24 * 49990;
+  sidebar.events.scroll();
+  assert.ok(rows().length < 25);
+  assert.ok(rows().some(row => row.attributes['data-vscode-context'].includes('topic/b50000')));
+  sidebar.scrollTop = 0;
+  sidebar.events.scroll();
+  all().find(node => node.title === 'topic').events.click();
+  assert.equal(rows().length, 1);
+  assert.match(rows()[0].attributes['data-vscode-context'], /release/);
+});
+
+test('commit details cap a complete oversized payload at 500 rows', () => {
+  const {send, byClass, messages, all} = setup();
+  send({type:'state', state:{commits:[{hash:'a', parents:[]}]}});
+  byClass('commit-main').events.click({});
+  const {request} = messages.at(-1);
+  const files = Array.from({length:10001}, (_, i) => ({path:String(i)}));
+  send({type:'details', request, details:{hash:'a', files}});
+  assert.equal(all().filter(node => node.classList.contains('file-row')).length, 500);
+  assert.equal(byClass('load-remaining').textContent, 'Show remaining 9501 files');
+});
+
+test('commit details limit the initial list and request the exact remainder', () => {
+  let next;
+  class IntersectionObserver {
+    constructor(callback) { this.callback = callback; }
+    observe() { next = () => this.callback([{ isIntersecting: true }]); }
+    unobserve() { next = undefined; }
+    disconnect() { next = undefined; }
+  }
+  const {send, byClass, messages, all} = setup({IntersectionObserver, clearTimeout});
+  send({type:'state', state:{commits:[{hash:'a', parents:[]}]}});
+  byClass('commit-main').events.click({});
+  const {request} = messages.at(-1);
+  const files = Array.from({length:500}, (_, i) => ({path:String(i)}));
+  send({type:'details', request, details:{hash:'a', files, more:true, fileCount:701}});
+  assert.equal(all().filter(node => node.classList.contains('file-row')).length, 500);
+  assert.equal(byClass('load-remaining').textContent, 'Show remaining 201 files');
+  byClass('load-remaining').events.click();
+  assert.deepEqual({...messages.at(-1)}, {type:'showAllFiles', request, previous:false});
+  send({type:'detailFiles', hash:'a', request, expanded:true, fileCount:701,
+    files:Array.from({length:701}, (_, i) => ({path:String(i)}))});
+  while (next) next();
+  assert.equal(all().filter(node => node.classList.contains('file-row')).length, 701);
+  assert.ok(!byClass('load-remaining'));
+});
+
+test('first click survives HEAD preview replacement and loads even outside the first page', () => {
+  const { send, messages, byClass } = setup();
+  const panel = byClass('details');
+  const commits = [{ hash: 'new', parents: [] }];
+  send({ type: 'preview', commits: [{ hash: 'old', parents: [], subject: 'Original' }] });
+  byClass('commit-main').events.click({});
+  assert.equal(panel.hidden, false);
+  assert.match(byClass('files-heading').textContent, /Loading/);
+  const request = messages.find(m => m.type === 'select').request;
+  send({ type: 'details', request, details: { hash: 'old', message: 'Original', files: [] } });
+  assert.doesNotMatch(byClass('files-heading').textContent, /Loading/);
+  send({ type: 'preview', commits });
+  assert.equal(panel.hidden, false);
+  send({ type: 'state', state: { commits, selection: [], reloadDetails: false,
+    detailRefs: { hash: 'old', names: ['main'] } } });
+  assert.equal(panel.hidden, false);
+  assert.equal(byClass('detail-hash').textContent, 'old');
+  assert.deepEqual(messages.filter(m => m.type === 'select').map(m => m.hash), ['old']);
+  assert.ok(!messages.some(m => m.type === 'cancelDetails'));
+  assert.doesNotMatch(byClass('files-heading').textContent, /Loading/);
+  assert.equal(byClass('meta-value').textContent, 'main');
+  byClass('commit-main').events.click({});
+  assert.equal(panel.hidden, false);
+  assert.equal(byClass('detail-hash').textContent, 'new');
+});
+
+test('closing a preview selection before hydration leaves the pane closed', () => {
+  const { send, messages, byClass } = setup();
+  const commits = [{ hash: 'old', parents: [] }];
+  send({ type: 'preview', commits });
+  byClass('commit-main').events.click({});
+  byClass('details-close').events.click({});
+  send({ type: 'state', state: { commits, reloadDetails: true } });
+  assert.equal(byClass('details').hidden, true);
+  assert.deepEqual(messages.filter(m => ['select', 'cancelDetails'].includes(m.type)).map(m => m.type),
+    ['select', 'cancelDetails']);
+});
+
+test('manual refresh button follows the live interval', () => {
+  const { send, all, messages } = setup();
+  const button = all().find(node => node.title === 'Refresh');
+  assert.equal(button.hidden, true);
+  send({ type: 'autoRefresh', autoRefreshInterval: 0 });
+  assert.equal(button.hidden, false);
+  button.events.click();
+  assert.equal(messages.at(-1).type, 'refresh');
+  send({ type: 'autoRefresh', autoRefreshInterval: 5 });
+  assert.equal(button.hidden, true);
+});
+
+test('synchronized sidebar branches keep tracking details in the tooltip and upstream in the menu', () => {
+  for (const cached of [false, true]) {
+    const { send, byClass } = setup();
+    send({ type: 'state', state: { refs: { local: ['main'], tracked: ['main'], remote: [], tags: [] } } });
+    const row = byClass('ref-row');
+    const open = () => row.events.contextmenu({ preventDefault() {}, stopPropagation() {}, clientX: 10, clientY: 10 });
+    if (!cached) open();
+    send({ type: 'tracking', counts: [{ ref: 'refs/heads/main', upstream: 'origin/main', ahead: 0, behind: 0, gone: false }] });
+    if (cached) open();
+    assert.equal(byClass('branch-tracking'), undefined);
+    assert.equal(row.title, 'Tracks origin/main (0 behind, 0 ahead)');
+    assert.equal(byClass('branch-menu').firstChild.textContent, 'origin/main');
+  }
+});
+
+test('sidebar tracking preserves exact tooltips and limits upstream menus to tracked locals', () => {
+  for (const gone of [false, true]) {
+    const { send, all, byClass, messages } = setup();
+    send({ type: 'state', state: { refs: { local: ['topic', 'other'], tracked: ['topic'],
+      remote: ['origin/topic'], tags: ['v1'] } } });
+    const rows = all().filter(node => node.classList.contains('ref-row'));
+    const event = { preventDefault() {}, stopPropagation() {}, clientX: 10, clientY: 10 };
+    const topic = rows.find(row => JSON.parse(row.attributes['data-vscode-context']).target === 'topic');
+    for (const row of rows.filter(row => row !== topic)) {
+      row.events.contextmenu(event);
+      const other = byClass('branch-menu');
+      assert.equal(other.firstChild.textContent, 'Checkout...');
+      other.remove = () => other.className = '';
+    }
+    topic.events.contextmenu(event);
+    send({ type: 'tracking', counts: [{ ref: 'refs/heads/topic', upstream: 'origin/topic', ahead: 101, behind: 0, gone }] });
+    const label = gone ? '[gone]' : '↙ 0 / ↗ 99+';
+    assert.equal(byClass('branch-tracking').textContent, label);
+    assert.equal(topic.title, gone ? 'origin/topic [gone]' : 'Tracks origin/topic (0 behind, 101 ahead)');
+    const menu = byClass('branch-menu');
+    assert.equal(menu.firstChild.textContent, 'origin/topic ' + label);
+    assert.equal(menu.children[1].tag, 'hr');
+    assert.equal(menu.children[2].textContent, 'Checkout...');
+    menu.remove = () => {};
+    menu.children[2].click();
+    assert.deepEqual({ ...messages.at(-1) }, { type: 'sidebarCommand', action: 'checkout', target: 'topic', kind: 'local', repoPath: undefined });
+  }
 });

@@ -8,6 +8,7 @@ export type Operation = 'rebase' | 'cherry-pick' | 'merge' | 'revert' | 'bisect'
 export interface OperationState {
   operation?: Operation;
   split?: boolean;
+  editing?: boolean;
   label: string;
   conflicts: string[];
 }
@@ -32,7 +33,8 @@ export async function detectOperation(git: GitService, directory: string, signal
     if (split) return { operation: 'rebase', split: true, label: t('Continue Split (Rebase Continue)'), conflicts };
     const label = /^\d+$/.test(current) && /^\d+$/.test(total)
       ? t('Rebase in progress ({0}/{1})', current, total) : t('Rebase in progress');
-    return { operation: 'rebase', label, conflicts };
+    const editing = !conflicts.length && !!await step('amend') && /^(edit|e) /.test((await step('done')).split('\n').pop() ?? '');
+    return { operation: 'rebase', label, conflicts, ...(editing && { editing }) };
   }
   if (files.includes('CHERRY_PICK_HEAD')) return { operation: 'cherry-pick', label: t('Cherry-pick in progress'), conflicts };
   if (files.includes('MERGE_HEAD')) return { operation: 'merge', label: t('Merge in progress'), conflicts };

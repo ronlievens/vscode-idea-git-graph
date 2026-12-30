@@ -1,47 +1,153 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 
-/** The active slice stays in memory. Fixed-size blocks on either side are private
- * to this panel/query. No per-commit index survives eviction. */
+const prefix = 'idea-graph-window-';
+const quota = 512 * 1024 * 1024;
+const lru = new Map<string, number>();
+let used = 0;
+let queue = Promise.resolve();
+
+async function cleanup() {
+  for (const name of await readdir(tmpdir())) {
+    const match = /^idea-graph-window-(\d+)-[A-Za-z0-9]{6}$/.exec(name);
+    if (!match) continue;
+    try { process.kill(Number(match[1]), 0); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ESRCH')
+        await rm(join(tmpdir(), name), { recursive: true, force: true });
+    }
+  }
+}
+
+function exclusive<T>(action: () => Promise<T>) {
+  const operation = queue.then(action);
+  queue = operation.then(() => {}, () => {});
+  return operation;
+}
+
+async function discard(path: string) {
+  await rm(path, { force: true });
+  used -= lru.get(path) ?? 0;
+  lru.delete(path);
+}
+
+const startup = cleanup().catch(() => {});
+
+// Logical pages retain a fixed row count for the webview slide protocol.
+// A page can occupy multiple independently byte-limited files.
 export class CommitWindow<T extends { hash: string }> {
   private folder?: Promise<string>;
-  private before = 0;
-  private after = 0;
+  private before: string[][] = [];
+  private after: string[][] = [];
+  private prefetch = new Map<string[], Promise<T[] | undefined>>();
+  private serial = 0;
   more = false;
-  constructor(readonly block = 2048, readonly capacity = 5 * block) {}
-  get offset() { return this.before * this.block; }
-  get hasNext() { return this.after > 0; }
-
-  private async path(side: string, index: number) {
-    this.folder ??= mkdtemp(join(tmpdir(), 'idea-graph-'));
-    return join(await this.folder, side + index);
+  constructor(readonly block = 2048, readonly capacity = 5 * block, readonly maxBytes = 2 << 20) {
+    if (!Number.isInteger(block) || block < 1 || block > 2048 || !Number.isSafeInteger(capacity) || capacity < block ||
+        !Number.isSafeInteger(maxBytes) || maxBytes < 2 || maxBytes > (2 << 20))
+      throw new RangeError('Invalid commit window limits');
   }
+  get offset() { return this.before.length * this.block; }
+  get hasNext() { return this.after.length > 0; }
 
-  async trim(rows: T[], signal: AbortSignal) {
-    while (rows.length > this.capacity) {
+  private async save(rows: T[], signal: AbortSignal) {
+    await startup;
+    signal.throwIfAborted();
+    this.folder ??= mkdtemp(join(tmpdir(), prefix + process.pid + '-'));
+    const dir = await this.folder;
+    const paths: string[] = [];
+    let data = '[', size = 2;
+    const flush = async () => {
+      const path = join(dir, String(this.serial++));
+      await exclusive(async () => {
+        signal.throwIfAborted();
+        while (used + size > quota) {
+          const oldest = lru.keys().next().value;
+          if (!oldest || paths.includes(oldest)) throw new Error('Commit page exceeds disk quota');
+          await discard(oldest);
+        }
+        paths.push(path);
+        await writeFile(path, data + ']', { signal });
+        lru.set(path, size);
+        used += size;
+      });
+      data = '[';
+      size = 2;
+    };
+    try {
+      for (const row of rows) {
+        const json = JSON.stringify(row);
+        const bytes = Buffer.byteLength(json);
+        if (bytes + 2 > this.maxBytes) throw new RangeError('Commit exceeds disk block budget');
+        if (size + bytes + Number(size > 2) > this.maxBytes) await flush();
+        data += (size > 2 ? ',' : '') + json;
+        size += bytes + Number(size > 2);
+      }
+      await flush();
       signal.throwIfAborted();
-      await writeFile(await this.path('before', this.before), JSON.stringify(rows.slice(0, this.block)), { signal });
-      signal.throwIfAborted();
-      this.before++;
-      rows.splice(0, this.block);
+      return paths;
+    } catch (error) {
+      await exclusive(async () => { for (const path of paths) await discard(path); });
+      throw error;
     }
   }
 
+  private read(paths: string[]) {
+    return exclusive(async () => {
+      const rows: T[] = [];
+      for (const path of paths) {
+        const size = lru.get(path);
+        if (!size) throw new Error('History cache expired. Refresh the graph.');
+        lru.delete(path);
+        lru.set(path, size);
+        rows.push(...JSON.parse(await readFile(path, 'utf8')));
+      }
+      return rows;
+    });
+  }
+
+  private warm(backwards: boolean) {
+    this.prefetch.clear();
+    for (const stack of backwards ? [this.before, this.after] : [this.after, this.before]) {
+      const paths = stack[stack.length - 1];
+      if (paths) this.prefetch.set(paths, this.read(paths).catch(() => undefined));
+    }
+  }
+
+  async trim(rows: T[], signal: AbortSignal) {
+    const previous = this.before.length;
+    while (rows.length > this.capacity) {
+      this.before.push(await this.save(rows.slice(0, this.block), signal));
+      rows.splice(0, this.block);
+    }
+    if (previous !== this.before.length) this.warm(false);
+  }
+
   async shift(rows: T[], backwards: boolean, signal: AbortSignal) {
-    if (!(backwards ? this.before : this.after)) return rows;
-    const source = backwards ? await this.path('before', this.before - 1) : await this.path('after', this.after - 1);
-    const target = backwards ? await this.path('after', this.after) : await this.path('before', this.before);
-    const loaded: T[] = JSON.parse(await readFile(source, { encoding: 'utf8', signal }));
-    const evicted = backwards ? rows.slice(-this.block) : rows.slice(0, this.block);
-    await writeFile(target, JSON.stringify(evicted), { signal });
+    const [from, to] = backwards ? [this.before, this.after] : [this.after, this.before];
+    const page = from[from.length - 1];
+    if (!page) return rows;
     signal.throwIfAborted();
-    this.before += backwards ? -1 : 1;
-    this.after += backwards ? 1 : -1;
+    const loaded = await this.prefetch.get(page) ?? await this.read(page);
+    const evicted = backwards ? rows.slice(-this.block) : rows.slice(0, this.block);
+    to.push(await this.save(evicted, signal));
+    from.pop();
+    void exclusive(async () => { for (const path of page) await discard(path); }).catch(() => {});
+    this.warm(backwards);
     return backwards ? loaded.concat(rows.slice(0, -this.block)) : rows.slice(this.block).concat(loaded);
   }
 
   dispose() {
-    if (this.folder) void this.folder.then(dir => rm(dir, { recursive: true, force: true, maxRetries: 3 })).catch(() => {});
+    this.prefetch.clear();
+    const folder = this.folder;
+    if (folder) void exclusive(async () => {
+      const dir = await folder;
+      await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+      for (const [path, size] of lru) if (dirname(path) === dir) {
+        used -= size;
+        lru.delete(path);
+      }
+    }).catch(() => {});
   }
 }

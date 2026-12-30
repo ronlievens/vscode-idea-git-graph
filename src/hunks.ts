@@ -1,4 +1,4 @@
-import { diffLimit, gitText } from './gitProcess';
+import { gitText } from './gitProcess';
 import { t } from './l10n';
 import { isRepositoryPath } from './validation';
 
@@ -82,11 +82,11 @@ export function selectedPatch(raw: string, path: string, index: number, selected
   return [...raw.split('\n', 4).slice(2), '@@ -' + range(oldCount) + ' +' + range(newCount) + ' @@', ...body, ''].join('\n');
 }
 
-export function readRawPatch(root: string, path: string, staged: boolean, signal: AbortSignal, indexFile?: string) {
+export function readRawPatch(root: string, path: string, staged: boolean, signal: AbortSignal) {
   if (!isRepositoryPath(path)) invalid();
   return gitText(root, ['-c', 'core.quotePath=false', 'diff', ...(staged ? ['--cached'] : []),
     '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/',
-    '--diff-filter=M', '-U3', '--', path], { signal, maxBytes: diffLimit, env: { LC_ALL: 'C', ...(indexFile ? { GIT_INDEX_FILE: indexFile } : {}) } });
+    '--diff-filter=M', '-U3', '--', path], { signal, category: 'blob', env: { LC_ALL: 'C' } });
 }
 
 export async function readPatch(root: string, path: string, staged: boolean, signal: AbortSignal) {
@@ -96,38 +96,35 @@ export async function readPatch(root: string, path: string, staged: boolean, sig
 
 // Unchanged gaps have identical content on both sides. Use the preimage
 // for local diffs so Git's clean filters and newline conversion match.
-export async function contextLines(root: string, path: string, revision: string, signal: AbortSignal) {
-  if (!isRepositoryPath(path) || !/^(?:HEAD|[a-f0-9]{40}|[a-f0-9]{64})?$/.test(revision)) invalid();
-  const value = await gitText(root, ['show', revision + ':' + path], { signal, maxBytes: diffLimit });
-  if (Buffer.byteLength(value) > diffLimit || /[\0\uFFFD]/.test(value)) invalid();
-  const rows = value.split('\n');
-  if (!rows[rows.length - 1]) rows.pop();
+export async function contextLines(root: string, path: string, revision: string, signal: AbortSignal,
+  offset: unknown, count: unknown) {
+  if (typeof offset !== 'number' || typeof count !== 'number') invalid();
+  let from = offset;
+  if (!isRepositoryPath(path) || !/^(?:HEAD|[a-f0-9]{40}|[a-f0-9]{64})?$/.test(revision) ||
+      !Number.isSafeInteger(from) || from < 0 || !Number.isInteger(count) || count < 1 || count > 20) invalid();
+  const rows: string[] = [];
+  let tail = '', bytes = 0;
+  await gitText(root, ['cat-file', 'blob', revision + ':' + path], { signal, allowUnbounded: true, consume(chunk) {
+    let pos = 0;
+    while (pos < chunk.length) {
+      const newline = chunk.indexOf('\n', pos);
+      if (!from) {
+        const part = chunk.slice(pos, newline < 0 ? undefined : newline);
+        bytes += Buffer.byteLength(part);
+        if (bytes > 256 * 1024) return true;
+        tail += part;
+        if (newline >= 0) {
+          rows.push(tail);
+          tail = '';
+          if (rows.length === count) return true;
+        }
+      } else if (newline >= 0) from--;
+      if (newline < 0) break;
+      pos = newline + 1;
+    }
+    return false;
+  } });
+  if (tail) rows.push(tail);
+  if (bytes > 256 * 1024 || rows.some(row => /[\0\uFFFD]/.test(row))) invalid();
   return rows;
-}
-
-export function editPatch(raw: string, path: string, index: number, line: number | undefined, text: string, blob: string) {
-  const hunk = parseHunks(raw, path)[index];
-  if (!hunk || /[\0\r\uFFFD]/.test(text) || /[\0\uFFFD]/.test(blob) ||
-      Buffer.byteLength(text) > diffLimit || Buffer.byteLength(blob) > diffLimit ||
-      (line !== undefined && (!Number.isInteger(line) || hunk.lines[line]?.[0] !== '+'))) invalid();
-  const split = (value: string) => value.match(/[^\n]*\n|[^\n]+$/g) ?? [];
-  const original = split(blob);
-  const post = hunk.lines.filter(row => row[0] !== '-');
-  const start = post.length ? hunk.newStart - 1 : hunk.newStart;
-  const expected = post.map(row => row.slice(1).split('\n')[0] + (row.includes('\n') ? '' : '\n'));
-  if (start > original.length || expected.some((row, i) => original[start + i] !== row)) invalid();
-  const offset = line === undefined ? start : start + hunk.lines.slice(0, line).filter(row => row[0] !== '-').length;
-  const end = offset + (line === undefined ? post.length : 1);
-  const eol = (original[offset] ?? original[offset - 1])?.endsWith('\r\n') ? '\r\n' : '\n';
-  const replacement = split(text.replace(/\n/g, eol));
-  if (end < original.length && replacement.length && !text.endsWith('\n')) replacement[replacement.length - 1] += eol;
-  if (original.slice(offset, end).join('') === replacement.join('')) return '';
-  const encode = (prefix: string, rows: string[]) => rows.map(row =>
-    prefix + row + (row.endsWith('\n') ? '' : '\n\\ No newline at end of file\n')).join('');
-  // Anchor both ends of the index blob, including repeated identical hunks.
-  const length = original.length - (end - offset) + replacement.length;
-  return '--- a/' + path + '\n+++ b/' + path + '\n@@ -' + (original.length ? 1 : 0) + ',' + original.length +
-    ' +' + (length ? 1 : 0) + ',' + length + ' @@\n' +
-    encode(' ', original.slice(0, offset)) + encode('-', original.slice(offset, end)) +
-    encode('+', replacement) + encode(' ', original.slice(end));
 }

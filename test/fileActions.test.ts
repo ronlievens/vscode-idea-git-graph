@@ -14,17 +14,17 @@ test('stage and unstage treat pathspecs and option-like names literally', async 
   execFileSync('git', ['init', '-q'], { cwd: dir });
   const service = new GitService(dir);
   for (const name of ['*.txt', 'other.txt', '--help']) await writeFile(join(dir, name), name);
-  await service.stage(['*.txt', '--help']);
+  await service.stageChanges(['*.txt', '--help'], true);
   assert.deepEqual(await service.status(), [
     { index: 'A', workingTree: ' ', path: '*.txt' },
     { index: 'A', workingTree: ' ', path: '--help' },
     { index: '?', workingTree: '?', path: 'other.txt' },
   ]);
-  await service.unstage(['*.txt', '--help']);
+  await service.unstageChanges(['*.txt', '--help']);
   assert.ok((await service.status()).every(entry => entry.index === '?' && entry.workingTree === '?'));
   for (const paths of [[], [''], ['other.txt', 'bad\0path']]) {
-    await assert.rejects(service.stage(paths), /valid path/);
-    await assert.rejects(service.unstage(paths), /valid path/);
+    await assert.rejects(service.stageChanges(paths, true), /valid path/);
+    await assert.rejects(service.unstageChanges(paths), /valid path/);
   }
   assert.ok((await service.status()).every(entry => entry.index === '?'));
 });
@@ -39,13 +39,13 @@ test('status preserves staged and working changes and rename paths', async t => 
   git('config', 'commit.gpgsign', 'false');
   const service = new GitService(dir);
   await writeFile(join(dir, 'old name.txt'), 'original\n');
-  await service.stage(['old name.txt']);
-  await service.commit('initial');
+  await service.stageChanges(['old name.txt'], true);
+  git('commit', '-qm', 'initial');
   await rename(join(dir, 'old name.txt'), join(dir, 'new name.txt'));
-  await service.stage(['old name.txt', 'new name.txt']);
+  await service.stageChanges(['old name.txt', 'new name.txt'], true);
   await writeFile(join(dir, 'new name.txt'), 'modified after staging\n');
   assert.deepEqual(await service.status(), [{ index: 'R', workingTree: 'M', path: 'new name.txt', originalPath: 'old name.txt' }]);
-  await service.unstage(['old name.txt', 'new name.txt']);
+  await service.unstageChanges(['old name.txt', 'new name.txt']);
   assert.deepEqual(await service.status(), [
     { index: ' ', workingTree: 'D', path: 'old name.txt' },
     { index: '?', workingTree: '?', path: 'new name.txt' },
@@ -64,15 +64,15 @@ test('restoreFile restores the chosen revision in index and working tree only fo
   const service = new GitService(dir);
   await writeFile(join(dir, 'file.txt'), 'old\n');
   await writeFile(join(dir, 'other.txt'), 'other\n');
-  await service.stage(['file.txt', 'other.txt']);
-  await service.commit('old');
+  await service.stageChanges(['file.txt', 'other.txt'], true);
+  git('commit', '-qm', 'old');
   const old = git('rev-parse', 'HEAD');
   await writeFile(join(dir, 'file.txt'), 'new\n');
-  await service.stage(['file.txt']);
-  await service.commit('new');
+  await service.stageChanges(['file.txt'], true);
+  git('commit', '-qm', 'new');
   await writeFile(join(dir, 'file.txt'), 'staged\n');
   await writeFile(join(dir, 'other.txt'), 'untouched\n');
-  await service.stage(['file.txt']);
+  await service.stageChanges(['file.txt'], true);
   await writeFile(join(dir, 'file.txt'), 'working\n');
   for (const path of ['../outside', '/absolute', 'folder\\file', '', 'bad\0path']) {
     await assert.rejects(service.restoreFile(old, path));
@@ -164,29 +164,3 @@ for (const type of ['cherryPick', 'revert'] as const) {
     assert.equal(git('rev-parse', 'HEAD'), type === 'cherryPick' ? base : change);
   });
 }
-test('inline index edits preserve working content, reject stale input and quote patch-like lines', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'index-edit-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const run = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' });
-  const path = 'two words';
-  const file = join(root, path);
-  run('init', '-q');
-  await writeFile(file, 'a\nb\nc');
-  run('add', path);
-  run('-c', 'user.name=T', '-c', 'user.email=t@example.org', 'commit', '-qm', 'base', '--no-gpg-sign');
-  await writeFile(file, 'a\nchanged\nc');
-  run('add', path);
-  await writeFile(file, 'working');
-  const service = new GitService(root);
-  const signal = new AbortController().signal;
-  const { readPatch } = await import('../src/hunks');
-  const snapshot = () => readPatch(root, path, true, signal);
-  const { raw } = await snapshot();
-  await service.editStaged(path, raw, 0, 2, '+++ b/other\n@@', signal);
-  assert.equal(run('show', ':' + path), 'a\n+++ b/other\n@@\nc');
-  await assert.rejects(service.editStaged(path, raw, 0, undefined, 'stale', signal));
-  assert.equal(run('show', ':' + path), 'a\n+++ b/other\n@@\nc');
-  await service.editStaged(path, (await snapshot()).raw, 0, undefined, 'whole\n', signal);
-  assert.equal(run('show', ':' + path), 'whole\n');
-  assert.equal(await readFile(file, 'utf8'), 'working');
-});

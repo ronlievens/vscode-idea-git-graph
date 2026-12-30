@@ -29,8 +29,8 @@ function show(details = {}) {
   const document = { body, createElement: () => new Node(), createElementNS: () => new Node(), createDocumentFragment: () => new Node(), createTextNode: text => Object.assign(new Node(), { textContent: text }) };
   const window = { addEventListener: (name, callback) => { window[name] = callback; } };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../media/activity.js'), 'utf8'), { window });
-  require('../out/src/search/queryParser');
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../media/main.js'), 'utf8'), { GraphQuery, document, window, acquireVsCodeApi: () => ({ postMessage(message) { messages.push(message); } }), ResizeObserver: class { observe() {} }, Intl, Date, setTimeout, clearTimeout });
+  require('../out/src/queryParser');
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../out/webview/main.js'), 'utf8'), { GraphQuery, document, window, acquireVsCodeApi: () => ({ postMessage(message) { messages.push(message); } }), ResizeObserver: class { observe() {} }, Intl, Date, setTimeout, clearTimeout });
   const send = data => window.message({ data });
   const commit = { hash: 'abc', parents: [] };
   send({ type: 'state', state: { commits: [commit] } });

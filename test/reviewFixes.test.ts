@@ -62,7 +62,7 @@ test('graph reload keeps loaded pages and patch export rejects merge commits', a
   try {
     loader._load = function (id: string, ...args: any[]) {
       if (id === 'vscode') return { ...vscode, l10n: { t: (message: string) => message } };
-      if (id === './gitApi') return { errorMessage, getGitRepositories: async () => [native], getGitRepository: async () => undefined };
+      if (id === './gitApi' || id === '../gitApi') return { errorMessage, getGitRepositories: async () => [native], getGitRepository: async () => undefined };
       if (id === './commitViews') return { registerCommitViews() {} };
       if (id === './operationIndicator') return { registerOperationIndicator: () => () => {} };
       if (id === './branchCompare') return { registerBranchCompare() {} };

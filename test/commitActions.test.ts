@@ -4,6 +4,7 @@ import { access, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { registerConflictHandler } from '../src/gitProcess';
 import { executeCommitAction, RebaseEditStopped } from '../src/commitActions';
 
 test('multiRevert and multiDrop validate and process nonconsecutive selections in history order', async t => {
@@ -272,6 +273,60 @@ test('commit actions and interactive rebase', async t => {
   await assert.rejects(executeCommitAction(dir, { type: 'undo', target: 'HEAD' }, async () => { git('reset', '--hard', first); return true; }), /HEAD changed/);
 });
 
+test('one-click fixup validates ancestry, warns for published history and autostashes', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'commit-extra-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  git('init', '-q'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.com');
+  git('config', 'commit.gpgsign', 'false'); git('config', 'tag.gpgSign', 'false');
+  const commit = async (name: string) => { await writeFile(join(dir, name), name); git('add', name); git('commit', '-qm', name); return git('rev-parse', 'HEAD'); };
+  await commit('base'); const one = await commit('one'); const tip = await commit('two');
+  const run = (target: string, confirm = async (_message: string): Promise<boolean> => assert.fail('Unexpected prompt')) =>
+    executeCommitAction(dir, { type: 'fixupAndAutosquash', target }, confirm);
+  const unrelated = git('commit-tree', 'HEAD^{tree}', '-m', 'unrelated');
+  await writeFile(join(dir, 'fix'), 'fix');
+  git('add', 'fix');
+  await assert.rejects(run(unrelated), /ancestor of HEAD/);
+  git('update-ref', 'refs/remotes/origin/shared', one);
+  let prompt = '';
+  assert.equal(await run(one, async message => { prompt = message; return false; }), false);
+  assert.match(prompt, /already published on origin\/shared/);
+  assert.ok(prompt.includes('commit --fixup=' + one));
+  assert.ok(prompt.includes('rebase -i --autosquash --autostash ' + one + '~1'));
+  assert.equal(git('rev-parse', 'HEAD'), tip);
+  git('update-ref', '-d', 'refs/remotes/origin/shared');
+  await writeFile(join(dir, 'two'), 'unstaged');
+  git('config', 'sequence.editor', 'false');
+  assert.equal(await run(one), true);
+  assert.equal(git('show', 'HEAD~1:fix'), 'fix');
+  assert.equal(git('log', '--format=%s'), 'two\none\nbase');
+  assert.equal(git('status', '--short'), 'M two');
+});
+
+test('one-click fixup reports rebase conflicts and leaves them available for resolution', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'fixup-conflict-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.com');
+  git('config', 'commit.gpgsign', 'false');
+  for (const value of ['base', 'target', 'later', 'fix']) {
+    await writeFile(join(dir, 'file'), value);
+    git('add', 'file');
+    if (value !== 'fix') git('commit', '-qm', value);
+  }
+  const target = git('rev-parse', 'HEAD~1');
+  let reported = '';
+  const handler = registerConflictHandler(async repository => { reported = repository; });
+  t.after(() => handler.dispose());
+  await assert.rejects(executeCommitAction(dir, { type: 'fixupAndAutosquash', target }, async () => true));
+  assert.equal(reported, dir);
+  assert.equal(git('diff', '--name-only', '--diff-filter=U'), 'file');
+  git('rebase', '--abort');
+  assert.equal(git('log', '-1', '--format=%s'), 'fixup! target');
+});
+
 test('undo selection, drop, fixup and keep reset', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'commit-extra-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -323,8 +378,15 @@ test('reword messages in order and stop for edit', async t => {
   await writeFile(join(dir, 'a'), 'a'); git('add', 'a'); git('commit', '-qm', 'one'); const one = git('rev-parse', 'HEAD');
   await writeFile(join(dir, 'b'), 'b'); git('add', 'b'); git('commit', '-qm', 'two'); const two = git('rev-parse', 'HEAD');
   const yes = async () => true;
-  await assert.rejects(executeCommitAction(dir, { type: 'interactiveRebase', upstream: base, steps: [{ commit: one, action: 'reword', message: 'new one' }, { commit: two, action: 'squash' }] }, yes), /cannot be combined/);
-  await assert.rejects(executeCommitAction(dir, { type: 'interactiveRebase', upstream: base, steps: [{ commit: one, action: 'reword', message: 'new one' }, { commit: two, action: 'edit' }] }, yes), /cannot be combined/);
+  await executeCommitAction(dir, { type: 'interactiveRebase', upstream: base, steps: [{ commit: one, action: 'reword', message: 'new one' }, { commit: two, action: 'squash' }] }, yes);
+  assert.match(git('log', '-1', '--format=%B'), /new one[\s\S]*two/);
+  git('reset', '--hard', two);
+  await assert.rejects(executeCommitAction(dir, { type: 'interactiveRebase', upstream: base, steps: [{ commit: one, action: 'reword', message: 'new one' }, { commit: two, action: 'edit' }] }, yes), RebaseEditStopped);
+  assert.equal(git('log', '-1', '--format=%s', 'HEAD~1'), 'new one');
+  const { detectOperation } = await import('../src/gitOperation');
+  const { GitService } = await import('../src/gitService');
+  assert.equal((await detectOperation(new GitService(dir), join(dir, '.git')))?.editing, true);
+  git('rebase', '--abort');
   await executeCommitAction(dir, { type: 'interactiveRebase', upstream: base, steps: [{ commit: one, action: 'reword', message: 'new one\n\nbody' }, { commit: two, action: 'reword', message: 'new two' }] }, yes);
   assert.equal(git('log', '-1', '--format=%s'), 'new two');
   assert.equal(git('log', '-1', '--format=%B', 'HEAD~1'), 'new one\n\nbody');
@@ -367,4 +429,30 @@ test('reword messages survive a conflict and rebase continuation', async t => {
   git('rebase', '--abort');
   assert.equal(git('rev-parse', 'HEAD'), three);
   await assert.rejects(access(join(dir, '.git', 'rebase-merge')));
+});
+test('interactive rebase keeps Git-generated autosquash and update-ref instructions with autostash', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'preview-rebase-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.com');
+  git('config', 'commit.gpgsign', 'false');
+  const commit = async (name: string, subject: string) => {
+    await writeFile(join(dir, name), subject);
+    git('add', name);
+    git('commit', '-qm', subject);
+    return git('rev-parse', 'HEAD');
+  };
+  const upstream = await commit('base', 'base');
+  const topic = await commit('topic', 'topic');
+  git('branch', 'side');
+  const fixup = await commit('fix', 'fixup! topic');
+  await writeFile(join(dir, 'base'), 'local');
+  await executeCommitAction(dir, { type: 'interactiveRebase', upstream,
+    flags: ['--update-refs', '--autostash', '--autosquash'],
+    steps: [{ commit: topic, action: 'pick' }, { commit: fixup, action: 'pick' }] }, async () => true);
+  assert.equal(git('rev-list', '--count', upstream + '..HEAD'), '1');
+  assert.equal(git('rev-parse', 'side'), git('rev-parse', 'HEAD'));
+  assert.match(git('diff'), /\+local/);
 });

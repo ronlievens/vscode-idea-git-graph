@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { GitService } from '../src/gitService';
 import { registerConflictHandler } from '../src/gitProcess';
-import { acceptConflict, scanConflicts, conflictSides } from '../src/conflictTracker';
+import { acceptConflicts, conflictBranches, scanConflicts, conflictSides } from '../src/conflictTracker';
 
 test('counts complete blocks across chunks, including diff3 and CRLF', async ctx => {
   const root = await mkdtemp(join(tmpdir(), 'markers-'));
@@ -66,10 +66,45 @@ test('checkout -m restores staged conflict and refuses unstaged changes', async 
   assert.deepEqual(await git.unmergedPaths(), ['file']);
   assert.deepEqual((await scanConflicts(path)).lines, [0]);
   for (const side of ['Yours', 'Theirs'] as const) {
-    await acceptConflict(git, 'file', side, head);
+    await acceptConflicts(git, ['file'], side, head);
     assert.deepEqual(await git.unmergedPaths(), []);
     assert.equal(run('show', ':file').toString(), side === 'Yours' ? 'right\n' : 'left\n');
-    await assert.rejects(acceptConflict(git, 'file', side, head));
+    await assert.rejects(acceptConflicts(git, ['file'], side, head));
     await git.reopenConflict('file', head);
   }
+});
+
+test('bulk conflict sides cover deletion, content and operation labels', async ctx => {
+  const root = await mkdtemp(join(tmpdir(), 'bulk-'));
+  ctx.after(() => rm(root, {recursive:true,force:true}));
+  const run = (...args:string[]) => execFileSync('git', args, {cwd:root,stdio:'pipe'}).toString().trim();
+  run('init','-qb','main');
+  run('config','user.name','Test');
+  run('config','user.email','test@example.org');
+  run('config','commit.gpgsign','false');
+  const git = new GitService(root);
+  const dir = join(root,'.git');
+  for (const branch of ['base','main','topic']) {
+    if (branch === 'topic') run('checkout','-q','topic');
+    for (const file of ['one','two','three']) await writeFile(join(root,file),branch);
+    run('add','-A');
+    if (branch === 'topic') run('rm','-f','three');
+    run('commit','-qm',branch);
+    if (branch === 'base') run('branch','topic');
+  }
+  run('checkout','-q','main');
+  const head = await git.headHash();
+  assert.throws(() => run('merge','topic'));
+  assert.deepEqual(await conflictBranches(git,dir,'merge'),['main','topic']);
+  await assert.rejects(acceptConflicts(git,['one','unknown'],'Yours',head));
+  await acceptConflicts(git,['one','three'],'Theirs',head);
+  assert.deepEqual(await git.unmergedPaths(),['two']);
+  assert.equal(run('show',':one'),'topic');
+  assert.equal(run('ls-files','three'),'');
+  run('merge','--abort');
+  assert.throws(() => run('cherry-pick','topic'));
+  assert.deepEqual(await conflictBranches(git,dir,'cherry-pick'),['main','topic']);
+  run('cherry-pick','--abort');
+  assert.throws(() => run('rebase','topic'));
+  assert.deepEqual(await conflictBranches(git,dir,'rebase'),['topic','main']);
 });

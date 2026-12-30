@@ -3,7 +3,7 @@ import { diffLimit, truncatedDiff } from '../src/gitProcess';
 import { isProtectedBranch } from '../src/validation';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile, rename, readFile, utimes } from 'node:fs/promises';
+import { mkdir, truncate, mkdtemp, rm, writeFile, rename, readFile, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -79,12 +79,12 @@ test('repository operations, pagination, filters, comparisons and actions', asyn
   const service = new GitService(dir);
   assert.deepEqual(await service.log(), []);
   await writeFile(join(dir, 'a file.txt'), 'one\n');
-  await service.stage(['a file.txt']);
+  await service.stageChanges(['a file.txt'], true);
   assert.equal((await service.status())[0].index, 'A');
-  await service.unstage(['a file.txt']);
+  await service.unstageChanges(['a file.txt']);
   assert.equal((await service.status())[0].index, '?');
-  await service.stage(['a file.txt']);
-  await service.commit('first');
+  await service.stageChanges(['a file.txt'], true);
+  git('commit', '-qm', 'first');
   const first = (await service.log())[0];
   assert.deepEqual(first.parents, []);
   const details = await service.commitDetails(first.hash);
@@ -92,32 +92,35 @@ test('repository operations, pagination, filters, comparisons and actions', asyn
   assert.deepEqual(details.diff.files, [{ status: 'A', path: 'a file.txt' }]);
   assert.match(details.diff.patch, /\+one/);
   await writeFile(join(dir, 'a file.txt'), 'two\n');
-  await service.stage(['a file.txt']);
-  await service.unstage(['a file.txt']);
+  await service.stageChanges(['a file.txt'], true);
+  await service.unstageChanges(['a file.txt']);
   assert.equal((await service.status())[0].workingTree, 'M');
-  await service.stage(['a file.txt']);
-  await service.commit('second\n\nbody');
+  await service.stageChanges(['a file.txt'], true);
+  git('commit', '-qm', 'second\n\nbody');
   const commits = await service.log();
   assert.deepEqual(commits.map(c => c.subject), ['second', 'first']);
+  const hash = first.hash.slice(0, 12);
+  assert.deepEqual((await service.log({ hash })).map(c => c.hash), [first.hash]);
+  assert.deepEqual(await service.log({ hash, text: 'second', messageOnly: true }), []);
+  assert.deepEqual(await service.log({ text: hash, messageOnly: true }), []);
   assert.equal((await service.log({ limit: 1, skip: 1 }))[0].hash, first.hash);
   assert.equal((await service.log({ author: 'nobody' })).length, 0);
   assert.equal((await service.log({ path: 'a file.txt' })).length, 2);
   assert.equal((await service.log({ path: 'missing' })).length, 0);
   assert.equal((await service.commitDetails('HEAD')).body.trim(), 'body');
   assert.deepEqual((await service.diff('HEAD', first.hash)).files, [{ status: 'M', path: 'a file.txt' }]);
-  await service.createBranch('feature');
+  git('branch', 'feature');
   assert.ok((await service.refs()).some(ref => ref.name === 'refs/heads/feature'));
-  await service.switchBranch('feature');
+  git('switch', '-q', 'feature');
   assert.ok((await service.refs()).some(ref => ref.name === 'refs/heads/feature' && ref.head));
   await rename(join(dir, 'a file.txt'), join(dir, 'renamed file.txt'));
-  await service.stage(['a file.txt', 'renamed file.txt']);
+  await service.stageChanges(['a file.txt', 'renamed file.txt'], true);
   assert.equal((await service.status())[0].originalPath, 'a file.txt');
-  await service.commit('rename');
+  git('commit', '-qm', 'rename');
   assert.equal((await service.diff('HEAD')).files[0].originalPath, 'a file.txt');
   await assert.rejects(service.diff('--help'), /Invalid revision/);
-  await assert.rejects(service.stage([]), /valid path/);
+  await assert.rejects(service.stageChanges([], true), /valid path/);
   await assert.rejects(service.log({ limit: -1 }), /pagination/);
-  await assert.rejects(service.switchBranch('--help'), /Invalid branch/);
 });
 
 test('invalid repositories report Git errors', async t => {
@@ -125,7 +128,7 @@ test('invalid repositories report Git errors', async t => {
   t.after(() => rm(dir, { recursive: true, force: true }));
   const service = new GitService(dir);
   await assert.rejects(service.log(), GitError);
-  await assert.rejects(service.unstage(['file']), GitError);
+  await assert.rejects(service.unstageChanges(['file']), GitError);
 });
 
 test('remote symbolic refs are not listed as branches', async t => {
@@ -306,7 +309,7 @@ test('tag refs resolve annotated and nested tags to their targets', async t => {
   assert.equal((await service.commitDetails(first)).refs.some(ref => ref.name === 'refs/tags/later'), false);
 });
 
-test('search, content, metadata and safely dispatched actions', async t => {
+test('search, file restoration, metadata and safely dispatched actions', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'git-actions-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
@@ -317,19 +320,18 @@ test('search, content, metadata and safely dispatched actions', async t => {
   git('config', 'commit.gpgsign', 'false');
   const service = new GitService(dir);
   await writeFile(join(dir, 'a file.txt'), 'first\n');
-  await service.stage(['a file.txt']);
-  await service.commit('needle first');
+  await service.stageChanges(['a file.txt'], true);
+  git('commit', '-qm', 'needle first');
   const first = git('rev-parse', 'HEAD');
   await writeFile(join(dir, 'a file.txt'), 'second\n');
-  await service.stage(['a file.txt']);
-  await service.commit('needle second');
+  await service.stageChanges(['a file.txt'], true);
+  git('commit', '-qm', 'needle second');
   assert.equal((await service.log({ text: 'needle', limit: 1, skip: 1 }))[0].hash, first);
   assert.equal((await service.log({ text: first.slice(0, 10) }))[0].hash, first);
   assert.equal((await service.log({ text: 'NEEDLE' })).length, 2);
   assert.equal((await service.log({ text: 'NEEDLE', caseSensitive: true })).length, 0);
   assert.equal((await service.log({ text: 'needle (first|second)', regex: true })).length, 2);
   assert.equal((await service.log({ text: 'needle (first|second)' })).length, 0);
-  assert.equal(await service.content(first, 'a file.txt'), 'first\n');
   await service.restoreFile(first, 'a file.txt');
   assert.equal(await readFile(join(dir, 'a file.txt'), 'utf8'), 'first\n');
   await assert.rejects(service.restoreFile(first, '../outside'), /Invalid path/);
@@ -353,7 +355,6 @@ test('search, content, metadata and safely dispatched actions', async t => {
   await assert.rejects(service.action('createTag', 'HEAD', '--help'), /Invalid|failed/);
   await assert.rejects(service.action('stashDrop', '--all'), /Invalid/);
   await assert.rejects(service.action('unknown', 'HEAD'), /Invalid|Unsupported/);
-  await assert.rejects(service.content('--help', 'a file.txt'), /Invalid/);
 });
 
 test('detached HEAD and invalid HEAD are not treated as an empty repository', async t => {
@@ -372,18 +373,55 @@ test('detached HEAD and invalid HEAD are not treated as an empty repository', as
   assert.equal((await service.log())[0].hash, hash);
   assert.ok((await service.refs()).every(ref => !ref.head));
   await writeFile(join(dir, 'staged'), 'data');
-  await service.stage(['staged']);
-  await service.unstage(['staged']);
+  await service.stageChanges(['staged'], true);
+  await service.unstageChanges(['staged']);
   assert.equal((await service.status())[0].index, '?');
   const blob = git('hash-object', '-w', 'staged');
   git('update-ref', 'refs/tags/not-a-commit', blob);
   git('symbolic-ref', 'HEAD', 'refs/tags/not-a-commit');
   await assert.rejects(service.log(), GitError);
-  await service.stage(['staged']);
-  await assert.rejects(service.unstage(['staged']), GitError);
+  await service.stageChanges(['staged'], true);
+  await assert.rejects(service.unstageChanges(['staged']), GitError);
 });
 
-test('unfiltered history uses date order only with a monolithic or split commit graph', async t => {
+test('linked worktrees detect a shared split graph chain.info', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'shared-graph-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir });
+  git('init', '-q');
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '--no-gpg-sign', '-qm', 'one');
+  git('worktree', 'add', '--detach', 'linked');
+  const graphs = join(dir, '.git/objects/info/commit-graphs');
+  await mkdir(graphs, { recursive: true });
+  await writeFile(join(graphs, 'commit-graph-chain.info'), 'chain');
+  const service = new GitService(join(dir, 'linked'));
+  const commands: string[][] = [];
+  const run = service['run'].bind(service);
+  Object.assign(service, { run: (args: string[]) => {
+    commands.push(args);
+    return run(args);
+  } });
+  assert.equal(await service.needsCommitGraph(), false);
+  assert.ok(!commands.some(args => args[0] === 'rev-list'));
+});
+
+test('large pack indexes select date order without a graph or a count walk', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'large-order-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-q'], { cwd: dir });
+  const index = join(dir, '.git/objects/pack/pack-test.idx');
+  await writeFile(index, '');
+  await truncate(index, 28 * 1000001);
+  const service = new GitService(dir);
+  const commands: string[][] = [];
+  Object.assign(service, { run: async (args: string[]) => { commands.push(args); return ''; } });
+  await service.log({ all: true });
+  assert.equal(commands.length, 1);
+  assert.ok(commands[0].includes('--date-order'));
+  assert.ok(!commands[0].includes('--topo-order'));
+});
+
+test('small unfiltered history uses date order only with a monolithic or split commit graph', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'git-order-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const git = (...args: string[]) => execFileSync('git', args, { cwd: dir });
@@ -431,11 +469,17 @@ test('hex search combines message and hash matches before pagination', async t =
   git('config', 'commit.gpgsign', 'false');
   git('commit', '--allow-empty', '-qm', 'old');
   const first = git('rev-parse', 'HEAD');
-  git('commit', '--allow-empty', '-qm', `message ${first.slice(0, 8).toUpperCase()}`);
+  git('commit', '--allow-empty', '-qm', `message\n\nbody ${first.slice(0, 8).toUpperCase()}`);
   const second = git('rev-parse', 'HEAD');
   const service = new GitService(dir);
   assert.deepEqual((await service.log({ text: first.slice(0, 8), limit: 1 })).map(c => c.hash), [second]);
   assert.deepEqual((await service.log({ text: first.slice(0, 8).toUpperCase(), limit: 1, skip: 1 })).map(c => c.hash), [first]);
+  const cursor = new GitCursor();
+  t.after(() => cursor.dispose());
+  const options = { cursor, text: first.slice(0, 8), limit: 1 };
+  assert.deepEqual((await service.log(options)).map(c => c.hash), [second]);
+  assert.deepEqual((await service.log({ ...options, skip: 1 })).map(c => c.hash), [first]);
+  assert.deepEqual(await service.log({ ...options, skip: 2 }), []);
 });
 
 test('action integrates history operations and reports conflicts', async t => {
@@ -843,13 +887,13 @@ test('graph branch filters distinguish authored history, HEAD and containing rem
   assert.deepEqual(await service.log({ branchTips: [], limit: 10 }), []);
 });
 
-test('commit graph check uses a bounded count only for missing or stale graphs', async t => {
+test('commit graph check uses a bounded count only for missing graphs', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'graph-health-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   execFileSync('git', ['init', '-q'], { cwd: dir });
   const service = new GitService(dir);
   const calls: string[][] = [];
-  let size = 50000;
+  let size = 100000;
   Object.assign(service, { run: async (args: string[]) => { calls.push(args); return String(size); } });
   assert.equal(await service.needsCommitGraph(), false);
   size++;
@@ -859,8 +903,69 @@ test('commit graph check uses a bounded count only for missing or stale graphs',
   assert.equal(await service.needsCommitGraph(), false);
   assert.equal(calls.length, 2);
   await utimes(file, 1, 1);
-  assert.equal(await service.needsCommitGraph(), true);
-  assert.deepEqual(calls[2], ['rev-list', '--count', '--max-count=50001', '--all']);
+  assert.equal(await service.needsCommitGraph(), false);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[0], ['rev-list', '--count', '--max-count=100001', '--all']);
   await service.writeCommitGraph();
-  assert.deepEqual(calls[3], ['commit-graph', 'write', '--reachable', '--changed-paths']);
+  assert.deepEqual(calls[2], ['commit-graph', 'write', '--reachable', '--changed-paths']);
+});
+
+test('graph streams 100 matches before EOF, resumes on demand and terminates paused Git', { timeout: 5000 }, async t => {
+  const processes = require('node:child_process') as typeof import('node:child_process');
+  const spawn = processes.spawn;
+  const cursor = new GitCursor();
+  t.after(() => cursor.dispose());
+  const children: import('node:child_process').ChildProcessWithoutNullStreams[] = [];
+  t.mock.method(processes, 'spawn', (_file: string, args: string[]) => {
+    assert.ok(args.includes('--grep=match'));
+    const child = spawn(process.execPath, ['-e', 'process.stdin.pipe(process.stdout)']);
+    children.push(child);
+    return child;
+  });
+  const controller = new AbortController();
+  const options = { cursor, all: true, text: 'match', signal: controller.signal };
+  const git = new GitService('.');
+  const first = git.log(options);
+  const [child] = children;
+  const line = (i: number) => [String(i).padStart(40, '0'), '', 'Author', 'email', 'date', 'match ' + i].join('\0') + '\n';
+  child.stdin.write(Array.from({ length: 100 }, (_, i) => line(i)).join(''));
+  const rows = await first;
+  assert.equal(rows.length, 100);
+  assert.equal(rows[99].subject, 'match 99');
+  const next = git.log({ ...options, skip: 100, limit: 1 });
+  child.stdin.write(line(100));
+  assert.equal((await next)[0].subject, 'match 100');
+  assert.equal(children.length, 1);
+  const closed = new Promise(resolve => child.once('close', () => resolve(child.signalCode)));
+  controller.abort();
+  assert.equal(await closed, 'SIGTERM');
+});
+
+test('replacing a graph filter cancels a blocked Git read', { timeout: 5000 }, async t => {
+  const processes = require('node:child_process') as typeof import('node:child_process');
+  const spawn = processes.spawn;
+  const cursor = new GitCursor();
+  t.after(() => cursor.dispose());
+  const child = spawn(process.execPath, ['-e', 'process.stdin.pipe(process.stdout)']);
+  const closed = new Promise(resolve => child.once('close', () => resolve(child.signalCode)));
+  t.mock.method(processes, 'spawn', () => child, { times: 1 });
+  const dir = await mkdtemp(join(tmpdir(), 'graph-filter-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-q'], { cwd: dir });
+  const git = new GitService(dir);
+  const pending = assert.rejects(git.log({ cursor, all: true, text: 'old' }), { name: 'AbortError' });
+  assert.deepEqual(await git.log({ cursor, all: true, text: 'new' }), []);
+  await pending;
+  assert.equal(await closed, 'SIGTERM');
+});
+
+test('indexedRefs groups branches and tags sharing an object ID', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'git-indexed-refs-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync('git', args, {cwd:dir, encoding:'utf8'}).trim();
+  git('init', '-q', '-b', 'main');
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--no-gpg-sign', '--allow-empty', '-m', 'initial');
+  git('tag', '--no-sign', 'v1');
+  const {byHash} = await new GitService(dir).indexedRefs();
+  assert.deepEqual(byHash.get(git('rev-parse', 'HEAD'))?.map(ref => ref.name).sort(), ['refs/heads/main', 'refs/tags/v1']);
 });

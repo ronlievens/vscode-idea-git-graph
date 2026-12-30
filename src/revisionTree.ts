@@ -46,7 +46,7 @@ export class RevisionTree {
     const needle = query.toLowerCase();
     let pending = '';
     await gitText(this.repo, ['ls-tree', '-r', '--name-only', '-z', this.hash], {
-      signal, consume(chunk) {
+      signal, allowUnbounded: true, consume(chunk) {
         const records = (pending + chunk).split('\0');
         pending = records.pop()!;
         for (const path of records) {

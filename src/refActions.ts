@@ -1,3 +1,4 @@
+import { OfferUndo, Refresh, undoNotification } from './reflogUndo';
 import type * as vscode from 'vscode';
 import type { GitService } from './gitService';
 import { parseRemotes } from './repositoryInfo';
@@ -6,6 +7,29 @@ import { isArgument } from './validation';
 import { errorMessage, getGitRepository } from './gitApi';
 import { t } from './l10n';
 
+// Each picker or graph panel owns its own cancellation scope.
+export function createConflictPreview() {
+  let active: AbortController | undefined;
+  function cancel() {
+    active?.abort();
+    active = undefined;
+  }
+  async function inspect(service: GitService, target: string) {
+    cancel();
+    const controller = active = new AbortController();
+    try {
+      const result = await service.previewMergeConflicts('HEAD', target, controller.signal);
+      if (!controller.signal.aborted && result.supported && result.hasConflicts)
+        return [t('Possible conflicts (merge estimate)'), ...result.conflictingFiles].join('\n');
+    } catch {
+      // Advisory only, e.g. unborn HEAD or unrelated histories.
+    } finally {
+      if (active === controller) active = undefined;
+    }
+  }
+  return { cancel, inspect };
+}
+
 const maskRemote = (url: string) => url.replace(/(:\/\/)[^/?#]*@/, '$1…@')
   .replace(/([?&](?:access_token|private_token|client_secret|oauth_token|auth|token|signature|sig|secret|password|api_?key)=)[^&#]+/gi, '$1…');
 
@@ -13,15 +37,17 @@ type RefAction = 'stash' | 'stashApply' | 'stashPop' | 'stashDrop' | 'stashBranc
 
 /** Injectable subset of VS Code's native dialogs, also useful to hosts and tests. */
 export interface RefActionDialogs {
+  offerUndo?: OfferUndo;
   input(options: vscode.InputBoxOptions): Promise<string | undefined>;
   pick(items: string[], options: vscode.QuickPickOptions): Promise<string | undefined>;
   confirm(message: string, detail: string, button?: string): Promise<boolean>;
   error(message: string): Promise<void>;
 }
 
-function nativeDialogs(): RefActionDialogs {
+function nativeDialogs(service: GitService, refresh: Refresh): RefActionDialogs {
   const window = (require('vscode') as typeof vscode).window;
   return {
+    offerUndo: undoNotification(service, refresh),
     input: async options => window.showInputBox(options),
     pick: async (items, options) => window.showQuickPick(items, options),
     confirm: async (message, detail, button) => { const proceed = button ?? t('Continue'); return (await window.showWarningMessage(message, { modal: true, detail }, proceed)) === proceed; },
@@ -41,7 +67,7 @@ function nativeDialogs(): RefActionDialogs {
  * Refresh runs after every attempted mutation, including failures.
  * The host must enforce workspace trust and wire this runner into its UI.
  */
-export function createRefActions(service: GitService, refresh: () => void | Promise<void>, dialogs: RefActionDialogs = nativeDialogs()): {
+export function createRefActions(service: GitService, refresh: () => void | Promise<void>, dialogs: RefActionDialogs = nativeDialogs(service, refresh)): {
   run(action: RefAction, target?: string): Promise<boolean>;
 } {
   const git = (args: string[]) => gitText(service.repository, args);
@@ -184,7 +210,14 @@ export function createRefActions(service: GitService, refresh: () => void | Prom
             const ref = 'refs/heads/' + remoteBranch;
             if (action === 'deleteRemoteBranch') {
               if (!await dialogs.confirm(t('Delete branch {0} from {1}?', remoteBranch, name), t('This deletes the branch on the remote.'))) return false;
-              await mutate(() => service.pushRef(name, ':' + ref));
+              const pushUrls = () => git(['remote', 'get-url', '--push', '--all', name]);
+              const destination = await pushUrls();
+              const oid = (await git(['rev-parse', '--verify', 'refs/remotes/' + selected])).trim();
+              await mutate(() => git(['push', '--force-with-lease=' + ref + ':' + oid, '--', name, ':' + ref]));
+              dialogs.offerUndo?.(t('Deleted remote branch {0}.', selected), async () => {
+                if (await pushUrls() !== destination) throw new Error(t('Remote destination changed.'));
+                await git(['push', '--force-with-lease=' + ref + ':', '--', name, oid + ':' + ref]);
+              });
             } else if (action === 'pushRemoteBranch') {
               await mutate(() => service.pushRef(name, 'HEAD:' + ref));
             } else {
@@ -240,4 +273,13 @@ export function createRefActions(service: GitService, refresh: () => void | Prom
       return success;
   }
   return { run };
+}
+
+export async function deleteBranchWithUndo(git: GitService, name: string, option: string | undefined,
+  refresh: Refresh, offer = undoNotification(git, refresh)) {
+  const ref = 'refs/heads/' + name;
+  const oid = (await gitText(git.repository, ['rev-parse', '--verify', ref])).trim();
+  await git.action('deleteBranch', name, option);
+  offer(t('Deleted branch {0}.', name), () =>
+    gitText(git.repository, ['update-ref', '--no-deref', ref, oid, '']));
 }
