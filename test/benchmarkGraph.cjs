@@ -91,6 +91,9 @@ async function benchmark() {
     } finally { fileCursor.dispose(); }
     const diffMs = performance.now() - diffStart;
     if (diffMs > 5000) throw Error('Slow diff pagination ' + diffMs);
+    const oldest = git('rev-list', '--max-parents=0', 'main').trim();
+    const jump = await service.jumpWindow(oldest, signal);
+    if (jump.length !== 1 || jump[0].subject !== '0') throw Error('Deep jump failed');
     const tip = git('rev-parse', 'HEAD').trim();
     execFileSync('git', ['update-ref', '--stdin'], { cwd: root,
       input: Array.from({length: 50000}, (_,i) => 'create refs/remotes/origin/b' + i + ' ' + tip + '\n').join('') });

@@ -1,3 +1,4 @@
+import { idleMaintenance } from './repositoryInfo';
 import { autoRefresh } from './autoRefresh';
 import { createCodeLensProvider } from './codeLens';
 import { detectOperation, gitDirectory } from './gitOperation';
@@ -168,6 +169,7 @@ export function activate(context: vscode.ExtensionContext): void {
     let filters: GraphFilters = { ...emptyFilters, branch };
     const activity = new Timeline();
     let activityScope: LogOptions | undefined;
+    let maintenance: AbortController | undefined;
     let loadedFilters = '';
     // Keep one bounded first page for instant display while Git reopens --all.
     let allPreview: { key: string; rows: Commit[] } | undefined;
@@ -371,6 +373,7 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       const git = service;
       const view = generation;
+      maintenance?.abort();
       const query = ++queryGeneration;
       const initial = mode === 'ready' && !logRequest?.signal.aborted ? firstPage : undefined;
       firstPage = undefined;
@@ -418,7 +421,10 @@ export function activate(context: vscode.ExtensionContext): void {
         const { allRefs, head, byHash, tree, bisect, graph, local } = await snapshot;
         if (signal.aborted) return;
         const changed = snapshot !== displayedSidebar;
-        const focusHash = reveal?.repo.rootUri.fsPath === git.repository ? reveal.hash : undefined;
+        const direct = target && !publishedHashes.has(target) && git.jumpWindow
+          ? await git.jumpWindow(target, signal) : undefined;
+        if (signal.aborted) return;
+        const focusHash = direct?.[0]?.hash ?? (reveal?.repo.rootUri.fsPath === git.repository ? reveal.hash : undefined);
         // A result outside the loaded page can be shown with its ancestors in one query.
         if (focusHash && (!publishedHashes.has(focusHash) || filters.hash || filters.text || filters.pickaxe || filters.path || filters.branch || filters.date || filters.until || filters.user)) {
           focusedRevision = focusHash;
@@ -484,7 +490,7 @@ export function activate(context: vscode.ExtensionContext): void {
         }
         if (signal.aborted) return;
         const windowSize = retain.length ? commits.length : sameFilters ? Math.min(4096, commits.length) : 0;
-        const limit = jump ? 1000 : initial || mode === 'filter' ? initialLimit : append ? pageSize : Math.max(pageSize, windowSize);
+        const limit = direct ? 100 : jump ? 1000 : initial || mode === 'filter' ? initialLimit : append ? pageSize : Math.max(pageSize, windowSize);
         if (filterRef?.nonCommitType && mode === 'filter') {
           void vscode.window.showInformationMessage(t("Tag '{0}' points to a {1} object and has no commit history.", short(filterRef.name), filterRef.nonCommitType));
         }
@@ -502,9 +508,9 @@ export function activate(context: vscode.ExtensionContext): void {
         }
         if (target && continuing && publishedHashes.has(target)) seen.add(target);
         while (!restoring && (!target || !seen.has(target))) {
-          const page = filterRef?.nonCommitType ? [] : initial && !focusHash ? await initial : await git.log({
+          const page = direct ?? (filterRef?.nonCommitType ? [] : initial && !focusHash ? await initial : await git.log({
             ...scope, cursor, limit, skip: count
-          });
+          }));
           if (signal.aborted) return;
           // A full page may have a successor. Never wait for a lookahead row.
           hasMore = page.length === limit;
@@ -626,16 +632,20 @@ export function activate(context: vscode.ExtensionContext): void {
           const promptKey = 'commitGraphOffered:' + git.repository;
           if (!checkedGraphs.has(git.repository) && git.needsCommitGraph && !context.globalState.get(promptKey)) {
             checkedGraphs.add(git.repository);
-            void git.needsCommitGraph(trackingSignal).then(async needed => {
-              if (!needed || trackingSignal.aborted) return;
+            const controller = maintenance = new AbortController();
+            const cancel = () => controller.abort();
+            trackingSignal.addEventListener('abort', cancel, { once: true });
+            void idleMaintenance(controller.signal, () => !!logRequest)
+              .then(() => git.needsCommitGraph(controller.signal)).then(async needed => {
+              if (!needed || controller.signal.aborted) return;
               void context.globalState.update(promptKey, true).then(undefined, error => console.warn(error));
               const action = t('Update commit graph');
               if (await vscode.window.showInformationMessage(t('Speed up file history by updating the Git commit graph.'), action) === action)
-                await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: action }, () => git.writeCommitGraph());
+                await idleMaintenance(controller.signal, () => !!logRequest).then(() => git.writeCommitGraph(controller.signal));
             }).catch(error => {
-              if (trackingSignal.aborted) checkedGraphs.delete(git.repository);
+              if (controller.signal.aborted) checkedGraphs.delete(git.repository);
               else console.warn(error);
-            });
+            }).finally(() => trackingSignal.removeEventListener('abort', cancel));
           }
           void gitText(git.repository, ['config', '--get', 'user.email'], { signal: trackingSignal }).catch(() => '')
             .then(email => {

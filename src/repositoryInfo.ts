@@ -72,3 +72,11 @@ export function parseReflog(raw: string) {
     return [{ hash, selector: 'HEAD@{' + index + '}', subject, age, author, action }];
   });
 }
+
+export async function idleMaintenance(signal: AbortSignal, busy: () => boolean) {
+  const { setTimeout } = await import('node:timers/promises');
+  do {
+    await setTimeout(3000, undefined, { signal });
+  } while (busy());
+  signal.throwIfAborted();
+}

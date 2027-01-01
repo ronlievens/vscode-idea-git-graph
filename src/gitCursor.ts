@@ -110,3 +110,11 @@ export class GitCursor {
     finally { walk.busy = false; }
   }
 }
+
+// A verified object ID is a Git revision cursor. Resolve one bounded ancestry
+// window directly instead of counting every descendant from --all.
+export function revisionWindow(hash: string, limit: number, signal: AbortSignal) {
+  signal.throwIfAborted();
+  if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(hash)) throw Error('Invalid revision');
+  return { revision: hash, limit: Math.min(500, Math.max(1, limit)), signal };
+}

@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { branchClassifier, largePackedHistory } from './graphPresentation';
 import type { PartialFile } from './hunkChangelists';
-import { GitCursor } from './gitCursor';
+import { GitCursor, revisionWindow } from './gitCursor';
 import { open, realpath, access, mkdtemp, readdir, lstat, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { signingStatus, SigningSetting, commitArguments, CommitOptions, todoScanner } from './commitOptions';
@@ -81,15 +81,7 @@ export interface LogOptions {
   caseSensitive?: boolean;
 }
 
-function indexRefs(refs: Ref[]) {
-  const index = new Map<string, Ref[]>();
-  for (const ref of refs) {
-    const group = index.get(ref.hash);
-    if (group) group.push(ref);
-    else index.set(ref.hash, [ref]);
-  }
-  return index;
-}
+
 
 export interface Ref { commitTime?: number; nonCommitType?: 'tree' | 'blob'; hasUpstream?: boolean; name: string; hash: string; head: boolean; }
 export interface StatusEntry { index: string; workingTree: string; path: string; originalPath?: string; }
@@ -366,8 +358,12 @@ export class GitService {
     return large;
   }
 
-  async writeCommitGraph() {
-    await this.run(['commit-graph', 'write', '--reachable', '--changed-paths']);
+  async jumpWindow(hash: string, signal: AbortSignal) {
+    return this.log(revisionWindow(hash, 100, signal));
+  }
+
+  async writeCommitGraph(signal?: AbortSignal) {
+    await this.run(['commit-graph', 'write', '--reachable', '--changed-paths'], undefined, signal);
   }
 
   async timelineFiles(rows: Commit[], scope: LogOptions, signal: AbortSignal,
@@ -611,9 +607,20 @@ export class GitService {
     const refs = listed ? await this.sidebarRefs(signal, listed, delta, priority) : await this.sortedRefs(signal);
     signal?.throwIfAborted();
     const digest = createHash('sha256');
-    for (const ref of refs) digest.update(ref.name).update('\0').update(ref.hash).update(ref.head ? '*' : '-');
+    const index = new Map<string, Ref[]>();
+    for (let i = 0; i < refs.length; i++) {
+      if (i && i % 1024 === 0) {
+        await new Promise<void>(resolve => setImmediate(resolve));
+        signal?.throwIfAborted();
+      }
+      const ref = refs[i];
+      digest.update(ref.name).update('\0').update(ref.hash).update(ref.head ? '*' : '-');
+      const bucket = index.get(ref.hash);
+      if (bucket) bucket.push(ref);
+      else index.set(ref.hash, [ref]);
+    }
     this.refDigest = digest.digest('hex');
-    this.refIndex = indexRefs(refs);
+    this.refIndex = index;
     return { refs, byHash: this.refIndex };
   }
 
@@ -645,12 +652,18 @@ export class GitService {
         if (pending.length > 1024 * 1024) throw new Error('Invalid Git ref record');
         for (const line of lines) if (line) parse(line);
         if (delta && refs.length - sent >= 512) {
-          delta(refs.slice(sent));
-          sent = refs.length;
+          while (refs.length - sent >= 512) {
+            delta(refs.slice(sent, sent + 512));
+            sent += 512;
+          }
         }
         return false;
       });
       if (pending) parse(pending);
+      if (firstTier && delta) {
+        const head = refs.findIndex(ref => ref.head);
+        if (!sent && head > 0) refs.unshift(...refs.splice(head, 1));
+      }
       firstTier = false;
       if (delta && sent < refs.length) delta(refs.slice(sent));
       sent = refs.length;

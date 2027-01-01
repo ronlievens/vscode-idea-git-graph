@@ -1,3 +1,4 @@
+import { idleMaintenance } from '../repositoryInfo';
 import { createPgpKeysPanel } from '../pgpKeysPanel';
 import { continueSplit } from '../historyEdit';
 import { confirmForcePush, showPushDialog } from '../pushDialog';
@@ -96,8 +97,17 @@ export function registerRepositoryCommands(context: vscode.ExtensionContext, gra
     const repository = await pickRepository();
     if (!repository) return;
     const git = new GitService(repository.rootUri.fsPath);
-    await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: t('Update commit graph') },
-      () => git.writeCommitGraph());
+    await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, cancellable: true,
+      title: t('Update commit graph') }, async (_, token) => {
+        const controller = new AbortController();
+        const listener = token.onCancellationRequested(() => controller.abort());
+        try {
+          await idleMaintenance(controller.signal, () => false);
+          await git.writeCommitGraph(controller.signal);
+        } catch (error) {
+          if (!controller.signal.aborted) throw error;
+        } finally { listener.dispose(); }
+      });
   }));
   const continuing = new Set<string>();
   repositoryCommand('nextConflict', async git => (await import('../mergePanel')).navigateConflict(git, 1));

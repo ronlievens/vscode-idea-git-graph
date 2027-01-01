@@ -970,3 +970,35 @@ test('indexedRefs groups branches and tags sharing an object ID', async t => {
   const {byHash} = await new GitService(dir).indexedRefs();
   assert.deepEqual(byHash.get(git('rev-parse', 'HEAD'))?.map(ref => ref.name).sort(), ['refs/heads/main', 'refs/tags/v1']);
 });
+
+test('local refs arrive ahead of 10001 remote refs in bounded batches', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'graph-refs-'));
+  t.after(() => rm(dir, {recursive:true, force:true}));
+  const git = (...args: string[]) => execFileSync('git', args, {cwd:dir, encoding:'utf8'}).trim();
+  git('init','-qb','main');
+  git('-c','user.name=T','-c','user.email=t@example.org','commit','--allow-empty','--no-gpg-sign','-qm','tip');
+  const hash = git('rev-parse','HEAD');
+  await writeFile(join(dir,'.git/packed-refs'), Array.from({length:10001}, (_,i) =>
+    hash + ' refs/remotes/origin/b' + String(i).padStart(5,'0') + '\n').join(''));
+  const start = performance.now();
+  let batches = 0;
+  const result = await new GitService(dir).indexedRefs(undefined, () => {}, batch => {
+    if (!batches++) {
+      assert.equal(batch[0].head, true);
+      assert.ok(performance.now() - start <= 250);
+    }
+    assert.ok(batch.length <= 512);
+  });
+  assert.equal(result.byHash.get(hash)?.length, 10002);
+});
+
+test('deep jump starts at the requested object without a prefix scan', async () => {
+  const service = new GitService('.');
+  const hash = 'b'.repeat(40);
+  const signal = new AbortController().signal;
+  service.log = async options => {
+    assert.deepEqual(options, {revision:hash, limit:100, signal});
+    return [];
+  };
+  await service.jumpWindow(hash, signal);
+});
