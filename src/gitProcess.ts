@@ -96,6 +96,7 @@ export function gitResult(cwd: string, args: string[], options: GitOptions = {})
       try {
         if (consume) complete = consume(decoder.decode(data, { stream: true }));
         else output.push(data);
+        if (signal?.aborted) return;
         if (!complete && data.length < chunk.length) {
           truncated = complete = true;
           options.onTruncate?.();

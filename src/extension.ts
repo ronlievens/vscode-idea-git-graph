@@ -249,6 +249,7 @@ export function activate(context: vscode.ExtensionContext): void {
     const short = (name: string) => name.replace(/^refs\/(heads|remotes|tags)\//, '');
     const detailRefs = (hash: string) => refsByHash.get(hash)?.map(ref => short(ref.name)) ?? [];
     let generation = 0;
+    let queryGeneration = 0;
     let mine: string[] | undefined;
     const pins = new BranchPins(context.workspaceState, service.repository);
     const lifetime = new AbortController();
@@ -362,6 +363,7 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       const git = service;
       const view = generation;
+      const query = ++queryGeneration;
       const initial = mode === 'ready' && !logRequest?.signal.aborted ? firstPage : undefined;
       firstPage = undefined;
       if (jump && refreshing) pendingRefresh = true;
@@ -394,7 +396,7 @@ export function activate(context: vscode.ExtensionContext): void {
         if (initial) {
           let complete = false;
           const paint = (rows: Commit[], full: boolean) => {
-            if (signal.aborted || complete || !rows.length) return;
+            if (query !== queryGeneration || signal.aborted || complete || !rows.length) return;
             complete = full;
             commits = rows.slice(0, initialLimit);
             for (const row of commits) previewHashes.add(row.hash);
@@ -436,6 +438,7 @@ export function activate(context: vscode.ExtensionContext): void {
         const previewKey = !filters.branch && !filters.myBranches && !filters.collapse
           ? JSON.stringify(Object.entries(filters).filter(([key, value]) => key !== 'query' && value))
           : undefined;
+        if (query !== queryGeneration) return;
         if (mode === 'filter' && allPreview && allPreview.key === previewKey && !changed) {
           for (const row of allPreview.rows) previewHashes.add(row.hash);
           void send({ type: 'preview', generation: view, commits: allPreview.rows });
@@ -579,6 +582,7 @@ export function activate(context: vscode.ExtensionContext): void {
         if (previewKey && !append && !jump && !history.offset && !refreshTimer) {
           allPreview = { key: previewKey, rows: rows.slice(0, initialLimit) };
         }
+        if (query !== queryGeneration || signal.aborted) return;
         await send({ type: 'state', generation: view, state: {
           myRefs: filters.myBranches && !append ? mine : undefined,
           windowOffset: history.offset, slide: append && !jump,

@@ -59,8 +59,10 @@ async function* records(root: string, args: string[], format: Format, signal: Ab
 }
 
 export class GitCursor {
+  private generation = 0;
   private walk?: { key: string; abort: AbortController; iterator: AsyncGenerator<string>; start: number; rows: string[]; busy: boolean; detach?: () => void };
   dispose() {
+    this.generation++;
     const walk = this.walk;
     this.walk = undefined;
     walk?.detach?.();
@@ -77,6 +79,7 @@ export class GitCursor {
       const abort = new AbortController();
       walk = this.walk = { key, abort, iterator: records(root, args, format, abort.signal), start: 0, rows: [], busy: false };
     }
+    const request = ++this.generation;
     const cancel = () => { if (this.walk === walk) this.dispose(); };
     walk.detach?.();
     walk.detach = () => signal?.removeEventListener('abort', cancel);
@@ -101,6 +104,7 @@ export class GitCursor {
         if (walk.start < offset) { walk.start++; continue; }
         walk.rows.push(item.value);
       }
+      if (request !== this.generation) throw new DOMException("Superseded", "AbortError");
       return walk.rows.slice(0, take);
     } catch (error) { cancel(); throw error; }
     finally { walk.busy = false; }

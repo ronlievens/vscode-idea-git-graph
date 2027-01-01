@@ -77,6 +77,7 @@ export function registerCommitViews(context: vscode.ExtensionContext, refresh: (
   let history: AbortController | undefined;
   let storage: AbortController | undefined;
   let local: LocalState | undefined;
+  let hunkRequest: AbortController | undefined;
   let fixupRequest: AbortController | undefined;
   const listeners: vscode.Disposable[] = [];
   const drafts = new Map<string, CommitDraft>();
@@ -223,6 +224,7 @@ export function registerCommitViews(context: vscode.ExtensionContext, refresh: (
   function detach() {
     storage?.abort();
     local = undefined;
+    hunkRequest?.abort();
     fixupRequest?.abort();
     clearTimeout(timer);
     resetDiagnostics();
@@ -594,18 +596,19 @@ export function registerCommitViews(context: vscode.ExtensionContext, refresh: (
   }
 
   async function hunkAction(repo: Repository, git: GitService, { path, staged }: ChangeRow) {
-    const signal = new AbortController().signal;
+    hunkRequest?.abort();
+    const { signal } = hunkRequest = new AbortController();
     const lists = local?.lists;
     const { raw, hunks } = await readPatch(git.repository, path, staged, signal);
     const picked = await vscode.window.showQuickPick(hunks.map(({ header, lines }, index) => ({
       label: header, index, detail: lines.filter(line => /^[+-]/.test(line)).join(' ').slice(0, 250)
     })), { placeHolder: path, matchOnDetail: true });
-    if (!picked) return;
+    if (!picked || signal.aborted) return;
     const actions = [staged ? 'Unstage Hunk' : 'Stage Hunk'];
     if (!staged) actions.push('Revert Hunk');
     if (lists) actions.push('Move Hunk to Changelist');
     const action = await vscode.window.showQuickPick(actions);
-    if (!action) return;
+    if (!action || signal.aborted) return;
     const move = action === 'Move Hunk to Changelist';
     const revert = action === 'Revert Hunk';
     const owner = move && lists && await vscode.window.showQuickPick(
