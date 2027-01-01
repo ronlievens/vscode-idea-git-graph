@@ -76,6 +76,8 @@
   "command.bisectBad": "Bisect: Mark Bad",
   "command.bisectGood": "Bisect: Mark Good",
   "command.bisectStart": "Start Bisect (Mark Bad)",
+  "command.palette": "Git Command Palette",
+  "command.redoLastAction": "Redo Last Git Action",
   "command.undoLastAction": "Undo Last Git Action",
   "command.showReflog": "Show Reflog",
   "command.addWorktree": "Add Worktree...",

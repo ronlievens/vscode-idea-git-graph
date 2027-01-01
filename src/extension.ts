@@ -1,3 +1,4 @@
+import { panelKeys } from './panelKeys';
 import { idleMaintenance } from './repositoryInfo';
 import { autoRefresh } from './autoRefresh';
 import { createCodeLensProvider } from './codeLens';
@@ -57,6 +58,12 @@ export function activate(context: vscode.ExtensionContext): void {
   if (vscode.workspace.isTrusted === false) return;
   const checkedGraphs = new Set<string>();
   configurePreview(context.extensionUri);
+  context.subscriptions.push(vscode.commands.registerCommand('ideaGitGraph.palette', async (input?: unknown) => {
+    if (!vscode.workspace.isTrusted) return;
+    const { gitPalette } = await import('./commandPreview');
+    const repo = service && await getGitRepository(service.repository);
+    gitPalette(!!panel?.active, !!repo?.state.mergeChanges?.length, typeof input === 'string' ? input : '');
+  }));
   registerGitConsole(context);
   registerBranchCompare(context);
   const editorBlame = registerEditorBlame(context, showGraphCommit);
@@ -211,7 +218,7 @@ export function activate(context: vscode.ExtensionContext): void {
     const codicons = currentPanel.webview.asWebviewUri(vscode.Uri.joinPath(context.extensionUri, 'node_modules', '@vscode', 'codicons', 'dist', 'codicon.css'));
     const settings = presentationSettings(vscode, selectedRepository.rootUri, !!unified);
     const { nonce, meta } = webviewSecurity(currentPanel.webview, { icons: true });
-    const graphHtml = `<!DOCTYPE html><html><head><meta charset="UTF-8">${meta}<meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="${codicons}"><link rel="stylesheet" href="${css}"></head><body><script nonce="${nonce}" src="${parser}"></script><script nonce="${nonce}" src="${activityScript}"></script><script nonce="${nonce}" src="${collapseScript}"></script><script nonce="${nonce}" src="${js}" data-unified="${!!unified}"></script></body></html>`;
+    const graphHtml = `<!DOCTYPE html><html><head><meta charset="UTF-8">${meta}<meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="${codicons}"><link rel="stylesheet" href="${css}"></head><body><script nonce="${nonce}">(${panelKeys})();</script><script nonce="${nonce}" src="${parser}"></script><script nonce="${nonce}" src="${activityScript}"></script><script nonce="${nonce}" src="${collapseScript}"></script><script nonce="${nonce}" src="${js}" data-unified="${!!unified}"></script></body></html>`;
     registerBrowseCommand(currentPanel, unified, () => service?.repository, browse);
     if (unified) {
       service = undefined;
@@ -762,6 +769,8 @@ export function activate(context: vscode.ExtensionContext): void {
       const git = service;
       try {
         if (!vscode.workspace.isTrusted) throw new Error(t('Workspace trust is required'));
+        if (isRecord(raw) && raw.type === 'gitPalette' && typeof raw.query === 'string')
+          return vscode.commands.executeCommand('ideaGitGraph.palette', raw.query.slice(0, 256));
         if (isRecord(raw) && raw.type === 'sidebarCommand') {
           await routeSidebarCommand(raw, git.repository, refs);
           return;

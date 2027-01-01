@@ -1,4 +1,4 @@
-import { OfferUndo, Refresh, undoNotification } from './reflogUndo';
+import { rememberRedo, OfferUndo, Refresh, undoNotification } from './reflogUndo';
 import type * as vscode from 'vscode';
 import type { GitService } from './gitService';
 import { parseRemotes } from './repositoryInfo';
@@ -279,7 +279,14 @@ export async function deleteBranchWithUndo(git: GitService, name: string, option
   refresh: Refresh, offer = undoNotification(git, refresh)) {
   const ref = 'refs/heads/' + name;
   const oid = (await gitText(git.repository, ['rev-parse', '--verify', ref])).trim();
+  const head = await git.revision('HEAD');
+  const branch = (await gitText(git.repository, ['branch', '--show-current'])).trim();
   await git.action('deleteBranch', name, option);
-  offer(t('Deleted branch {0}.', name), () =>
-    gitText(git.repository, ['update-ref', '--no-deref', ref, oid, '']));
+  offer(t('Deleted branch {0}.', name), async checkEditors => {
+    if (await git.revision('HEAD') !== head || (await gitText(git.repository, ['branch','--show-current'])).trim() !== branch)
+      throw Error(t('Repository changed. Retry Undo.'));
+    checkEditors();
+    await gitText(git.repository, ['update-ref', '--no-deref', '-m', 'undo branch deletion', ref, oid, '']);
+    await rememberRedo(git, head, branch, oid, name);
+  });
 }

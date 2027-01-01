@@ -155,6 +155,12 @@ const emitFilters = () => {
   send({ type: 'filter', filters: state.filters, generation: ++session.generation, pageSize: viewportPageSize() });
 };
 function queryKeydown(event) {
+  if (!event.isComposing && event.key === 'Enter' && query.value.startsWith('>')) {
+    event.preventDefault();
+    closeSuggestions();
+    send({type:'gitPalette', query:query.value.slice(1).trim()});
+    return;
+  }
   if (event.isComposing) return;
   if (!suggestions.hidden) {
     if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key) || (event.key === 'Tab' && event.shiftKey)) {

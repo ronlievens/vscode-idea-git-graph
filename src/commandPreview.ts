@@ -71,3 +71,27 @@ export async function mergeDialog(target: string) {
     t('This can change the working tree.'));
   return flags && (flags[0] ?? '');
 }
+
+export function gitPalette(graph: boolean, conflicts: boolean, initial = '') {
+  const picker = vscode.window.createQuickPick<vscode.QuickPickItem & {command: string}>();
+  picker.title = t('Git Command Palette');
+  picker.placeholder = t('Search Git actions');
+  picker.value = initial;
+  const modifier = process.platform === 'darwin' ? '⌘' : 'Ctrl+';
+  const actions = [
+    ...(conflicts ? [['nextConflict', t('Next Conflict'), 'Alt+F8'], ['previousConflict', t('Previous Conflict'), 'Shift+Alt+F8']] : []),
+    ...(graph ? [['quickSelectBranch', t('Select Branch'), 'Alt+B']] : [['open', t('Open Git Graph'), '']]),
+    ['popup.commit', t('Commit'), modifier + 'K'], ['popup.push', t('Push'), modifier + 'Shift+K'],
+    ['popup.update', t('Update Project'), modifier + 'T'], ['showReflog', t('Show Reflog'), ''],
+    ['undoLastAction', t('Undo Last Git Action'), ''], ['redoLastAction', t('Redo Last Git Action'), '']
+  ];
+  picker.items = actions.map(([command,label,description]) => ({command:'ideaGitGraph.' + command,label,description}));
+  picker.onDidAccept(() => {
+    const item = picker.selectedItems[0];
+    if (!item) return;
+    picker.hide();
+    void vscode.commands.executeCommand(item.command).then(undefined, error => vscode.window.showErrorMessage(String(error)));
+  });
+  picker.onDidHide(() => picker.dispose());
+  picker.show();
+}

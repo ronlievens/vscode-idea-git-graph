@@ -26,7 +26,7 @@ export async function planUndo(git: GitService, signal: AbortSignal) {
     const [finish, before] = await log('refs/heads/' + branch);
     if (!finish.startsWith(head + '\0rebase') || !finish.includes('(finish)')) throw new Error(t('Cannot verify rebase.'));
     target = before?.split('\0')[0];
-  } else if (!/^(reset: moving to |commit \(amend\):|merge .+:)/.test(subject)) {
+  } else if (!/^(reset: moving to |commit(?: \(amend\))?:|cherry-pick:|merge .+:)/.test(subject)) {
     throw new Error(t('The latest reflog action cannot be safely undone.'));
   }
   if (!target || (!checkout && head === target) || await read('rev-parse', 'HEAD') !== head)
@@ -42,6 +42,7 @@ export async function restoreUndo(git: GitService, plan: Awaited<ReturnType<type
   if (JSON.stringify(current) !== JSON.stringify(plan)) throw new Error(t('Repository changed. Retry Undo.'));
   checkEditors();
   await gitText(git.repository, current.args, {signal});
+  if (current.args[0] === 'reset') await rememberRedo(git, current.target, current.branch, current.head);
 }
 
 async function checkClean(git: GitService, signal?: AbortSignal) {
@@ -121,4 +122,31 @@ export async function resolveWithUndo(git: GitService, operation: Parameters<Git
   if (action === 'abort' && (operation === 'merge' || operation === 'rebase'))
     return withHeadUndo(git, operation, run, undoNotification(git, refresh));
   await run();
+}
+
+type Redo = { head: string; branch: string; target: string; deleted?: string; log: string };
+const redos = new Map<string, Redo>();
+
+export async function rememberRedo(git: GitService, head: string, branch: string, target: string, deleted?: string) {
+  const log = await gitText(git.repository, ['reflog','show','-2','--format=%H%x00%gs','HEAD','--']);
+  if (!log.startsWith(head + '\0')) return;
+  redos.delete(git.repository);
+  if (redos.size >= 32) redos.delete(redos.keys().next().value!);
+  redos.set(git.repository, { head, branch, target, deleted, log });
+}
+
+export function redoPlan(git: GitService) { return redos.get(git.repository); }
+
+export async function restoreRedo(git: GitService, plan: Redo, checkEditors: () => void) {
+  await checkClean(git);
+  const read = async (...args: string[]) => (await gitText(git.repository, args)).trimEnd();
+  if (plan.deleted && await read('rev-parse', '--verify', 'refs/heads/' + plan.deleted) !== plan.target)
+    throw Error(t('Branch has moved.'));
+  if (redos.get(git.repository) !== plan || await read('branch','--show-current') !== plan.branch ||
+      await read('reflog','show','-2','--format=%H%x00%gs','HEAD','--') !== plan.log.trimEnd() ||
+      await read('rev-parse','HEAD') !== plan.head) throw Error(t('Repository changed. Retry Redo.'));
+  checkEditors();
+  redos.delete(git.repository);
+  if (plan.deleted) await gitText(git.repository, ['branch','-D','--',plan.deleted]);
+  else await gitText(git.repository, ['reset','--keep',plan.target]);
 }

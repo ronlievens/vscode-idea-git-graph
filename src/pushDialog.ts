@@ -1,3 +1,4 @@
+import { panelKeys } from './panelKeys';
 import { GitCursor } from './gitCursor';
 import * as vscode from 'vscode';
 import { errorMessage } from './gitApi';
@@ -172,7 +173,7 @@ export async function showPushDialog(git: GitService, refresh: () => Promise<voi
   <footer><label><input id="upstream" type="checkbox"></label><label><input id="tags" type="checkbox"></label>
   <label><input id="allTags" type="checkbox"></label><label><input id="noVerify" type="checkbox"></label>
   <label><input id="force" type="checkbox"></label><button id="push" disabled></button></footer>
-  <script nonce="${nonce}">
+  <script nonce="${nonce}">(${panelKeys})();
   const api=acquireVsCodeApi(), labels=${labels}, get=id=>document.getElementById(id);
   const remote=get('remote'), target=get('target'), list=get('list'), paths=get('paths'), statusLine=get('status');
   let id=0, timer, selected, active;

@@ -123,3 +123,11 @@ test('commands requiring a graph or file context are hidden in the palette', () 
   assert.ok(!hidden.has('ideaGitGraph.open'));
   assert.ok(!hidden.has('ideaGitGraph.updateProject'));
 });
+
+test('Git palette shortcut is available in all four trusted panels', () => {
+  const binding = manifest.contributes.keybindings.find(item => item.command === 'ideaGitGraph.palette');
+  assert.equal(binding.key, 'ctrl+alt+g');
+  assert.match(binding.when, /isWorkspaceTrusted/);
+  for (const id of ['ideaGitGraph','ideaGitGraph.merge','ideaGitGraph.push','ideaGitGraph.changesPlusView'])
+    assert.ok(binding.when.includes('webviewId == ' + id));
+});

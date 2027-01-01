@@ -1,3 +1,4 @@
+import { editorGuard, redoPlan, restoreRedo } from '../reflogUndo';
 import { idleMaintenance } from '../repositoryInfo';
 import { createPgpKeysPanel } from '../pgpKeysPanel';
 import { continueSplit } from '../historyEdit';
@@ -162,6 +163,16 @@ export function registerRepositoryCommands(context: vscode.ExtensionContext, gra
     } catch (error) { void vscode.window.showErrorMessage(errorMessage(error)); }
   }));
   repositoryCommand('undoLastAction', undoLastAction);
+  repositoryCommand('redoLastAction', async (git, refresh) => {
+    const plan = redoPlan(git);
+    if (!plan) throw Error(t('No Git action available to redo.'));
+    const redo = t('Redo');
+    const detail = [git.repository, plan.branch, plan.deleted ? 'git branch -D -- ' + plan.deleted :
+      'git reset --keep ' + plan.target].join('\n');
+    if (await vscode.window.showWarningMessage(t('Redo Last Git Action'), {modal:true, detail}, redo) !== redo) return;
+    await restoreRedo(git, plan, editorGuard(git));
+    await refresh();
+  });
   repositoryCommand('showReflog', (git, refresh) => showReflog(git, refresh, openComparison));
   repositoryCommand('addWorktree', worktreeAction);
   repositoryCommand('manageRemotes', (git, refresh) => createRefActions(git, refresh).run('remoteManage'));

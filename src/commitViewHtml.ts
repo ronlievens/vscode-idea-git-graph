@@ -1,3 +1,4 @@
+import { panelKeys } from './panelKeys';
 import { t } from './l10n';
 import type { Webview, Uri } from 'vscode';
 import { webviewSecurity } from './webviewSecurity';
@@ -215,7 +216,7 @@ img.file-type { width:var(--icon-size); height:var(--icon-size) }
 <div id="changesMenu" role="menu" hidden></div>
 <main hidden><select id="repository" aria-label="Repository" hidden></select>
 ${commit()}</main>
-<script nonce="${nonce}">
+<script nonce="${nonce}">(${panelKeys})();
 const api = acquireVsCodeApi();
 const get = id => document.getElementById(id);
 let root = '', isLoading = false;

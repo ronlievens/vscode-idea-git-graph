@@ -2,7 +2,7 @@
   "name": "idea-git-graph",
   "displayName": "%extension.displayName%",
   "description": "%extension.description%",
-  "version": "1.9.0",
+  "version": "2.0.0",
   "publisher": "ronlievens",
   "license": "MIT",
   "repository": {
@@ -86,6 +86,7 @@
       ]
     },
     "keybindings": [
+      {"command":"ideaGitGraph.palette","key":"ctrl+alt+g","mac":"cmd+alt+g","when":"isWorkspaceTrusted && (webviewId == ideaGitGraph || webviewId == ideaGitGraph.changesPlusView || webviewId == ideaGitGraph.merge || webviewId == ideaGitGraph.push)"},
       {"command": "ideaGitGraph.popup.update", "key": "ctrl+t", "mac": "cmd+t", "when": "isWorkspaceTrusted && (focusedView == ideaGitGraph.changesPlusView || webviewId == ideaGitGraph.changesPlusView || webviewId == ideaGitGraph)"},
       {"command": "ideaGitGraph.popup.commit", "key": "ctrl+k", "mac": "cmd+k", "when": "isWorkspaceTrusted && (focusedView == ideaGitGraph.changesPlusView || webviewId == ideaGitGraph.changesPlusView || webviewId == ideaGitGraph)"},
       {"command": "ideaGitGraph.popup.push", "key": "ctrl+shift+k", "mac": "cmd+shift+k", "when": "isWorkspaceTrusted && (focusedView == ideaGitGraph.changesPlusView || webviewId == ideaGitGraph.changesPlusView || webviewId == ideaGitGraph)"},
@@ -98,6 +99,8 @@
       { "command": "ideaGitGraph.previousConflict", "key": "shift+alt+f8", "when": "isWorkspaceTrusted && gitOpenRepositoryCount > 0" }
     ],
     "commands": [
+      {"command":"ideaGitGraph.palette","title":"%command.palette%","category":"IDEA Git Graph","enablement":"isWorkspaceTrusted"},
+      {"command":"ideaGitGraph.redoLastAction","title":"%command.redoLastAction%","category":"IDEA Git Graph","enablement":"isWorkspaceTrusted"},
       {"command": "ideaGitGraph.popup.update", "title": "%command.popup.update%", "category": "IDEA Git Graph", "enablement": "isWorkspaceTrusted"},
       {"command": "ideaGitGraph.popup.commit", "title": "%command.popup.commit%", "category": "IDEA Git Graph", "enablement": "isWorkspaceTrusted"},
       {"command": "ideaGitGraph.popup.push", "title": "%command.popup.push%", "category": "IDEA Git Graph", "enablement": "isWorkspaceTrusted"},

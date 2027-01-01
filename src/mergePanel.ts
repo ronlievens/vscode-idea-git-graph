@@ -1,4 +1,5 @@
 /// <reference lib="dom" />
+import { panelKeys } from './panelKeys';
 import { createHash } from 'node:crypto';
 import { resolveWithUndo } from './reflogUndo';
 import { webviewSecurity, webviewSender } from './webviewSecurity';
@@ -292,7 +293,7 @@ export async function openMergePanel(git: GitService, initial: OperationState, r
   view.html = `<!DOCTYPE html><html><head><meta charset="utf-8">
     ${meta}
     <style nonce="${nonce}">${styles}</style></head><body><header></header><nav></nav>
-    <script nonce="${nonce}">(${dashboard})(acquireVsCodeApi(), ${resolveChange})</script></body></html>`;
+    <script nonce="${nonce}">(${panelKeys})();(${dashboard})(acquireVsCodeApi(), ${resolveChange})</script></body></html>`;
 }
 
 const styles = `

@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { GitService } from '../src/gitService';
 import { parseReflog } from '../src/repositoryInfo';
-import { OfferUndo, planUndo, restoreUndo, withHeadUndo } from '../src/reflogUndo';
+import { redoPlan, restoreRedo, OfferUndo, planUndo, restoreUndo, withHeadUndo } from '../src/reflogUndo';
 import { writeFile, unlink } from 'node:fs/promises';
 
 test('reflog keeps selectors, age and tabs inside subjects', () => {
@@ -47,7 +47,7 @@ test('undo checks dirty and stale state, restores reset and switches back withou
   for (const msg of ['base','tip']) run('commit','--no-gpg-sign','--allow-empty','-qm',msg);
   const git = new GitService(cwd);
   const {signal} = new AbortController();
-  await assert.rejects(planUndo(git,signal));
+  assert.equal((await planUndo(git,signal)).target, run('rev-parse','HEAD^'));
   const tip = run('rev-parse','HEAD');
   run('reset','--hard','HEAD^');
   const plan = await planUndo(git,signal);
@@ -178,4 +178,18 @@ test('remote branch undo restores only a missing ref', async ctx => {
   run('push', 'origin', ':refs/heads/topic');
   await undo();
   assert.equal(run('--git-dir', remote, 'rev-parse', 'topic'), base);
+});
+
+test('redo validates the exact post-undo HEAD and refuses dirty changes', async ctx => {
+  const {git,run,tip,base} = await undoRepo(ctx);
+  const signal = new AbortController().signal;
+  await restoreUndo(git, await planUndo(git,signal), signal, () => {});
+  assert.equal(run('rev-parse','HEAD'), base);
+  const plan = redoPlan(git)!;
+  await writeFile(join(git.repository,'dirty'),'x');
+  await assert.rejects(restoreRedo(git,plan,()=>{}));
+  await unlink(join(git.repository,'dirty'));
+  await restoreRedo(git,plan,()=>{});
+  assert.equal(run('rev-parse','HEAD'),tip);
+  await assert.rejects(restoreRedo(git,plan,()=>{}));
 });
