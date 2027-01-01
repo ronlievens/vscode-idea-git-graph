@@ -77,6 +77,7 @@ export function registerCommitViews(context: vscode.ExtensionContext, refresh: (
   let history: AbortController | undefined;
   let storage: AbortController | undefined;
   let local: LocalState | undefined;
+  let signingRequest: AbortController | undefined;
   let hunkRequest: AbortController | undefined;
   let fixupRequest: AbortController | undefined;
   const listeners: vscode.Disposable[] = [];
@@ -224,6 +225,7 @@ export function registerCommitViews(context: vscode.ExtensionContext, refresh: (
   function detach() {
     storage?.abort();
     local = undefined;
+    signingRequest?.abort();
     hunkRequest?.abort();
     fixupRequest?.abort();
     clearTimeout(timer);
@@ -797,6 +799,14 @@ export function registerCommitViews(context: vscode.ExtensionContext, refresh: (
       return;
     }
     if (!repo || isLoading || msg.root !== repo.rootUri.fsPath) return;
+    if (msg.type === 'signingStatus') {
+      signingRequest?.abort();
+      const { signal } = signingRequest = new AbortController();
+      const status = await new GitService(repo.rootUri.fsPath).signingDiagnostics(signal);
+      if (!signal.aborted && active === repo && view)
+        await view.webview.postMessage({ type: 'signingStatus', root: msg.root, status });
+      return;
+    }
     if (msg.type === 'cycleSort') {
       sortMode = changeSortModes[(changeSortModes.indexOf(sortMode) + 1) % changeSortModes.length];
       publish(false, true);

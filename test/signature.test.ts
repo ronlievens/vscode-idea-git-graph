@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { GitService } from '../src/gitService';
 import { gpgFixture } from './gpgHome';
@@ -28,4 +29,57 @@ test('a missing signing key can be identified and the commit reverified after im
   assert.ok(good!.key.endsWith(missing!.key));
   execFileSync('gpg', ['--batch', '--import'], { input: publicKey });
   assert.deepEqual(await verify(), { ...good, status: 'U' });
+});
+
+test('local signing configuration distinguishes OpenPGP, missing, invalid and configured SSH settings', async t => {
+  const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
+  const cwd = await mkdtemp(join(tmpdir(), 'signing-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd });
+  git('init', '-q');
+  const service = new GitService(cwd);
+  git('config', 'gpg.format', 'openpgp');
+  assert.equal((await service.signingDiagnostics()).format, 'openpgp');
+  git('config', 'gpg.format', 'ssh');
+  git('config', 'user.signingkey', '');
+  git('config', 'gpg.ssh.allowedSignersFile', '');
+  assert.equal((await service.signingDiagnostics()).issues.length, 2);
+  git('config', 'user.signingkey', './missing');
+  git('config', 'gpg.ssh.allowedSignersFile', 'allowed');
+  await writeFile(join(cwd, 'allowed'), 'malformed');
+  assert.equal((await service.signingDiagnostics()).issues.length, 2);
+  const { generateKeyPairSync } = await import('node:crypto');
+  const publicBytes = generateKeyPairSync('ed25519').publicKey.export({ format: 'der', type: 'spki' }).subarray(-32);
+  const key = 'ssh-ed25519 ' + Buffer.concat([Buffer.from('AAAAC3NzaC1lZDI1NTE5AAAAIA==', 'base64'), publicBytes]).toString('base64');
+  git('config', 'user.signingkey', 'key::' + key);
+  assert.equal((await service.signingDiagnostics()).issues.length, 1);
+  await writeFile(join(cwd, 'allowed'), 'test@example.org ' + key);
+  assert.deepEqual((await service.signingDiagnostics()).issues, []);
+});
+
+test('SSH signature tooltip follows Git verification and local signer changes', async t => {
+  const { mkdtemp, writeFile, readFile, rm } = await import('node:fs/promises');
+  const cwd = await mkdtemp(join(tmpdir(), 'verify-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  try { execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', 'key'], { cwd }); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return t.skip('ssh-keygen unavailable');
+    throw error;
+  }
+  const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  git('config', 'user.name', 'Signer');
+  git('config', 'user.email', 'test@example.org');
+  git('config', 'gpg.format', 'ssh');
+  git('config', 'user.signingkey', join(cwd, 'key'));
+  git('config', 'gpg.ssh.allowedSignersFile', join(cwd, 'allowed'));
+  await writeFile(join(cwd, 'allowed'), 'test@example.org ' + await readFile(join(cwd, 'key.pub'), 'utf8'));
+  git('commit', '--allow-empty', '-S', '-m', 'signed');
+  const service = new GitService(cwd);
+  const verify = () => service.commitSignature(git('rev-parse', 'HEAD'), new AbortController().signal);
+  assert.deepEqual((await service.signingDiagnostics()).issues, []);
+  assert.equal((await verify())?.status, 'G');
+  await rm(join(cwd, 'allowed'));
+  const missing = await verify();
+  assert.ok(missing && 'diagnostic' in missing && String(missing.diagnostic).includes('allowedSignersFile'));
 });

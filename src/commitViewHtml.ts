@@ -40,6 +40,7 @@ const commit = () => `
   </div>
 </div>
 <div id="drawer" hidden>
+  <div id="signingStatus" role="status" hidden></div>
 <fieldset><legend>Git</legend>
   <label class="author">Author<input id="author" type="text" placeholder="Name &lt;email&gt;"></label>
   <label><input id="amend" type="checkbox">Amend</label>
@@ -1124,6 +1125,7 @@ get('templates').onclick = () => send('templates');
 get('options').onclick = () => {
   const drawer = get('drawer');
   drawer.hidden = !drawer.hidden;
+  if (!drawer.hidden) send('signingStatus');
   get('options').setAttribute('aria-expanded', String(!drawer.hidden));
 };
 function commitFiles(action) {
@@ -1144,6 +1146,15 @@ get("stash").onclick = () => { showMenu(false); send("stash"); };
 get('pushOnly').onclick = () => branchAction('push');
 get('pullOnly').onclick = () => branchAction('pull');
 window.addEventListener('message', ({data}) => {
+  if (data.type === 'signingStatus') {
+    if (data.root !== root) return;
+    const box = get('signingStatus');
+    const { label, issues } = data.status;
+    box.hidden = false;
+    box.replaceChildren(element('span', 'codicon codicon-' + (issues.length ? 'warning' : 'info')), ' ' + [label, ...issues].join(' · '));
+    box.title = box.textContent;
+    return;
+  }
   if (data.type === 'committed') {
     if (root === data.root && scoped) {
       scoped = false;
@@ -1193,7 +1204,11 @@ window.addEventListener('message', ({data}) => {
     tree = undefined;
     rows = [];
   }
-  root = data.root;
+  if (root !== data.root) {
+    get('signingStatus').hidden = true;
+    root = data.root;
+    if (root && !get('drawer').hidden) send('signingStatus');
+  }
   get('empty').hidden = !!root;
   document.querySelector('main').hidden = !root;
   if (!root) {

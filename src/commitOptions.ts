@@ -80,3 +80,18 @@ export function todoScanner(hit: (file: string, hunk: string, line: string) => v
     return false;
   };
 }
+
+export type SigningSetting = 'missing' | 'invalid' | 'configured';
+
+export function signingStatus(format: string, key: SigningSetting, signers: SigningSetting) {
+  const issues: string[] = [];
+  if (format === 'ssh') {
+    if (key !== 'configured') issues.push(key === 'missing'
+      ? t('Set user.signingkey to an SSH key file or an agent public key.')
+      : t('Check user.signingkey. Supply a readable SSH key file or a valid public key.'));
+    if (signers !== 'configured') issues.push(signers === 'missing'
+      ? t('Set gpg.ssh.allowedSignersFile to verify SSH signatures.')
+      : t('Check gpg.ssh.allowedSignersFile. Supply a readable list of principals and public keys.'));
+  }
+  return { format, issues, label: format === 'ssh' ? t('SSH signing') : format === 'openpgp' ? t('OpenPGP signing') : format };
+}

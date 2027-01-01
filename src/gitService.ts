@@ -1,10 +1,11 @@
+import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { branchClassifier, largePackedHistory } from './graphPresentation';
 import type { PartialFile } from './hunkChangelists';
 import { GitCursor } from './gitCursor';
-import { realpath, access, mkdtemp, readdir, lstat, rm, stat } from 'node:fs/promises';
+import { open, realpath, access, mkdtemp, readdir, lstat, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { commitArguments, CommitOptions, todoScanner } from './commitOptions';
+import { signingStatus, SigningSetting, commitArguments, CommitOptions, todoScanner } from './commitOptions';
 import { sep, isAbsolute, resolve } from 'node:path';
 import { graphModified, parseReflog, parseSubmodules, parseWorktrees } from './repositoryInfo';
 import { truncationInfo, TruncationInfo, diffLimit, GitError, runGit, gitResult, gitText, notifyConflicts } from './gitProcess';
@@ -898,6 +899,55 @@ export class GitService {
     });
   }
 
+  async signingDiagnostics(signal?: AbortSignal, verifySSH = false) {
+    const config = await gitResult(this.repository, ['config', '-z', '--get-regexp',
+      '^(gpg[.]format|user[.]signingkey|gpg[.]ssh[.]allowedsignersfile)$'], { signal, maxBytes: 65536 });
+    if (config.truncated || (config.code !== 0 && config.code !== 1))
+      throw new GitError(['config'], config.code, config.stderr || 'Signing configuration too large');
+    const values = new Map<string, string>();
+    for (const entry of config.stdout.toString().split('\0')) {
+      const i = entry.indexOf('\n');
+      if (i > 0) values.set(entry.slice(0, i), entry.slice(i + 1).trim());
+    }
+    const format = verifySSH ? 'ssh' : values.get('gpg.format')?.toLowerCase() || 'openpgp';
+    if (format !== 'ssh') return signingStatus(format, 'missing', 'missing');
+    const check = async (value: string | undefined, signers: boolean): Promise<SigningSetting> => {
+      if (!value) return 'missing';
+      const publicKey = /^(?:ssh-|ecdsa-|sk-)[\w@.-]+\s+[A-Za-z0-9+/]{32,}={0,2}(?:\s|$)/;
+      if (!signers && /^(?:key::|ssh-|ecdsa-|sk-)/.test(value))
+        return publicKey.test(value.replace(/^key::/, '')) ? 'configured' : 'invalid';
+      const path = resolve(this.repository, value.replace(/^~(?=[/\\])/, () => homedir()));
+      if (/^(?:\\\\|\/\/)/.test(path)) return 'invalid';
+      try {
+        signal?.throwIfAborted();
+        if (!(await stat(path)).isFile()) return 'invalid';
+        const file = await open(path, 'r');
+        try {
+          signal?.throwIfAborted();
+          const buffer = Buffer.alloc(65536);
+          const { bytesRead } = await file.read(buffer, 0, signers ? buffer.length : 1024, 0);
+          const text = buffer.toString('utf8', 0, bytesRead).trim();
+          if (!signers) return publicKey.test(text) || /^-----BEGIN (?:OPENSSH |RSA |EC |DSA |ENCRYPTED )?PRIVATE KEY-----/.test(text)
+            ? 'configured' : 'invalid';
+          return text.split(/\r?\n/).some(line => {
+            const fields = line.trim().split(/\s+/);
+            return !fields[0].startsWith('#') && fields.some((field, i) =>
+              i > 0 && publicKey.test(field + ' ' + fields[i + 1]));
+          }) ? 'configured' : 'invalid';
+        } finally { await file.close(); }
+      } catch {
+        signal?.throwIfAborted();
+        return 'invalid';
+      }
+    };
+    const [key, signers] = await Promise.all([
+      verifySSH ? 'configured' as const : check(values.get('user.signingkey'), false),
+      check(values.get('gpg.ssh.allowedsignersfile'), true)
+    ]);
+    signal?.throwIfAborted();
+    return signingStatus(format, key, signers);
+  }
+
   async commitSignature(hash: string, signal: AbortSignal) {
     if (!isHash(hash)) throw new Error(t('Invalid revision'));
     const raw = await this.run(['cat-file', 'commit', hash], undefined, signal);
@@ -905,6 +955,10 @@ export class GitService {
     const signature = parseSignature(await this.run(['show', '-s', '--no-show-signature', '--format=format:%G?%x00%GS%x00%GF%x00%GK', hash, '--'], undefined, signal));
     // Git can report N for a signature it cannot decode.
     if (signature.status === 'N') signature.status = 'E';
+    if (/^gpgsig(-sha256)? -----BEGIN SSH SIGNATURE-----/m.test(raw.split('\n\n', 1)[0])) {
+      const status = await this.signingDiagnostics(signal, true);
+      return { ...signature, ssh: true, diagnostic: status.issues.join(' ') };
+    }
     return signature;
   }
 

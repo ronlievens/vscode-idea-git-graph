@@ -10,7 +10,7 @@ function renderSignature(meta, detail) {
   clear(meta);
   const { status, signer, key } = detail.signature || {};
   if (!status || status === 'N') return;
-  const hint = status === 'E' || status === 'U' ? t('Check the local GPG keyring and trust settings or gpg.ssh.allowedSignersFile for the signer and public key.') : '';
+  const hint = detail.signature.ssh ? detail.signature.diagnostic || t('SSH signature') : status === 'E' || status === 'U' ? t('Check the local GPG keyring and trust settings or gpg.ssh.allowedSignersFile for the signer and public key.') : '';
   const [label, style, iconName] = {
     G: ['Good signature', 'good', 'pass'],
     U: ['Good signature (unknown trust)', 'good', 'pass'],
@@ -24,7 +24,7 @@ function renderSignature(meta, detail) {
   badge.title = [t(label), t('Git status: {status}', { status }), signer, key, hint].filter(Boolean).join(' · ');
   badge.append(icon(iconName));
   badge.append(el('span', '', [t(label), signer, key].filter(Boolean).join(' · ')));
-  if (status === 'E' && /^(?:[a-f0-9]{16}|[a-f0-9]{40}|[a-f0-9]{64})$/i.test(key)) {
+  if (!detail.signature.ssh && status === 'E' && /^(?:[a-f0-9]{16}|[a-f0-9]{40}|[a-f0-9]{64})$/i.test(key)) {
     badge.append(button(t('Download Key'), t('Download OpenPGP key'), () => {
       send({ type: 'downloadKey', hash: detail.hash, request: session.detailRequest });
     }, 'download-key'));
