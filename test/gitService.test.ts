@@ -844,6 +844,7 @@ test('large merge details stop after one page and resume at complete NUL records
   const gitService = new GitService(dir);
   const detail = await gitService.commitDetails('HEAD', {patch:false,refs:false,fileLimit:1000});
   const first = await gitService.commitDetails(detail.hash, {patch:false,refs:false,fileLimit:500,countFiles:true});
+  assert.deepEqual(first.diff.truncation, { truncated: true, reason: 'maxEntries', limit: 500 });
   assert.equal(first.diff.files.length,500);
   assert.equal(first.diff.fileCount,2101);
   assert.ok(first.diff.more);

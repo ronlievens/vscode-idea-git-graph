@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { commitArguments, CommitOptions, todoScanner } from './commitOptions';
 import { sep, isAbsolute, resolve } from 'node:path';
 import { graphModified, parseReflog, parseSubmodules, parseWorktrees } from './repositoryInfo';
-import { diffLimit, GitError, runGit, gitResult, gitText, notifyConflicts } from './gitProcess';
+import { truncationInfo, TruncationInfo, diffLimit, GitError, runGit, gitResult, gitText, notifyConflicts } from './gitProcess';
 import { mergeArguments } from './operationArguments';
 import { leaseFlags } from './push';
 import { parseTracking, trackingTargets } from './branchSidebar';
@@ -93,7 +93,7 @@ export interface Ref { commitTime?: number; nonCommitType?: 'tree' | 'blob'; has
 export interface StatusEntry { index: string; workingTree: string; path: string; originalPath?: string; }
 export interface FileChange { submodule?: { old?: string; next?: string }; status: string; path: string; originalPath?: string; }
 interface DiffOptions { countFiles?: boolean; signal?: AbortSignal; patch?: boolean; fileLimit?: number; page?: { cursor: GitCursor; offset: number }; }
-interface DiffData { fileCount?: number; more?: boolean; files: FileChange[]; patch: string; }
+interface DiffData { truncation?: TruncationInfo; fileCount?: number; more?: boolean; files: FileChange[]; patch: string; }
 /** Git's %G? status (E instead of N for a signed commit Git could not check) and %GS/%GK signer and key strings; unavailable values are empty strings. */
 export interface CommitDetails extends Commit { email: string; committer: { name: string; email: string; date: string }; body: string; refs: Ref[]; diff: DiffData; signature: { status: string; signer: string; key: string }; }
 
@@ -877,13 +877,15 @@ export class GitService {
     if (page && fileLimit) {
       const rows = await page.cursor.read(this.repository, args, 'files', page.offset, fileLimit + 1, signal);
       for (const row of rows) for (const field of row.slice(0, -1).split('\0')) records.accept(field);
-      return { files: records.files, more: records.more, patch: '' };
+      return { files: records.files, more: records.more, patch: '', ...(records.more && { truncation: truncationInfo('maxEntries', fileLimit) }) };
     }
+    let clipped = false;
     const [, patch] = await Promise.all([
       this.readRecords(args, records.accept, signal),
-      includePatch === false ? '' : this.diffPreview([command, ...prefix, '--no-ext-diff', '--no-textconv', '-M', '-l200', '--binary', '-p', ...common, '--'], signal),
+      includePatch === false ? '' : this.diffPreview([command, ...prefix, '--no-ext-diff', '--no-textconv', '-M', '-l200', '--binary', '-p', ...common, '--'], signal, () => { clipped = true; }),
     ]);
-    return { files: records.files, patch, ...(countFiles && { fileCount: records.fileCount }), ...(records.more && { more: true }) };
+    return { files: records.files, patch, ...(countFiles && { fileCount: records.fileCount }), ...(clipped ? { truncation: truncationInfo('maxBytes', diffLimit) } : {}),
+      ...(records.more && { more: true, truncation: truncationInfo('maxEntries', fileLimit!) }) };
   }
 
   private async readRecords(args: string[], accept: (value: string) => boolean | void, signal?: AbortSignal) {
@@ -924,7 +926,7 @@ export class GitService {
         }
       }, signal);
       if (!metadata) throw new Error(t('Invalid revision'));
-      return { ...metadata, refs: [], diff: { files: records.files, patch: '', ...(options.countFiles && { fileCount: records.fileCount }), ...(records.more && { more: true }) }, signature: { status: '', signer: '', key: '' } };
+      return { ...metadata, refs: [], diff: { files: records.files, patch: '', ...(options.countFiles && { fileCount: records.fileCount }), ...(records.more && { more: true, truncation: truncationInfo('maxEntries', options.fileLimit!) }) }, signature: { status: '', signer: '', key: '' } };
     }
 
     const metadata = this.run(['show', '-s', '--no-show-signature', '--format=format:' + detailFormat, hash + '^{commit}', '--'], undefined, signal)
@@ -978,7 +980,7 @@ export class GitService {
     catch (error) {
       if (revision) throw error;
       await this.unbornHead(error, signal);
-      return { commits: [], truncated, hasMore: false };
+      return { commits: [], truncated, hasMore: false, next: undefined };
     }
     const fields = output.split('\0');
     const result: HistoryCommit[] = [];
@@ -997,7 +999,8 @@ export class GitService {
     }
     const next = result[offset + limit];
     const hasMore = !!next || more;
-    return { commits: result.slice(offset, offset + limit), truncated, hasMore, next: range ? undefined : next };
+    return { commits: result.slice(offset, offset + limit), truncated,
+      ...(truncated && { truncation: truncationInfo('maxBytes', diffLimit) }), hasMore, next: range ? undefined : next };
   }
 
   async fileDiffPage(hash: string, path: string, offset: number, signal: AbortSignal) {
@@ -1031,7 +1034,9 @@ export class GitService {
       return false;
     });
     return { text, firstLine, lastLine, lines: lines + Number(bytes > lineStart), offset,
-      end: offset + size, bytes, nextHunk, truncated: offset > 0 || offset + size < bytes };
+      end: offset + size, bytes, nextHunk, truncated: offset > 0 || offset + size < bytes,
+      ...(offset + size < bytes && { truncation: lastLine - firstLine + 1 >= 10000
+        ? truncationInfo('maxLines', 10000) : truncationInfo('maxBytes', diffLimit) }) };
   }
 
   /** Unified diff for one file against the first parent, including root commits. */

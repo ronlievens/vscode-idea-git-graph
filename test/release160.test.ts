@@ -115,6 +115,7 @@ test('Git output budgets report exact bytes and require consumers for unbounded 
   const root = process.cwd();
   const result = await gitResult(root, ['--version'], { maxBytes: 3 });
   assert.equal(result.truncated, true);
+  assert.deepEqual(result.truncation, { truncated: true, reason: 'maxBytes', limit: 3 });
   assert.equal(result.bytesRead, 3);
   assert.equal(result.stdout.toString(), 'git');
   await assert.rejects(gitResult(root, ['--version'], { allowUnbounded: true }), RangeError);
@@ -135,6 +136,7 @@ test('file diff pages preserve UTF-8 across the 10k line boundary', async t => {
   const first = await service.fileDiffPage(hash, file, 0, signal);
   assert.equal(first.lastLine, 10000);
   assert.ok(first.truncated);
+  assert.deepEqual(first.truncation, { truncated: true, reason: 'maxLines', limit: 10000 });
   const next = await service.fileDiffPage(hash, file, first.end, signal);
   assert.equal(next.firstLine, 10001);
   assert.equal(next.end, first.bytes);

@@ -4,7 +4,7 @@ import { resolveWithUndo } from './reflogUndo';
 import { webviewSecurity, webviewSender } from './webviewSecurity';
 import * as vscode from 'vscode';
 import { canHighlightMerge, highlightMerge, Highlight } from './mergeTokens';
-import { loadMerge, snapshot, resolveChange, Hunk } from './threeWay';
+import { MergeLimitError, loadMerge, snapshot, resolveChange, Hunk } from './threeWay';
 import { gitText } from './gitProcess';
 import { lstat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -226,7 +226,15 @@ export async function openMergePanel(git: GitService, initial: OperationState, r
         }
         openedHead = head;
         cancelTokens();
-        active = await loadMerge(git.repository, name, signal);
+        try {
+          active = await loadMerge(git.repository, name, signal);
+        } catch (error) {
+          if (signal.aborted || !(error instanceof MergeLimitError)) throw error;
+          const action = 'Open raw';
+          if (await vscode.window.showWarningMessage(errorMessage(error), action) === action && !signal.aborted)
+            await vscode.commands.executeCommand('vscode.open', resourceUri);
+          return;
+        }
         const model = active.model;
         highlightUri = canHighlightMerge(vscode, resourceUri, [model.yours, model.base, model.theirs]) ? resourceUri : undefined;
         latest.fill(0);
@@ -384,6 +392,7 @@ function dashboard(api: { postMessage(msg: unknown): void; getState(): any; setS
           let cursor = 0;
           for (let k = 0; k < spans.length; k += 3) {
             visible.append(text.slice(cursor, spans[k]));
+            // TextMate foreground overrides come exclusively from the active editor theme.
             add(visible, 'span', text.slice(spans[k], spans[k+1])).style.color = tokens.colors[spans[k+2]];
             cursor = spans[k+1];
           }

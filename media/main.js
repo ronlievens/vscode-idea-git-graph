@@ -296,6 +296,7 @@ window.addEventListener('message', (event) => {
     state.details.total = message.total;
     state.details.fileCount = message.fileCount;
     state.details.more = message.more;
+    state.details.truncation = message.truncation;
     state.details.offset = message.offset;
     if (!message.expanded) filesPane.scrollTop = 0;
     renderFiles(state.details);

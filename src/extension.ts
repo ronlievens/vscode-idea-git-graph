@@ -964,7 +964,7 @@ export function activate(context: vscode.ExtensionContext): void {
             let offset = 0, paging = false;
             const page = (diff: typeof detail.diff) => {
               details.display({ ...detail, diff }, compare);
-              return { offset, fileCount: detail.diff.fileCount, more: !!diff.more, total: offset + diff.files.length,
+              return { offset, truncation: diff.truncation, fileCount: detail.diff.fileCount, more: !!diff.more, total: offset + diff.files.length,
                 files: diff.files.map(({ path, originalPath, status, submodule }) => ({ path, oldPath: originalPath, status, submodule })) };
             };
             const previewSubmodules = async (diff: typeof detail.diff, start: number) => {

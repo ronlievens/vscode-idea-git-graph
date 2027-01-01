@@ -98,9 +98,15 @@ async function headers(repo: string, args: string[], signal: AbortSignal) {
 }
 
 const mergeLimit = 8 * 1024 * 1024;
+export class MergeLimitError extends Error {
+  readonly truncation = { truncated: true, reason: 'maxBytes', limit: mergeLimit } as const;
+  constructor() { super('Merge preview limited to 8 MiB. Use the VS Code merge editor for larger files.'); }
+}
+
 async function bounded(repo: string, args: string[], signal: AbortSignal) {
   const r = await gitResult(repo, args, { signal, maxBytes: mergeLimit });
-  if (r.code !== 0 || r.truncated || r.stdout.includes(0) && args[0] !== 'ls-files')
+  if (r.truncated) throw new MergeLimitError();
+  if (r.code !== 0 || r.stdout.includes(0) && args[0] !== 'ls-files')
     throw new Error('Cannot load merge data. Use the VS Code merge editor for binary or large files.');
   return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(r.stdout);
 }
@@ -108,7 +114,8 @@ async function bounded(repo: string, args: string[], signal: AbortSignal) {
 export async function snapshot(repo: string, name: string, signal: AbortSignal) {
   const path = join(repo, name);
   const stat = await lstat(path);
-  if (!stat.isFile() || stat.size > mergeLimit || stat.nlink !== 1) throw new Error('Expected a regular file up to 8 MiB. Use the VS Code merge editor for larger files.');
+  if (stat.isFile() && stat.size > mergeLimit) throw new MergeLimitError();
+  if (!stat.isFile() || stat.nlink !== 1) throw new Error('Expected a regular file up to 8 MiB. Use the VS Code merge editor for larger files.');
   const [index, work] = await Promise.all([
     bounded(repo, ['ls-files', '-u', '-z', '--', name], signal), readFile(path, { signal })
   ]);

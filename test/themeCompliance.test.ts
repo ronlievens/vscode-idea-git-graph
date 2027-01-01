@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
-const literal = /#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})\b|\b(?:rgba?|hsla?|hwb|(?:ok)?l(?:ab|ch)|color)\s*\(/i;
+const literal = /#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})\b|\b(?:rgba?|hsla?|device-cmyk|hwb|(?:ok)?l(?:ab|ch)|color)\s*\(/i;
 // CSS named colors, including spelling aliases. Match only in paint values so
 // class names such as "file-type blue" and token suffixes remain valid.
 const names = `
@@ -23,13 +23,13 @@ const names = `
   springgreen steelblue tan teal thistle tomato transparent turquoise violet wheat white whitesmoke yellow yellowgreen
 `.trim().split(/\s+/).join('|');
 
-const paint = /(?:--[\w-]+|\b(?:[\w-]*color|background(?:-?image)?|fill(?:Style)?|stroke(?:Style)?|border(?:-?(?:top|right|bottom|left))?|outline|(?:box|text)-?shadow))/i;
+const paint = /(?:--[\w-]+|\b(?:[\w-]*color|background(?:-?image)?|accent-color|caret-color|fill(?:Style)?|stroke(?:Style)?|border(?:-?(?:top|right|bottom|left))?|outline|(?:box|text)-?shadow))/i;
 const named = new RegExp(
   paint.source + "['\"]?\\s*[:=,]\\s*['\"`]?[^\"'`;{}<>\\n]*?(?<![\\w.-])(?:" + names + ")(?![\\w-])", 'i'
 );
 
 test('detects color literals in inline CSS, SVG, JS and canvas paint', () => {
-  for (const value of ['#abc', '#abcd', '#123456', '#12345678', 'rgb(1 2 3)', 'rgba(0,0,0,.5)']) {
+  for (const value of ['#abc', '#abcd', '#123456', '#12345678', 'rgb(1 2 3)', 'rgba(0,0,0,.5)', 'hsl(80 10% 40%)', 'hsla(90,20%,30%,1)', 'device-cmyk(0 1 1 0)']) {
     assert.match(value, literal);
   }
   for (const value of ['border: 1px solid navy', 'fill="Tomato"', "ctx.strokeStyle = 'teal'",
@@ -44,14 +44,14 @@ test('detects color literals in inline CSS, SVG, JS and canvas paint', () => {
 test('UI paint uses theme tokens in webviews and bundled SVGs', () => {
   const violations: string[] = [];
   for (const dir of ['media', 'src', 'images', 'dist', 'out/webview']) {
-    if (['dist', 'out/webview'].includes(dir) && !existsSync(dir)) continue;
+    if (!existsSync(dir)) continue;
     for (const file of readdirSync(dir, { recursive: true, encoding: 'utf8' })) {
-      if (!/\.(css|html|(?:[cm]?[jt]s|[jt]sx)|svg)$/i.test(file)) continue;
+      if (!/\.(css|scss|less|html?|vue|svelte|(?:[cm]?[jt]s|[jt]sx)|svg)$/i.test(file)) continue;
       const path = join(dir, file);
       let source = readFileSync(path, 'utf8');
       // vscode-textmate initializes its private palette before applying theme rules.
       if (dir === 'dist') source = source.replace(/(\.parentScopes,\w+\.parentScopes\).{0,90})"#[0]{6}",(\w+=)"#[f]{6}"/g, '$1"",$2""');
-      for (const pattern of [literal, named]) {
+      for (const pattern of [literal, named, new RegExp(String.raw`(?:addColorStop|setProperty)\([^,]+,\s*['"](?:${names})['"]`, 'i')]) {
         for (const match of source.matchAll(new RegExp(pattern, 'gi'))) {
           const line = source.slice(0, match.index).split('\n').length;
           violations.push(`${path}:${line} ${match[0]}`);

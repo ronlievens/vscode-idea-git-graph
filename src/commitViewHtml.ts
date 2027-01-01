@@ -883,6 +883,7 @@ function virtualFiles(lists, activeList, membersToShow = rows) {
     spacer(flat.length-end);
     if (membersToShow.length < rows.length) {
       const more = element('button','load-remaining','Show remaining ' + (rows.length - membersToShow.length) + ' files');
+      more.title = 'Preview limited to ' + membersToShow.length + ' files. Load more';
       more.onclick = () => virtualFiles(lists,activeList);
       fragment.append(more);
     }

@@ -4,8 +4,18 @@ import { join } from 'node:path';
 import { t } from './l10n';
 import { resolveExecutable } from './executable';
 
+export interface TruncationInfo {
+  truncated: boolean;
+  reason: 'maxBytes' | 'maxLines' | 'maxEntries';
+  limit: number;
+}
+
+export function truncationInfo(reason: TruncationInfo['reason'], limit: number): TruncationInfo {
+  return { truncated: true, reason, limit };
+}
+
 export class GitError extends Error {
-  constructor(readonly args: string[], readonly code: number | null, readonly stderr: string) {
+  constructor(readonly args: string[], readonly code: number | null, readonly stderr: string, readonly truncation?: TruncationInfo) {
     super(t('git {0} failed: {1}', args[0], stderr.trim()));
     this.name = 'GitError';
   }
@@ -72,7 +82,7 @@ interface GitOptions {
 /** Cancellable reads can launch a verifier. Stop the entire process tree on abort. */
 export function gitResult(cwd: string, args: string[], options: GitOptions = {}) {
   const { signal, consume } = options;
-  return new Promise<{ code: number | null; stdout: Buffer; stderr: string; truncated: boolean; bytesRead: number }>((resolve, reject) => {
+  return new Promise<{ code: number | null; stdout: Buffer; stderr: string; truncated: boolean; truncation?: TruncationInfo; bytesRead: number }>((resolve, reject) => {
     signal?.throwIfAborted();
     const category = options.category ?? (args[0] === 'blame' ? 'blame' :
       args[0] === 'cat-file' || args[0] === 'show' ? 'blob' :
@@ -117,7 +127,8 @@ export function gitResult(cwd: string, args: string[], options: GitOptions = {})
           const stdout = Buffer.allocUnsafe(consume ? 0 : bytesRead);
           let offset = 0;
           for (const data of output) offset += data.copy(stdout, offset);
-          resolve({ code: complete ? 0 : code, stdout, stderr, bytesRead, truncated });
+          resolve({ code: complete ? 0 : code, stdout, stderr, bytesRead, truncated,
+            ...(truncated && { truncation: truncationInfo('maxBytes', limit) }) });
         } catch (error) { reject(error); }
       }
     });
@@ -147,7 +158,7 @@ export async function runGit(repository: string, args: string[], options?: GitOp
         (args[i] === 'stash' && ['apply', 'pop'].includes(args[i + 1]))) await notifyConflicts(repository);
   }
   if (result.code !== 0) throw new GitError(args, result.code, result.stderr);
-  if (result.truncated && options?.maxBytes === undefined) throw new GitError(args, null, 'Git output budget exceeded');
+  if (result.truncated && options?.maxBytes === undefined) throw new GitError(args, null, 'Git output budget exceeded', result.truncation);
   return result.stdout;
 }
 

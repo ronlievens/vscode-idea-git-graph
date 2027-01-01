@@ -171,6 +171,7 @@ function renderFiles(detail) {
   }
   if (!detail?.files) return;
   top.append(content);
+  if (detail.truncation) top.append(el('div', 'file-page', t('Preview limited to {count} files', { count: detail.truncation.limit })));
   const files = detail.expanded ? list : list.slice(0, 500);
   const remaining = (detail.fileCount ?? list.length) - files.length;
   if (!detail.expanded && remaining > 0) {
@@ -280,6 +281,9 @@ export function renderRootPatch({ hash, path, patch }) {
     preview.append(button(title, title, () => send({ type: 'rootPatch', hash, path, offset, request: session.detailRequest }), 'text-button'));
   }
   if (patch.truncated) {
+    if (patch.truncation) preview.append(el('div', 'file-page', patch.truncation.reason === 'maxLines'
+      ? t('Preview limited to {count} lines', { count: patch.truncation.limit })
+      : t('Preview limited to {count} bytes', { count: patch.truncation.limit })));
     preview.append(el('div', 'file-page', 'Lines ' + patch.firstLine + '–' + patch.lastLine + ' / ' + patch.lines +
       ' · bytes ' + (patch.offset + 1) + '–' + patch.end + ' / ' + patch.bytes));
     if (patch.offset) load('First Chunk', 0);
