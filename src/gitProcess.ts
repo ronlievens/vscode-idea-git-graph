@@ -162,6 +162,19 @@ export async function runGit(repository: string, args: string[], options?: GitOp
   return result.stdout;
 }
 
+export function records(delimiter: string, accept: (record: string) => void) {
+  let tail = '';
+  return {
+    consume(chunk: string) {
+      const parts = (tail + chunk).split(delimiter);
+      tail = parts.pop()!;
+      for (const part of parts) accept(part);
+      return false;
+    },
+    finish() { if (tail) accept(tail); tail = ''; }
+  };
+}
+
 export async function gitText(repository: string, args: string[], options?: GitOptions) {
   if (options?.allowUnbounded && !options.consume) throw new RangeError('Streaming requires a consumer');
   let clipped = false, text = '';

@@ -278,7 +278,7 @@ test('graph context commands use the displayed comparison and dispose with the p
     assert.equal(states.at(-1).jumpHash, one);
     assert.equal(states.at(-1).commits.length, 9003);
     const before = states.length;
-    await new Promise(resolve => setTimeout(resolve, 250));
+    for (let i = 0; i < 100 && states.length === before; i++) await new Promise(resolve => setTimeout(resolve, 10));
     assert.equal(states.length, before + 1);
     assert.equal(states.at(-1).commits[9003].hash, one);
     assert.deepEqual(states.at(-1).selection, [one]);
@@ -291,7 +291,7 @@ test('graph context commands use the displayed comparison and dispose with the p
     await receive({ type: 'cancelJump', jumpId: 2 });
     await seeking;
     assert.equal(seekSignal?.aborted, true);
-    await new Promise(resolve => setTimeout(resolve, 250));
+    for (let i = 0; i < 100 && states.length === before; i++) await new Promise(resolve => setTimeout(resolve, 10));
     assert.equal(states.length, before + 1);
     assert.equal(states.at(-1).commits[9003].hash, one);
   });
@@ -316,7 +316,7 @@ test('graph context commands use the displayed comparison and dispose with the p
     assert.equal(interrupted?.aborted, true);
     await receive({ type: 'cancelJump', jumpId: 4 });
     await jump;
-    await new Promise(resolve => setTimeout(resolve, 250));
+    for (let i = 0; i < 100 && states.length === before; i++) await new Promise(resolve => setTimeout(resolve, 10));
     assert.equal(states.length, before + 1);
     assert.equal(states.at(-1).reloadDetails, true);
   });
@@ -324,7 +324,7 @@ test('graph context commands use the displayed comparison and dispose with the p
     const before = states.length;
     await receive({ type: 'jump', hash: '0'.repeat(40), jumpId: 0 });
     assert.equal(startup.at(-1), 'jumpError');
-    await new Promise(resolve => setTimeout(resolve, 250));
+    for (let i = 0; i < 100 && states.length === before; i++) await new Promise(resolve => setTimeout(resolve, 10));
     assert.equal(states.length, before + 1);
   });
   await receive({ type: 'filter', filters: { text: 'filtered' } });

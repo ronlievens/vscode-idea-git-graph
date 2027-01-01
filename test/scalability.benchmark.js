@@ -93,9 +93,9 @@ async function benchmark(root) {
   const allowed = new Set(local.map(name => 'refs/heads/'+name));
   // Materialize the visible subset in Git. The webview receives the entire index.
   for (const name of local.slice(0,40)) run('branch','--track',name,'main');
-  let popup;
+  let sidebar;
   class IntersectionObserver {
-    constructor(callback,options) { if (options?.root) popup = callback; }
+    constructor(callback) { sidebar = callback; }
     observe() {}
     disconnect() {}
   }
@@ -117,7 +117,9 @@ async function benchmark(root) {
     input.value = 'topic/000';
     input.events.input();
     assert.ok(!messages.some(m => m.type === 'trackVisible'));
-    popup(list.children.map((target,i) => ({target,isIntersecting:i<8})));
+    sidebar(local.slice(0,30).map((name,i) => ({
+      target: {dataset: {track:'refs/heads/'+name}}, isIntersecting:i<8
+    })));
   });
   const requests = messages.filter(m => m.type === 'trackVisible');
   assert.equal(requests.length,1);

@@ -5,6 +5,7 @@
     "lib": ["ES2020"],
     "outDir": "out",
     "rootDir": ".",
+    "allowJs": true,
     "strict": true,
     "esModuleInterop": true,
     "skipLibCheck": true,

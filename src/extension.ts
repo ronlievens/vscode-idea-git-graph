@@ -591,7 +591,12 @@ export function activate(context: vscode.ExtensionContext): void {
           allPreview = { key: previewKey, rows: rows.slice(0, initialLimit) };
         }
         if (query !== queryGeneration || signal.aborted) return;
-        await send({ type: 'state', generation: view, state: {
+        await history.reserve(incremental || restoredBlock ? commits : rows, signal);
+        const layout = !incremental && !restoredBlock && !filters.collapse && rows.length >= 500
+          ? await history.layout(rows, vscode.workspace.getConfiguration('ideaGitGraph', selectedRepository.rootUri)
+            .get('graph.collapseLongEdges', true), signal) : undefined;
+        if (query !== queryGeneration || signal.aborted) return;
+        await send({ type: 'state', generation: view, layout, state: {
           myRefs: filters.myBranches && !append ? mine : undefined,
           windowOffset: history.offset, slide: append && !jump,
           jumpId: jump?.jumpId, jumpHash: target, focusHash, selection, bisectActive: bisect.active, bisectBanner: changed ? graph?.banner : undefined,

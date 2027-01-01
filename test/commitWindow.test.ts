@@ -66,3 +66,17 @@ test('hidden windows release all prefetched pages and resume in order', async t 
   assert.equal(cache.prefetchedPages, 1);
   assert.equal((await cache.shift(rows, true, signal))[0].hash, '0');
 });
+
+test('worker layout preserves merge lanes and cancellation does not poison subsequent work', async t => {
+  const cache = new CommitWindow();
+  t.after(() => cache.dispose());
+  const rows = [{hash:'a', parents:['b','c']}, {hash:'b', parents:['c']}, {hash:'c', parents:[]}];
+  const abort = new AbortController();
+  const work = cache.layout(rows, true, abort.signal);
+  abort.abort();
+  await assert.rejects(work, {name:'AbortError'});
+  const signal = new AbortController().signal;
+  await cache.reserve(rows, signal);
+  const result = await cache.layout(rows, true, signal) as {rows: {edges: {target:number}[]}[]};
+  assert.deepEqual(result.rows[0].edges.map(edge => edge.target), [0,1]);
+});

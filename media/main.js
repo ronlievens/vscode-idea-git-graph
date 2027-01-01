@@ -232,7 +232,7 @@ window.addEventListener('message', (event) => {
     }
     // Finish the old frontier before evicting the prefix. Keep lanes, colors and
     // reconnect arrows exactly as they were for the overlapping rows.
-    const loadedHashes = prepareGraph(appendFrom);
+    const loadedHashes = prepareGraph(appendFrom, message.layout);
     if (appendFrom !== undefined && shift < 0) evictPrefix(-shift);
     if (anchor && session.positions.has(anchor)) commitList.scrollTop += (session.positions.get(anchor) - anchorIndex) * rowHeight;
     if (shift) commitList.scrollTop = Math.max(0, commitList.scrollTop + shift * rowHeight);

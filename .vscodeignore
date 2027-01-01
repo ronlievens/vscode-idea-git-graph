@@ -39,3 +39,4 @@ llms.txt
 !media/*.js
 media/modules/**
 media/main.js
+!dist/pageWorker.js

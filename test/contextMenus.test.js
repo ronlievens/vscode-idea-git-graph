@@ -90,7 +90,10 @@ test('Changes Plus exposes repository icons in the native title toolbar', () => 
 
 test('Changes Plus keeps view switches out of the title toolbar', () => {
   const menu = manifest.contributes.menus['view/title'].filter(item => item.when.startsWith('view == ideaGitGraph.changesPlusView'));
-  assert.equal(menu.length, 4);
+  assert.deepEqual(menu.map(item => item.command), [
+    'ideaGitGraph.refreshChangesPlus', 'ideaGitGraph.open', 'ideaGitGraph.changesPlus.updateProject',
+    'ideaGitGraph.applyPatch', 'ideaGitGraph.openPgpKeys'
+  ]);
   assert.ok(menu.every(item => item.group.startsWith('navigation')));
 });
 

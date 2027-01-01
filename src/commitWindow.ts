@@ -1,3 +1,4 @@
+import { PageWorker } from './pageWorker';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -6,6 +7,11 @@ const prefix = 'idea-graph-window-';
 const quota = 512 * 1024 * 1024;
 const lru = new Map<string, number>();
 let used = 0;
+const memory = new Map<string[], () => void>();
+function release(page: string[]) {
+  memory.get(page)?.();
+  memory.delete(page);
+}
 let queue = Promise.resolve();
 
 async function cleanup() {
@@ -37,6 +43,27 @@ const startup = cleanup().catch(() => {});
 // Logical pages retain a fixed row count for the webview slide protocol.
 // A page can occupy multiple independently byte-limited files.
 export class CommitWindow<T extends { hash: string }> {
+  private pinned = 0;
+
+  // Active rows are pinned while the host and renderer both display them.
+  // Reserve space for both copies and their decoded strings.
+  async reserve(rows: T[], signal: AbortSignal) {
+    const bytes = rows.length < 32 ? 4 * Buffer.byteLength(JSON.stringify(rows)) : await this.codec.convert<number>({ measure: rows }, signal);
+    await exclusive(async () => {
+      signal.throwIfAborted();
+      const delta = bytes - this.pinned;
+      while (memory.size && used + delta > quota) release(memory.keys().next().value!);
+      while (used + delta > quota) {
+        const path = lru.keys().next().value;
+        if (!path) throw Error('Active graph exceeds cache quota');
+        await discard(path);
+      }
+      used += delta;
+      this.pinned = bytes;
+    });
+  }
+
+  private codec = new PageWorker();
   private folder?: Promise<string>;
   private before: string[][] = [];
   private after: string[][] = [];
@@ -51,6 +78,10 @@ export class CommitWindow<T extends { hash: string }> {
   get offset() { return this.before.length * this.block; }
   get hasNext() { return this.after.length > 0; }
 
+  layout(commits: T[], collapse: boolean, signal: AbortSignal) {
+    return this.codec.convert({ commits, collapse }, signal);
+  }
+
   private async save(rows: T[], signal: AbortSignal) {
     await startup;
     signal.throwIfAborted();
@@ -62,6 +93,7 @@ export class CommitWindow<T extends { hash: string }> {
       const path = join(dir, String(this.serial++));
       await exclusive(async () => {
         signal.throwIfAborted();
+        while (memory.size && used + size > quota) release(memory.keys().next().value!);
         while (used + size > quota) {
           const oldest = lru.keys().next().value;
           if (!oldest || paths.includes(oldest)) throw new Error('Commit page exceeds disk quota');
@@ -76,8 +108,8 @@ export class CommitWindow<T extends { hash: string }> {
       size = 2;
     };
     try {
-      for (const row of rows) {
-        const json = JSON.stringify(row);
+      for (const json of await this.codec.convert<string[]>(rows, signal)) {
+        signal.throwIfAborted();
         const bytes = Buffer.byteLength(json);
         if (bytes + 2 > this.maxBytes) throw new RangeError('Commit exceeds disk block budget');
         if (size + bytes + Number(size > 2) > this.maxBytes) await flush();
@@ -93,7 +125,7 @@ export class CommitWindow<T extends { hash: string }> {
     }
   }
 
-  private read(paths: string[]) {
+  private read(paths: string[], signal?: AbortSignal) {
     return exclusive(async () => {
       const rows: T[] = [];
       for (const path of paths) {
@@ -101,7 +133,7 @@ export class CommitWindow<T extends { hash: string }> {
         if (!size) throw new Error('History cache expired. Refresh the graph.');
         lru.delete(path);
         lru.set(path, size);
-        rows.push(...JSON.parse(await readFile(path, 'utf8')));
+        rows.push(...await this.codec.convert<T[]>(await readFile(path, 'utf8'), signal));
       }
       return rows;
     });
@@ -117,11 +149,17 @@ export class CommitWindow<T extends { hash: string }> {
   }
 
   private warm(backwards: boolean) {
-    this.prefetch.clear();
+    for (const page of this.prefetch.keys()) release(page);
     if (!this.visible) return;
     for (const stack of backwards ? [this.before, this.after] : [this.after, this.before]) {
       const paths = stack[stack.length - 1];
-      if (paths) this.prefetch.set(paths, this.read(paths).catch(() => undefined));
+      if (!paths) continue;
+      const bytes = 4 * paths.reduce((sum, path) => sum + (lru.get(path) ?? 0), 0);
+      while (memory.size && used + bytes > quota) release(memory.keys().next().value!);
+      if (!bytes || used + bytes > quota) continue;
+      used += bytes;
+      memory.set(paths, () => { used -= bytes; this.prefetch.delete(paths); });
+      this.prefetch.set(paths, this.read(paths).catch(() => undefined));
     }
   }
 
@@ -139,7 +177,7 @@ export class CommitWindow<T extends { hash: string }> {
     const page = from[from.length - 1];
     if (!page) return rows;
     signal.throwIfAborted();
-    const loaded = await this.prefetch.get(page) ?? await this.read(page);
+    const loaded = await this.prefetch.get(page) ?? await this.read(page, signal);
     const evicted = backwards ? rows.slice(-this.block) : rows.slice(0, this.block);
     to.push(await this.save(evicted, signal));
     from.pop();
@@ -149,7 +187,10 @@ export class CommitWindow<T extends { hash: string }> {
   }
 
   dispose() {
-    this.prefetch.clear();
+    used -= this.pinned;
+    this.pinned = 0;
+    this.codec.dispose();
+    for (const page of this.prefetch.keys()) release(page);
     const folder = this.folder;
     if (folder) void exclusive(async () => {
       const dir = await folder;

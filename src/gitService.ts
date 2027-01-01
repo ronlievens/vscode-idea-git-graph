@@ -1,3 +1,4 @@
+import { records } from './gitProcess';
 import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { branchClassifier, largePackedHistory } from './graphPresentation';
@@ -191,13 +192,23 @@ export class GitService {
   async previewMergeConflicts(baseRef: string, targetRef: string, signal?: AbortSignal) {
     if (!isArgument(baseRef) || !isArgument(targetRef)) throw new Error(t('Invalid revision'));
     const args = ['merge-tree', '--write-tree', '--name-only', '-z', baseRef, targetRef];
-    const { code, stdout, stderr, truncated } = await gitResult(this.repository, args, { signal, env: { LC_ALL: 'C' } });
+    const conflictingFiles: string[] = [];
+    let tree = true, diagnostics = false;
+    const paths = records('\0', path => {
+      if (tree) tree = false;
+      else if (!path) diagnostics = true;
+      else if (!diagnostics) conflictingFiles.push(path);
+    });
+    const { code, stderr, truncated } = await gitResult(this.repository, args, {
+      signal, env: { LC_ALL: 'C' }, consume: paths.consume
+    });
+    paths.finish();
     if (truncated) throw new GitError(args, null, 'Merge preview too large');
     if (code === 129 && /unknown (?:option|switch).*write-tree|usage: git merge-tree/i.test(stderr))
       return { supported: false, hasConflicts: false, conflictingFiles: [] as string[] };
     if (code !== 0 && code !== 1) throw new GitError(args, code, stderr);
     // The tree ID and conflicted paths precede a blank field and diagnostic records.
-    const conflictingFiles = code === 1 ? stdout.toString().split('\0\0', 1)[0].split('\0').slice(1) : [];
+    if (!code) conflictingFiles.length = 0;
     return { supported: true, hasConflicts: code === 1, conflictingFiles };
   }
 
@@ -212,8 +223,11 @@ export class GitService {
 
   async containingBranches(hash: string, signal?: AbortSignal) {
     if (!isHash(hash)) throw new Error('Invalid commit');
-    const output = await this.run(['branch', '-a', '--contains', hash, '--format=%(refname)'], undefined, signal);
-    return output.split('\n').filter(ref => /^refs\/(heads|remotes)\//.test(ref));
+    const refs: string[] = [];
+    const lines = records('\n', ref => { if (/^refs\/(heads|remotes)\//.test(ref)) refs.push(ref); });
+    await this.run(['branch', '-a', '--contains', hash, '--format=%(refname)'], undefined, signal, lines.consume);
+    lines.finish();
+    return refs;
   }
 
   async myBranches(refs: Ref[], signal: AbortSignal) {

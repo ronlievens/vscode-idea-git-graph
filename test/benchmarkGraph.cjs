@@ -48,6 +48,33 @@ async function benchmark() {
     if ((await done)[0]) throw Error('fast-import failed');
     git('commit-graph', 'write', '--reachable');
     const service = new GitService(root), signal = new AbortController().signal;
+    for (const [phase, budget] of [['cold', 500], ['warm', 150]]) {
+      const probe = new GitCursor();
+      let last = performance.now(), block = 0;
+      const tick = () => {
+        const now = performance.now();
+        block = Math.max(block, now - last - 1);
+        last = now;
+      };
+      const timer = setInterval(tick, 1);
+      const start = last;
+      try {
+        const page = await service.log({cursor:probe, all:true, skip:0, limit, signal});
+        await window.reserve(page, signal);
+        const layout = await window.layout(page, true, signal);
+        if (layout.rows.length !== limit) throw Error('Incomplete worker layout');
+        tick();
+        const ms = performance.now() - start;
+        console.log({phase, ms, block});
+        if (page.length !== limit || ms > budget || block > 16) throw Error(phase + ' first page gate failed');
+      } finally { clearInterval(timer); probe.dispose(); }
+    }
+    const controller = new AbortController();
+    const pending = service.log({all:true, skip:0, limit:size, signal:controller.signal});
+    const abortStart = performance.now();
+    controller.abort();
+    await require('node:assert/strict').rejects(pending, {name:'AbortError'});
+    if (performance.now() - abortStart > 100) throw Error('Slow abort');
     const files = git('rev-parse', 'files').trim();
     git('branch', '-D', 'files');
     const fileCursor = new GitCursor();
