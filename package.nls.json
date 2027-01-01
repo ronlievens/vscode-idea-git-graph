@@ -1,4 +1,5 @@
 {
+  "command.openPgpKeys": "PGP Keys",
   "command.popup.update": "Update Project...",
   "command.popup.commit": "Commit...",
   "command.popup.push": "Push...",

@@ -1,0 +1,50 @@
+body {
+  color: var(--vscode-editor-foreground);
+  background: var(--vscode-editor-background);
+  font: var(--vscode-font-size) var(--vscode-font-family);
+  line-height: 1.5;
+  margin: 0;
+}
+main { max-width: 1080px; margin: auto; padding: 16px clamp(14px, 4vw, 48px) 24px; }
+h2, h3 { margin: 0; font-weight: 600; }
+h2 { font-size: 1.2em; }
+h3 { font-size: 1em; }
+section { margin-bottom: 36px; }
+header, article, .actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+section > header, article { justify-content: space-between; }
+article { padding: 16px 0; border-top: 1px solid var(--vscode-panel-border); gap: 16px; }
+article > div:first-child { flex: 1 1 340px; min-width: 0; }
+p, details { color: var(--vscode-descriptionForeground); margin: 4px 0; }
+section > p:last-of-type { margin-bottom: 14px; }
+summary { cursor: pointer; color: var(--vscode-textLink-foreground); }
+code { display: block; font-family: var(--vscode-editor-font-family); margin-top: 4px; }
+.fingerprint { color: var(--vscode-descriptionForeground); font-size: .94em; }
+h3, code, p, details { overflow-wrap: anywhere; }
+.badge { padding: 0 7px; border-radius: 10px; border: 1px solid currentColor; font-size: .9em; }
+.Valid { color: var(--vscode-testing-iconPassed); }
+.Untrusted { color: var(--vscode-editorWarning-foreground); }
+.Expired, .Revoked, .error { color: var(--vscode-editorError-foreground); }
+button {
+  background: var(--vscode-button-secondaryBackground);
+  color: var(--vscode-button-secondaryForeground);
+  border: 1px solid var(--vscode-button-border, transparent);
+  padding: 4px 10px;
+  border-radius: 3px;
+  font: inherit;
+  cursor: pointer;
+}
+button:hover { background: var(--vscode-button-secondaryHoverBackground); }
+.primary { color: var(--vscode-button-foreground); background: var(--vscode-button-background); }
+.primary:hover { background: var(--vscode-button-hoverBackground); }
+.stop::before { content: ''; display: inline-block; width: .7em; height: .7em; margin-right: .5em; background: currentColor; }
+.delete { background: transparent; color: var(--vscode-editorError-foreground); }
+.delete:hover { background: var(--vscode-list-hoverBackground); }
+button:focus-visible, summary:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
+button:disabled { opacity: .6; cursor: progress; }
+#unavailable {
+  margin: 0 0 16px;
+  padding: 10px 14px;
+  color: var(--vscode-editor-foreground);
+  background: var(--vscode-textBlockQuote-background);
+  border-left: 3px solid var(--vscode-editorInfo-foreground);
+}

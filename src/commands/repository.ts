@@ -1,3 +1,4 @@
+import { createPgpKeysPanel } from '../pgpKeysPanel';
 import { continueSplit } from '../historyEdit';
 import { confirmForcePush, showPushDialog } from '../pushDialog';
 import { undoLastAction, showReflog } from '../reflog';
@@ -186,6 +187,25 @@ export function registerRepositoryCommands(context: vscode.ExtensionContext, gra
         repos.forEach(repo => updateIndicator(repo));
       }
     } catch (error) { void vscode.window.showErrorMessage(t('Cannot update project: {0}', errorMessage(error))); }
+  }));
+  let keys: ReturnType<typeof createPgpKeysPanel> | undefined;
+  context.subscriptions.push({ dispose: () => keys?.panel.dispose() });
+  context.subscriptions.push(vscode.commands.registerCommand('ideaGitGraph.openPgpKeys', async (source?: vscode.SourceControl) => {
+    if (!vscode.workspace.isTrusted) return;
+    try {
+      const repo = await pickRepository(source);
+      if (!repo) return;
+      const path = repo.rootUri.fsPath;
+      if (keys) return keys.reveal(path);
+      keys = createPgpKeysPanel(vscode, context, path, async message => {
+        if (message.state !== 'done' || !keys) return;
+        const selected = keys.repository;
+        await keys.refresh();
+        const current = await getGitRepository(selected);
+        if (current) await refreshRepository(current);
+      });
+      keys.panel.onDidDispose(() => { keys = undefined; });
+    } catch (error) { void vscode.window.showErrorMessage(t('Git action failed: {0}', errorMessage(error))); }
   }));
   for (const [command, run] of [['applyPatch', applyPatchFile], ['createPatch', createChangesPatch]] as const) {
     context.subscriptions.push(vscode.commands.registerCommand(`ideaGitGraph.${command}`, async (source?: vscode.SourceControl) => {

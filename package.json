@@ -164,6 +164,7 @@
       { "command": "ideaGitGraph.stash", "category": "IDEA Git Graph", "title": "%command.stash%", "icon": "$(archive)", "enablement": "isWorkspaceTrusted" },
       { "command": "ideaGitGraph.context.containingBranches", "category": "IDEA Git Graph", "title": "%command.containingBranches%" },
       { "command": "ideaGitGraph.context.checkout", "category": "IDEA Git Graph", "title": "%command.checkout%", "tooltip": "%command.checkout.tooltip%" },
+      { "command": "ideaGitGraph.openPgpKeys", "category": "IDEA Git Graph", "title": "%command.openPgpKeys%", "icon": "$(key)", "enablement": "isWorkspaceTrusted" },
       { "command": "ideaGitGraph.applyPatch", "category": "IDEA Git Graph", "title": "%command.applyPatch%", "icon": "$(diff-added)", "enablement": "isWorkspaceTrusted" },
       { "command": "ideaGitGraph.createPatch", "category": "IDEA Git Graph", "title": "%command.createChangesPatch%", "icon": "$(diff)", "enablement": "isWorkspaceTrusted" },
       { "command": "ideaGitGraph.compareBranches", "category": "IDEA Git Graph", "title": "%command.compareBranches%" },
@@ -256,7 +257,8 @@
         { "command": "ideaGitGraph.refreshChangesPlus", "when": "view == ideaGitGraph.changesPlusView", "group": "navigation@1" },
         { "command": "ideaGitGraph.open", "when": "view == ideaGitGraph.changesPlusView", "group": "navigation@2" },
         { "command": "ideaGitGraph.changesPlus.updateProject", "when": "view == ideaGitGraph.changesPlusView", "group": "navigation@3" },
-        { "command": "ideaGitGraph.applyPatch", "when": "view == ideaGitGraph.changesPlusView", "group": "navigation@4" }
+        { "command": "ideaGitGraph.applyPatch", "when": "view == ideaGitGraph.changesPlusView", "group": "navigation@4" },
+        { "command": "ideaGitGraph.openPgpKeys", "when": "view == ideaGitGraph.changesPlusView", "group": "navigation@5" }
       ],
       "editor/context": [
         { "command": "ideaGitGraph.explorer.compareRef", "when": "resourceScheme == file", "group": "navigation@91" },
