@@ -169,3 +169,28 @@ export function registerGraphCommands(graph: GraphCommands) {
     panelDisposables.push(disposable);
   }
 }
+
+export async function activeReview(provider: {id:string; command:string; root:string}, repo: GitRepository) {
+  const extension = vscode.extensions.getExtension(provider.id);
+  if (!extension) return;
+  const api = extension.isActive && extension.exports;
+  if (provider.id === 'GitHub.vscode-pull-request-github' && typeof api?.getRepositoryDescription === 'function') {
+    const data = await api.getRepositoryDescription(repo.rootUri);
+    if (!data?.pullRequest) {
+      void vscode.window.showInformationMessage('No active pull request for this branch.');
+      return;
+    }
+    const pr = data.pullRequest;
+    if (!Number.isSafeInteger(pr.number)) return;
+    const commands = await vscode.commands.getCommands(true);
+    const threads = ['workbench.panel.comments.focus','workbench.action.focusCommentsPanel','github:activePullRequest.focus']
+      .find(id => commands.includes(id));
+    const action = await vscode.window.showQuickPick([
+      {label:'$(git-pull-request) #' + pr.number + ' ' + pr.title, command:provider.command},
+      ...(threads ? [{label:'$(comment-discussion) Review Threads', command:threads}] : [])
+    ],{title:repo.state.HEAD?.name});
+    if (action) await vscode.commands.executeCommand(action.command);
+    return;
+  }
+  await vscode.commands.executeCommand(provider.command);
+}

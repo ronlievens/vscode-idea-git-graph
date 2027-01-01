@@ -1,3 +1,5 @@
+import { reviewProvider, ReviewCache } from './graphPresentation';
+import { issueLinks } from './blame';
 import { panelKeys } from './panelKeys';
 import { idleMaintenance } from './repositoryInfo';
 import { autoRefresh } from './autoRefresh';
@@ -243,6 +245,15 @@ export function activate(context: vscode.ExtensionContext): void {
     const details = new CommitDetailsCache(service);
     let showAll: ((request: number, previous: boolean) => Promise<void>) | undefined;
     const issueUrls = new Set<string>();
+    const links = new ReviewCache<ReturnType<typeof issueLinks>>();
+    const origin = selectedRepository.state.remotes?.find(remote => remote.name === 'origin')?.fetchUrl;
+    let provider: ReturnType<typeof reviewProvider>;
+    const installed = (id: string) => !!vscode.extensions?.getExtension?.(id);
+    if (origin && (installed('GitHub.vscode-pull-request-github') || installed('GitLab.gitlab-workflow'))) {
+      void vscode.commands.getCommands(true).then(commands => {
+        provider = reviewProvider(origin, installed, commands);
+      }, () => {});
+    }
     let detailRequest = new AbortController();
     const cancelDetails = () => {
       details.hide();
@@ -769,6 +780,11 @@ export function activate(context: vscode.ExtensionContext): void {
       const git = service;
       try {
         if (!vscode.workspace.isTrusted) throw new Error(t('Workspace trust is required'));
+        if (isRecord(raw) && raw.type === 'activeReview') {
+          if (provider && raw.hash === selectedRepository.state.HEAD?.commit)
+            await (await import('./commands/graph')).activeReview(provider, selectedRepository);
+          return;
+        }
         if (isRecord(raw) && raw.type === 'gitPalette' && typeof raw.query === 'string')
           return vscode.commands.executeCommand('ideaGitGraph.palette', raw.query.slice(0, 256));
         if (isRecord(raw) && raw.type === 'sidebarCommand') {
@@ -971,13 +987,20 @@ export function activate(context: vscode.ExtensionContext): void {
             }
             if (message.keyboard) await delay(65, undefined, { signal });
             const metadata = (detail: CommitMetadata) => {
-              const tokenize = issueTokenizer(vscode.workspace.getConfiguration('ideaGitGraph', selectedRepository.rootUri));
+              const config = vscode.workspace.getConfiguration('ideaGitGraph', selectedRepository.rootUri);
+              const configured = issueTokenizer(config);
+              const tokenize = (text: string) => {
+                if (!provider || config.get<unknown[]>('autolinks', []).length || text.length > 8192) return configured(text);
+                const url = provider.issues;
+                return links.get(url + '\0' + text, () => issueLinks(text, [{prefix:'#',url}]));
+              };
               const subjectParts = tokenize(detail.subject);
               const bodyParts = tokenize(detail.body.replace(/^(?:[ \t\r]*\n)+/, '').trimEnd());
               for (const parts of [subjectParts, bodyParts]) {
                 for (const part of parts) if (part.url) issueUrls.add(part.url);
               }
-              return { subjectParts, bodyParts, hash, parents: detail.parents, author: detail.author, email: detail.email,
+              return { subjectParts, bodyParts, review: provider && hash === selectedRepository.state.HEAD?.commit
+                ? selectedRepository.state.HEAD.name : undefined, hash, parents: detail.parents, author: detail.author, email: detail.email,
                 date: detail.date, committer: detail.committer, refs: detailRefs(hash) };
             };
             let preview: Promise<boolean> | undefined;

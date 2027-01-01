@@ -117,6 +117,10 @@ function renderDetails() {
   const signatureBox = el('div', 'commit-signature');
   renderSignature(signatureBox, detail);
   meta.append(signatureBox);
+  if (detail.review) {
+    const label = t('Active review') + ' · ' + detail.review;
+    meta.append(button(label, label, () => send({ type:'activeReview', hash: detail.hash }), 'text-button'));
+  }
   info.append(meta);
   function messageText(tag, cls, parts) {
     const node = el(tag, cls);

@@ -77,3 +77,28 @@ export function branchClassifier(refs: Ref[], email: string, name: string) {
     }
   };
 }
+
+export function reviewProvider(remote: string, installed: (id: string) => boolean, commands: readonly string[]) {
+  const match = /^(?:https:\/\/|ssh:\/\/(?:git@)?|git@)(github\.com|gitlab\.com)[:/]([\w.-]+(?:\/[\w.-]+)+?)(?:\.git)?\/?$/i.exec(remote);
+  if (!match || match[2].split('/').some(part => part === '.' || part === '..')) return;
+  const github = match[1].toLowerCase() === 'github.com';
+  const id = github ? 'GitHub.vscode-pull-request-github' : 'GitLab.gitlab-workflow';
+  if (!installed(id)) return;
+  const command = (github ? ['pr.openDescription'] : ['gl.showCurrentBranchMr','gl.openCurrentBranchMr','gl.showCurrentBranchMergeRequest','gl.openCurrentBranchMergeRequest','gitlab.showCurrentBranchMr'])
+    .find(name => commands.includes(name));
+  if (!command) return;
+  const root = 'https://' + match[1] + '/' + match[2].replace(/\.git$/i, '');
+  return {id, command, root, issues: root + (github ? '/issues/<num>' : '/-/issues/<num>')};
+}
+
+export class ReviewCache<T> {
+  private entries = new Map<string,T>();
+  get size() { return this.entries.size; }
+  get(key: string, create: () => T) {
+    const value = this.entries.has(key) ? this.entries.get(key)! : create();
+    this.entries.delete(key);
+    if (this.entries.size >= 128) this.entries.delete(this.entries.keys().next().value!);
+    this.entries.set(key,value);
+    return value;
+  }
+}

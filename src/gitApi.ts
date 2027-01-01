@@ -39,7 +39,7 @@ export interface GitRepository {
       readonly behind?: number;
     };
     readonly mergeChanges: readonly GitChange[];
-    readonly remotes?: readonly { name: string }[];
+    readonly remotes?: readonly { name: string; fetchUrl?: string }[];
     readonly submodules?: readonly { name: string; path: string }[];
     readonly indexChanges: readonly GitChange[];
     readonly workingTreeChanges: readonly GitChange[];
