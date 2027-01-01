@@ -159,3 +159,14 @@ test('TextMate spans use inherited theme colors, UTF-16 offsets and independent 
   const comment = colors.indexOf('#123456'), keyword = colors.indexOf('#ABCDEF');
   assert.deepEqual(spans, [[0, 2, comment, 3, 4, comment], [3, 6, keyword], [0, 3, keyword]]);
 });
+
+test('viewport and overscan precede background work and cancellation stops it', async () => {
+  const { visitMergeLines } = await import('../src/mergeTokens');
+  const controller = new AbortController();
+  const order: number[] = [];
+  await assert.rejects(visitMergeLines(Array(100).fill('x'), (_, i) => {
+    order.push(i);
+    if (i === 50) setImmediate(() => controller.abort());
+  }, controller.signal, [50, 51]), { name: 'AbortError' });
+  assert.deepEqual(order, [47, 48, 49, 50, 51, 52, 53, 54]);
+});

@@ -68,6 +68,8 @@ export async function openMergePanel(git: GitService, initial: OperationState, r
   let openedHead = '';
   let transfer = '', transferId = 0;
   let highlightUri: vscode.Uri | undefined;
+  const tokenJobs: AbortController[] = [];
+  const cancelTokens = () => tokenJobs.splice(0).forEach(job => job.abort());
   const latest = [0, 0, 0];
   const chunkSize = 64 * 1024;
   async function update() {
@@ -120,11 +122,13 @@ export async function openMergePanel(git: GitService, initial: OperationState, r
           typeof request !== 'number' || !Number.isSafeInteger(request) || request <= latest[pane] ||
           typeof start !== 'number' || typeof end !== 'number' || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||
           start < 0 || end <= start || end - start > 128 * 1024) return;
+      tokenJobs[pane]?.abort();
+      const job = tokenJobs[pane] = new AbortController();
       latest[pane] = request;
       const { yours, base, theirs } = active.model;
       const text = [yours, base, theirs][pane].slice(start, end);
-      const highlight = await highlightMerge(vscode, highlightUri, [text]);
-      if (highlight && !signal.aborted && id === transferId && latest[pane] === request)
+      const highlight = await highlightMerge(vscode, highlightUri, [text], job.signal);
+      if (highlight && !job.signal.aborted && !signal.aborted && id === transferId && latest[pane] === request)
         await post({ type: 'tokens', id, request, pane, highlight });
       return;
     }
@@ -195,6 +199,7 @@ export async function openMergePanel(git: GitService, initial: OperationState, r
           await writeFile(path, result);
           await gitText(git.repository, ['add', '--', name]);
         }
+        cancelTokens();
         active = undefined;
         await post({ type: 'staged' });
         await update();
@@ -220,6 +225,7 @@ export async function openMergePanel(git: GitService, initial: OperationState, r
           return;
         }
         openedHead = head;
+        cancelTokens();
         active = await loadMerge(git.repository, name, signal);
         const model = active.model;
         highlightUri = canHighlightMerge(vscode, resourceUri, [model.yours, model.base, model.theirs]) ? resourceUri : undefined;
@@ -269,6 +275,7 @@ export async function openMergePanel(git: GitService, initial: OperationState, r
   panel.onDidDispose(() => {
     if (panels.get(git.repository) === reveal) panels.delete(git.repository);
     focus?.dispose();
+    cancelTokens();
     controller.abort();
     messages.dispose();
     known.clear();

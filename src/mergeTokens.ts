@@ -16,8 +16,36 @@ async function themeRules(path: string, seen = new Set<string>()): Promise<Rules
 }
 
 let engine: Promise<typeof onig> | undefined;
+const retryLine = Symbol();
+
+export async function visitMergeLines(lines: string[], visit: (line: string, index: number) => unknown,
+                                      signal?: AbortSignal, viewport?: readonly [number, number]) {
+  const first = viewport ? Math.max(0, viewport[0] - 3) : 0;
+  const end = viewport ? Math.min(lines.length, viewport[1] + 4) : lines.length;
+  let deadline = performance.now() + 8;
+  for (const [start, stop] of [[first, end], [0, Math.min(first, lines.length)], [Math.max(0, end), lines.length]]) {
+    if (start >= stop) continue;
+    if (start !== first) await new Promise<void>(resolve => setImmediate(resolve));
+    for (let i = start; i < stop; i++) {
+      if (performance.now() >= deadline) {
+        await new Promise<void>(resolve => setImmediate(resolve));
+        deadline = performance.now() + 8;
+      }
+      signal?.throwIfAborted();
+      if (visit(lines[i], i) === retryLine) {
+        await new Promise<void>(resolve => setImmediate(resolve));
+        signal?.throwIfAborted();
+        deadline = performance.now() + 8;
+        if (visit(lines[i], i) === retryLine) throw new Error('Merge tokenization timed out');
+      }
+    }
+  }
+  signal?.throwIfAborted();
+}
+
 export async function tokenizeMerge(texts: string[], scope: string, paths: Map<string, string>,
-                                    theme: string, overrides: Rules = []): Promise<Highlight> {
+                                    theme: string, overrides: Rules = [], signal?: AbortSignal, viewport?: readonly [number, number]): Promise<Highlight> {
+  signal?.throwIfAborted();
   engine ??= readFile(require.resolve('vscode-oniguruma/release/onig.wasm'))
     .then(bytes => onig.loadWASM(bytes)).then(() => onig);
   const registry = new Registry({
@@ -33,15 +61,25 @@ export async function tokenizeMerge(texts: string[], scope: string, paths: Map<s
     if (!grammar) throw new Error('Missing merge grammar');
     const colors: string[] = [];
     const palette = registry.getColorMap();
-    const deadline = Date.now() + 300;
+
     let count = 0;
-    const spans = texts.map(text => {
+    const spans: number[][] = [];
+    for (const text of texts) {
       const ranges: number[] = [];
-      let state = INITIAL, offset = 0;
-      for (const line of text.split('\n')) {
-        if (line.length > 20000 || Date.now() > deadline) throw new Error('Merge highlighting limit');
-        const result = grammar.tokenizeLine2(line, state, 25);
-        if (result.stoppedEarly) throw new Error('Merge tokenization timed out');
+      let state = INITIAL, previous = -1;
+      const lines = text.split('\n');
+      const offsets = [0];
+      for (const line of lines) offsets.push(offsets[offsets.length - 1] + line.length + 1);
+      const byLine: number[][] = [];
+      await visitMergeLines(lines, (line, index) => {
+        if (previous + 1 !== index) state = INITIAL;
+
+        const offset = offsets[index];
+        const ranges = byLine[index] = new Array<number>();
+        if (line.length > 20000) throw new Error('Merge highlighting limit');
+        const result = grammar.tokenizeLine2(line, state, 4);
+        if (result.stoppedEarly) return retryLine;
+        previous = index;
         state = result.ruleStack;
         const tokens = result.tokens;
         for (let i = 0; i < tokens.length; i += 2) {
@@ -53,10 +91,10 @@ export async function tokenizeMerge(texts: string[], scope: string, paths: Map<s
           colors[color] = palette[color];
           ranges.push(offset + tokens[i], offset + end, color);
         }
-        offset += line.length + 1;
-      }
-      return ranges;
-    });
+      }, signal, viewport);
+      for (const line of byLine) ranges.push(...line);
+      spans.push(ranges);
+    }
     return { colors, spans };
   } finally {
     registry.dispose();
@@ -70,7 +108,7 @@ export function canHighlightMerge(api: typeof import('vscode'), uri: import('vsc
   return texts.every(text => Buffer.byteLength(text) <= bytes && text.split('\n', lines + 1).length <= lines);
 }
 
-export async function highlightMerge(api: typeof import('vscode'), uri: import('vscode').Uri, texts: string[]) {
+export async function highlightMerge(api: typeof import('vscode'), uri: import('vscode').Uri, texts: string[], signal?: AbortSignal) {
   try {
     const theme = api.workspace.getConfiguration('workbench').get<string>('colorTheme');
     if (!theme) return;
@@ -90,7 +128,7 @@ export async function highlightMerge(api: typeof import('vscode'), uri: import('
     if (!scope || !path) return;
     const custom = api.workspace.getConfiguration('editor').get<Record<string, any>>('tokenColorCustomizations');
     return await tokenizeMerge(texts, scope, paths, path,
-      [...custom?.textMateRules ?? [], ...custom?.['[' + theme + ']']?.textMateRules ?? []]);
+      [...custom?.textMateRules ?? [], ...custom?.['[' + theme + ']']?.textMateRules ?? []], signal);
   } catch {
     // Missing working files, unsupported themes and expensive grammars still allow editing.
     return undefined;
