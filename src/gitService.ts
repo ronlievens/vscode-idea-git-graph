@@ -1,3 +1,4 @@
+import { truncatedDiff } from './gitProcess';
 import { records } from './gitProcess';
 import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
@@ -1084,7 +1085,7 @@ export class GitService {
       ...(truncated && { truncation: truncationInfo('maxBytes', diffLimit) }), hasMore, next: range ? undefined : next };
   }
 
-  async fileDiffPage(hash: string, path: string, offset: number, signal: AbortSignal) {
+  async fileDiffPage(hash: string, path: string, offset: number, signal: AbortSignal, viewport?: (text: string) => void) {
     this.paths([path]);
     if (!isHash(hash) || !Number.isSafeInteger(offset) || offset < 0) throw new Error(t('Invalid revision'));
     let bytes = 0, lines = 0, firstLine = 1, lastLine = 0, nextHunk = -1;
@@ -1108,6 +1109,10 @@ export class GitService {
           if (stop > start) lastLine = lines + 1;
           complete = stop < data.length || size >= diffLimit || (newline >= 0 && lines + 2 - firstLine >= 10000);
         }
+        if (viewport && (lastLine - firstLine >= 79 || size >= 32768)) {
+          viewport(text);
+          viewport = undefined;
+        }
         bytes += data.length;
         if (newline >= 0) { lines++; prefix = ''; lineStart = bytes; }
         i = end;
@@ -1121,10 +1126,33 @@ export class GitService {
   }
 
   /** Unified diff for one file against the first parent, including root commits. */
-  async fileHistoryDiff(revision: string, path: string, previousPath?: string, signal?: AbortSignal): Promise<string> {
+  async fileHistoryDiff(revision: string, path: string, previousPath?: string, signal?: AbortSignal, viewport?: (text: string) => void): Promise<string> {
     this.paths(previousPath === undefined ? [path] : [path, previousPath]);
     const hash = await this.revision(revision, signal);
-    return this.diffPreview(['diff-tree', '--root', '-m', '--first-parent', '--no-commit-id', '-r', '--no-ext-diff', '--no-textconv', '--no-color', '-p', '-M', '-l200', hash, '--', path, ...(previousPath ? [previousPath] : [])], signal);
+    const args = ['diff-tree', '--root', '-m', '--first-parent', '--no-commit-id', '-r', '--no-ext-diff', '--no-textconv', '--no-color', '-p', '-M', '-l200', hash, '--', path, ...(previousPath ? [previousPath] : [])];
+    if (!viewport) return this.diffPreview(args, signal);
+    let text = '', lines = 0, clipped = false;
+    await runGit(this.repository, args, { signal, maxBytes: diffLimit, onTruncate: () => { clipped = true; },
+      consume(chunk) {
+        let start = 0;
+        for (let i = chunk.indexOf('\n'); i >= 0; i = chunk.indexOf('\n', i + 1)) {
+          lines++;
+          if (lines === 80) {
+            text += chunk.slice(start, i + 1);
+            start = i + 1;
+            viewport?.(text);
+          }
+          if (lines > 10000) {
+            text += chunk.slice(start, i);
+            clipped = true;
+            return true;
+          }
+        }
+        text += chunk.slice(start);
+        return false;
+      }
+    });
+    return text + (clipped ? truncatedDiff : '');
   }
 
   async restoreFile(revision: string, path: string): Promise<void> {

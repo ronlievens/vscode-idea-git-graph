@@ -40,3 +40,4 @@ llms.txt
 media/modules/**
 media/main.js
 !dist/pageWorker.js
+!dist/mergeWorker.js

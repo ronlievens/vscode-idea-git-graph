@@ -1,7 +1,7 @@
 const esbuild = require('esbuild');
 
 const host = {
-  entryPoints: ['src/extension.ts', 'src/rebaseEditor.ts', 'src/pageWorker.ts'],
+  entryPoints: ['src/extension.ts', 'src/rebaseEditor.ts', 'src/pageWorker.ts', 'src/mergeWorker.ts'],
   outdir: 'dist',
   platform: 'node',
   target: 'node18',

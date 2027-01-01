@@ -244,7 +244,9 @@ export function unifiedGraph(panel: vscode.WebviewPanel, repos: GitRepository[],
       const { signal } = detailRequest = new AbortController();
       const [repo, hash] = raw.hash.split(':');
       try {
-        const patch = await services[Number(repo)].fileDiffPage(hash, raw.path, raw.offset, signal);
+        const patch = await services[Number(repo)].fileDiffPage(hash, raw.path, raw.offset, signal, text => {
+          if (!signal.aborted) void send({ type: 'rootPatch', request: raw.request, hash: raw.hash, path: raw.path, patch: { text } });
+        });
         if (!signal.aborted) await send({ type: 'rootPatch', request: raw.request, hash: raw.hash, path: raw.path, patch });
       } catch (error) { if (!signal.aborted) await send({ type: 'error', message: errorMessage(error) }); }
       return;

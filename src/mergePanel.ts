@@ -417,7 +417,10 @@ function dashboard(api: { postMessage(msg: unknown): void; getState(): any; setS
           }, 75);
         };
         field.classList.add('colored');
-        field.addEventListener('scroll', render);
+        let frame = 0;
+        field.addEventListener('scroll', () => {
+          if (!frame) frame = requestAnimationFrame(() => { frame = 0; render(); });
+        });
         const observer = new ResizeObserver(() => field.isConnected ? render() : observer.disconnect());
         observer.observe(field);
         render();

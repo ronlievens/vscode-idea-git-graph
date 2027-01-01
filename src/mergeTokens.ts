@@ -1,3 +1,4 @@
+import { Worker } from 'node:worker_threads';
 import { readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { parse } from 'jsonc-parser';
@@ -127,8 +128,21 @@ export async function highlightMerge(api: typeof import('vscode'), uri: import('
     }
     if (!scope || !path) return;
     const custom = api.workspace.getConfiguration('editor').get<Record<string, any>>('tokenColorCustomizations');
-    return await tokenizeMerge(texts, scope, paths, path,
-      [...custom?.textMateRules ?? [], ...custom?.['[' + theme + ']']?.textMateRules ?? []], signal);
+    signal?.throwIfAborted();
+    const rules = [...custom?.textMateRules ?? [], ...custom?.['[' + theme + ']']?.textMateRules ?? []];
+    return await new Promise<Highlight | undefined>(resolveJob => {
+      const worker = new Worker(resolve(__dirname, 'mergeWorker.js'), {
+        workerData: { texts, scope, paths, theme: path, rules }
+      });
+      const stop = () => { void worker.terminate(); };
+      signal?.addEventListener('abort', stop, { once: true });
+      worker.once('message', data => { resolveJob(signal?.aborted ? undefined : data); stop(); });
+      worker.once('error', () => resolveJob(undefined));
+      worker.once('exit', () => {
+        signal?.removeEventListener('abort', stop);
+        resolveJob(undefined);
+      });
+    });
   } catch {
     // Missing working files, unsupported themes and expensive grammars still allow editing.
     return undefined;

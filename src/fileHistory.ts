@@ -74,7 +74,8 @@ export function openFileHistory(git: GitService, path: string, revision?: string
     try {
       if (entry) {
         const { hash, path, previousPath } = entry;
-        const patch = entry.patch ?? await git.fileHistoryDiff(hash, path, previousPath, signal);
+        const patch = entry.patch ?? await git.fileHistoryDiff(hash, path, previousPath, signal,
+          preview => { void send({ type: 'diff', hash, patch: preview }); });
         send({ type: 'diff', hash, patch });
       } else {
         const limit = typeof message.pageSize === 'number' && Number.isInteger(message.pageSize)

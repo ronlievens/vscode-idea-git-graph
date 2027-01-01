@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parseHunks, readPatch, selectedPatch } from '../src/hunks';
+import { changedLines, parseHunks, readPatch, selectedPatch } from '../src/hunks';
 import { commitArguments, defaults } from '../src/commitOptions';
 import { GitService } from '../src/gitService';
 import { gitText } from '../src/gitProcess';
@@ -133,7 +133,14 @@ test('file diff pages preserve UTF-8 across the 10k line boundary', async t => {
   const { commit, git, service, signal } = await repository(t);
   await commit('é\n'.repeat(10080), 'large file');
   const hash = git('rev-parse', 'HEAD').trim();
-  const first = await service.fileDiffPage(hash, file, 0, signal);
+  const previews: string[] = [];
+  const start = performance.now();
+  const first = await service.fileDiffPage(hash, file, 0, signal, text => {
+    assert.ok(performance.now() - start <= 200);
+    previews.push(text);
+  });
+  assert.equal(previews.length, 1);
+  assert.equal(previews[0], first.text.split('\n').slice(0, 80).join('\n') + '\n');
   assert.equal(first.lastLine, 10000);
   assert.ok(first.truncated);
   assert.deepEqual(first.truncation, { truncated: true, reason: 'maxLines', limit: 10000 });
@@ -156,4 +163,9 @@ test('ref streaming publishes pinned remotes with locals and deduplicates later 
   assert.ok(batches[1].includes('refs/tags/example'));
   assert.equal(new Set(batches.flat()).size, refs.length);
   assert.equal(refs.length, 4);
+});
+
+test('line picker keeps source indices and independent line numbers', () => {
+  const hunk = {header:'',oldStart:7,newStart:10,lines:[' same','-old','+new','+more']};
+  assert.deepEqual(changedLines(hunk).map(item => [item.index,item.description]), [[1,'8'],[2,'11'],[3,'12']]);
 });

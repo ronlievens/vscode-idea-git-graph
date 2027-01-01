@@ -128,3 +128,14 @@ export async function contextLines(root: string, path: string, revision: string,
   if (bytes > 256 * 1024 || rows.some(row => /[\0\uFFFD]/.test(row))) invalid();
   return rows;
 }
+
+export function changedLines(hunk: Hunk) {
+  let old = hunk.oldStart, next = hunk.newStart;
+  return hunk.lines.flatMap((line, index) => {
+    const before = old, after = next;
+    if (!line.startsWith('+')) old++;
+    if (!line.startsWith('-')) next++;
+    return /^[+-]/.test(line) ? [{ index, label: line.split('\n', 1)[0],
+      description: String(line.startsWith('+') ? after : before) }] : [];
+  });
+}

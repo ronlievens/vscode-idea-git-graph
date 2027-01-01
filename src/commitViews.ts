@@ -8,7 +8,7 @@ import { Shelf } from './shelf';
 import { addToGitignore } from './fileActions';
 import { chooseShelf, listAction, listActions, LocalState, shelfAction } from './shelfActions';
 import { pickFixup, offerAutosquash } from './fixup';
-import { readPatch, readRawPatch, selectedPatch } from './hunks';
+import { changedLines, readPatch, readRawPatch, selectedPatch } from './hunks';
 import { gitText } from './gitProcess';
 import { t } from './l10n';
 import { join } from 'node:path';
@@ -607,10 +607,15 @@ export function registerCommitViews(context: vscode.ExtensionContext, refresh: (
     })), { placeHolder: path, matchOnDetail: true });
     if (!picked || signal.aborted) return;
     const actions = [staged ? 'Unstage Hunk' : 'Stage Hunk'];
+    const lineAction = staged ? t('Unstage Selected Lines') : t('Stage Selected Lines');
+    actions.push(lineAction);
     if (!staged) actions.push('Revert Hunk');
     if (lists) actions.push('Move Hunk to Changelist');
     const action = await vscode.window.showQuickPick(actions);
     if (!action || signal.aborted) return;
+    const lines = action === lineAction ? await vscode.window.showQuickPick(changedLines(hunks[picked.index]),
+      { canPickMany: true, placeHolder: path, title: lineAction }) : undefined;
+    if (signal.aborted || (action === lineAction && !lines?.length)) return;
     const move = action === 'Move Hunk to Changelist';
     const revert = action === 'Revert Hunk';
     const owner = move && lists && await vscode.window.showQuickPick(
@@ -630,7 +635,7 @@ export function registerCommitViews(context: vscode.ExtensionContext, refresh: (
         await lists.inspect(path, hunks, { index: picked.index, owner: owner.id });
         return;
       }
-      const patch = selectedPatch(raw, path, picked.index, undefined, staged || revert);
+      const patch = selectedPatch(raw, path, picked.index, lines?.map(line => line.index), staged || revert);
       await gitText(git.repository, ['apply', ...(revert ? [] : ['--cached']), ...(staged || revert ? ['--reverse'] : []),
         '--whitespace=nowarn', '-'], { input: patch, signal });
     });

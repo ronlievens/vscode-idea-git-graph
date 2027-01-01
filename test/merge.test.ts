@@ -170,3 +170,14 @@ test('viewport and overscan precede background work and cancellation stops it', 
   }, controller.signal, [50, 51]), { name: 'AbortError' });
   assert.deepEqual(order, [47, 48, 49, 50, 51, 52, 53, 54]);
 });
+
+test('large merge viewport processes visible lines before cancellation', async () => {
+  const { visitMergeLines } = await import('../src/mergeTokens');
+  const controller = new AbortController();
+  const visited: number[] = [];
+  await assert.rejects(visitMergeLines(Array(50000).fill('const x = 1'), (_, index) => {
+    visited.push(index);
+    if (index === 25003) controller.abort();
+  }, controller.signal, [25000,25001]), {name:'AbortError'});
+  assert.deepEqual(visited, [24997,24998,24999,25000,25001,25002,25003]);
+});
