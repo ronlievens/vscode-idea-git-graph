@@ -1,3 +1,4 @@
+import { resolveAvatars } from './localAvatars';
 import { reviewProvider, ReviewCache } from './graphPresentation';
 import { issueLinks } from './blame';
 import { panelKeys } from './panelKeys';
@@ -611,6 +612,7 @@ export function activate(context: vscode.ExtensionContext): void {
         const state = selectedRepository.state;
         const rows = page.map(commit => ({ ...commit, localCommit: local?.known.has(commit.hash) || undefined, bisect: bisect.marks.get(commit.hash), suspect: graph?.suspects.has(commit.hash) || undefined, refs: (byHash.get(commit.hash) || []).map(ref => ref.name).filter(name =>
             !myRefs || !/^refs\/(heads|remotes)\//.test(name) || myRefs.has(name)) }));
+        if (config.get('graph.showAvatars', false)) await resolveAvatars(git.repository, rows, signal);
         if (previewKey && !append && !jump && !history.offset && !refreshTimer) {
           allPreview = { key: previewKey, rows: rows.slice(0, initialLimit) };
         }
@@ -961,7 +963,7 @@ export function activate(context: vscode.ExtensionContext): void {
           const { signal } = detailRequest;
           const signature = await git.commitSignature(hash, signal);
           if (!signature || signal.aborted) return;
-          if (signature.status === 'E' && isOpenPgpKey(signature.key)) {
+          if (!('ssh' in signature) && signature.status === 'E' && isOpenPgpKey(signature.key)) {
             const action = t('Download Key');
             const choice = await vscode.window.showWarningMessage(
               t('Download OpenPGP key {0} from keyserver.ubuntu.com and import it into your GPG keyring?', signature.key),

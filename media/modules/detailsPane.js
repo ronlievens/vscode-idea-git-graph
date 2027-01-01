@@ -10,7 +10,15 @@ function renderSignature(meta, detail) {
   clear(meta);
   const { status, signer, key } = detail.signature || {};
   if (!status || status === 'N') return;
-  const hint = detail.signature.ssh ? detail.signature.diagnostic || t('SSH signature') : status === 'E' || status === 'U' ? t('Check the local GPG keyring and trust settings or gpg.ssh.allowedSignersFile for the signer and public key.') : '';
+  const setup = detail.signature.ssh ? detail.signature.diagnostic || t('SSH signature') : status === 'E' || status === 'U' ? t('Check the local GPG keyring and trust settings or gpg.ssh.allowedSignersFile for the signer and public key.') : '';
+  const hint = [setup, {
+    U: t('Confirm the signer identity and trust settings locally.'),
+    E: detail.signature.ssh ? t('Check the SSH signer principal and public key.') : t('Run gpg --list-keys and check gpg.program.'),
+    B: t('The signature does not match the commit.'),
+    X: t('Check the signature expiration date.'),
+    Y: t('Check whether a renewed public key is available.'),
+    R: t('The signing key was revoked.')
+  }[status]].filter(Boolean).join(' ');
   const [label, style, iconName] = {
     G: ['Good signature', 'good', 'pass'],
     U: ['Good signature (unknown trust)', 'good', 'pass'],
@@ -22,6 +30,8 @@ function renderSignature(meta, detail) {
   }[status] || ['Unknown signature status', 'warning', 'question'];
   const badge = el('span', 'signature-badge signature-' + style);
   badge.title = [t(label), t('Git status: {status}', { status }), signer, key, hint].filter(Boolean).join(' · ');
+  badge.setAttribute('role','status');
+  badge.setAttribute('aria-label',badge.title);
   badge.append(icon(iconName));
   badge.append(el('span', '', [t(label), signer, key].filter(Boolean).join(' · ')));
   if (!detail.signature.ssh && status === 'E' && /^(?:[a-f0-9]{16}|[a-f0-9]{40}|[a-f0-9]{64})$/i.test(key)) {

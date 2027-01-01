@@ -307,8 +307,10 @@ section pre{height:4em;overflow:auto;padding:4px;margin:0;font-family:var(--vsco
 .editor code{overflow:hidden;pointer-events:none}
 .editor samp{display:block;font:inherit}
 .editor textarea.colored:not(:focus){opacity:0}
+body:is(.vscode-high-contrast,.vscode-high-contrast-light) .editor textarea.colored:not(:focus){opacity:1}
+body:is(.vscode-high-contrast,.vscode-high-contrast-light) button{outline:1px solid var(--vscode-contrastBorder)}
 .editor textarea.colored:focus{caret-color:var(--vscode-editor-foreground)}
-textarea:focus{outline:1px solid var(--vscode-list-focusOutline);outline-offset:-1px}
+textarea:focus{outline:1px solid var(--vscode-list-focusOutline,var(--vscode-focusBorder));outline-offset:-1px}
 .current textarea::selection{background:var(--vscode-diffEditor-removedTextBackground)}
 .incoming textarea::selection{background:var(--vscode-diffEditor-insertedTextBackground)}
 body:has(main) :is(header,nav){display:none}
@@ -339,7 +341,10 @@ function dashboard(api: { postMessage(msg: unknown): void; getState(): any; setS
     return node;
   }
   function button(parent: Element, label: string, click: () => void) {
-    add(parent, 'button', label).onclick = click;
+    const control = add(parent, 'button', label);
+    const group = parent.closest('section')?.getAttribute('aria-label');
+    if (group) control.setAttribute('aria-label', label + ' · ' + group);
+    control.onclick = click;
   }
   function send(msg: object) {
     document.body.inert = true;
@@ -352,6 +357,8 @@ function dashboard(api: { postMessage(msg: unknown): void; getState(): any; setS
     tokenReplies.clear();
     const main = add(document.body, 'main');
     const bar = add(main, 'div');
+    bar.setAttribute('role', 'group');
+    bar.setAttribute('aria-label', 'Conflict actions');
     add(bar, 'strong', name);
     const status = add(bar, 'span');
     status.setAttribute('role', 'status');

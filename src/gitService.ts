@@ -938,7 +938,10 @@ export class GitService {
       if (i > 0) values.set(entry.slice(0, i), entry.slice(i + 1).trim());
     }
     const format = verifySSH ? 'ssh' : values.get('gpg.format')?.toLowerCase() || 'openpgp';
-    if (format !== 'ssh') return signingStatus(format, 'missing', 'missing');
+    if (format !== 'ssh') {
+      const key = values.get('user.signingkey');
+      return signingStatus(format, !key ? 'missing' : /^-|[\r\n]/.test(key) ? 'invalid' : 'configured', 'missing');
+    }
     const check = async (value: string | undefined, signers: boolean): Promise<SigningSetting> => {
       if (!value) return 'missing';
       const publicKey = /^(?:ssh-|ecdsa-|sk-)[\w@.-]+\s+[A-Za-z0-9+/]{32,}={0,2}(?:\s|$)/;

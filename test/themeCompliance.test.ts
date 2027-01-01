@@ -67,3 +67,15 @@ test('canvas and merge use ordered native theme fallbacks', () => {
   const css = readFileSync('src/mergePanel.ts', 'utf8');
   assert.equal(css.match(/var\(--vscode-merge-\w+, var\(--vscode-diffEditor-\w+, var\(--vscode-editor-selectionBackground\)\)\)/g)?.length, 6);
 });
+
+test('merge and signing controls expose region labels and high contrast fallbacks', () => {
+  const panel = readFileSync('src/mergePanel.ts','utf8');
+  assert.match(panel,/field.setAttribute\('aria-label', title\)/);
+  assert.match(panel,/control.setAttribute\('aria-label', label \+ ' · ' \+ group\)/);
+  assert.match(panel,/vscode-high-contrast-light.*var\(--vscode-contrastBorder\)/);
+  const changes = readFileSync('src/commitViewHtml.ts','utf8');
+  assert.match(changes,/id="signingStatus" role="status" aria-atomic="true"/);
+  assert.match(changes,/id="drawer" role="group" aria-label="Commit Options"/);
+  const detail = readFileSync('media/modules/detailsPane.js','utf8');
+  assert.match(detail,/badge.setAttribute\('aria-label',badge.title\)/);
+});

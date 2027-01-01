@@ -30,7 +30,7 @@
   "command.containingBranches": "Branches Containing Commit",
   "capabilities.untrustedWorkspaces": "Git Graph runs Git, hooks and configured tools from the repository, so it requires a trusted workspace.",
   "configuration.graph.columns.description": "Visible graph columns in display order. Unified history includes the repository by default.",
-  "configuration.graph.showAvatars.description": "Show author initials in the author column.",
+  "configuration.graph.showAvatars.description": "Show local initials using Git mailmap and repository user settings. No avatar service is contacted.",
   "configuration.graph.showTimeline.description": "Show a date scrubber for loaded commits.",
   "command.lfs.inspect": "LFS: Inspect Files, Locks and Tracking",
   "command.lfs.status": "LFS: Status",

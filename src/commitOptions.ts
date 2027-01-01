@@ -85,6 +85,10 @@ export type SigningSetting = 'missing' | 'invalid' | 'configured';
 
 export function signingStatus(format: string, key: SigningSetting, signers: SigningSetting) {
   const issues: string[] = [];
+  if (format === 'openpgp' && key === 'missing')
+    issues.push(t('Git will use the default OpenPGP key. Set user.signingkey to a fingerprint to select a specific key.'));
+  if (format === 'openpgp' && key === 'invalid')
+    issues.push(t('Check user.signingkey and list local signing keys with gpg --list-secret-keys.'));
   if (format === 'ssh') {
     if (key !== 'configured') issues.push(key === 'missing'
       ? t('Set user.signingkey to an SSH key file or an agent public key.')

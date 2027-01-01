@@ -12,7 +12,10 @@ const el = (tag, className, text) => {
 const button = (label, title, handler, className = '') => {
   const node = el('button', className, label);
   node.type = 'button';
-  if (title) node.title = title;
+  if (title) {
+    node.title = title;
+    if (!label || !/[a-z0-9]/i.test(label)) node.setAttribute('aria-label', title);
+  }
   node.addEventListener('click', handler);
   return node;
 };

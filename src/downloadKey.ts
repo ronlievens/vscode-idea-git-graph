@@ -8,8 +8,9 @@ export function isOpenPgpKey(key: string) {
 
 export async function downloadKey(key: string, signal: AbortSignal) {
   if (!isOpenPgpKey(key)) throw new Error('Invalid OpenPGP key ID');
+  signal.throwIfAborted();
   const response = await fetch('https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x' + key,
-    { redirect: 'error', signal: AbortSignal.timeout(30000) });
+    { redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]) });
   if (!response.ok || !response.body) throw new Error('Key download failed (HTTP ' + response.status + ')');
   const chunks: Buffer[] = [];
   let size = 0;
@@ -19,7 +20,10 @@ export async function downloadKey(key: string, signal: AbortSignal) {
     if (done) break;
     signal.throwIfAborted();
     size += chunk.length;
-    if (size > 1024 * 1024) throw new Error('Public key exceeds 1 MiB');
+    if (size > 1024 * 1024) {
+      await reader.cancel();
+      throw new Error('Public key exceeds 1 MiB');
+    }
     chunks.push(Buffer.from(chunk));
   }
   const data = Buffer.concat(chunks);

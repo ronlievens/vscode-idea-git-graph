@@ -83,3 +83,26 @@ test('SSH signature tooltip follows Git verification and local signer changes', 
   const missing = await verify();
   assert.ok(missing && 'diagnostic' in missing && String(missing.diagnostic).includes('allowedSignersFile'));
 });
+
+test('OpenPGP setup hints distinguish default key selection and invalid overrides', async () => {
+  const { signingStatus } = await import('../src/commitOptions');
+  assert.match(signingStatus('openpgp','missing','missing').issues.join(' '), /user.signingkey/);
+  assert.match(signingStatus('openpgp','invalid','missing').issues.join(' '), /list-secret-keys/);
+  assert.deepEqual(signingStatus('openpgp','configured','missing').issues, []);
+});
+
+test('avatar names use mailmap before local config and preserve raw commit identities', async t => {
+  const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
+  const { resolveAvatars } = await import('../src/localAvatars');
+  const cwd = await mkdtemp(join(tmpdir(),'avatar-'));
+  t.after(() => rm(cwd,{recursive:true,force:true}));
+  const git = (...args:string[]) => execFileSync('git',args,{cwd});
+  git('init','-q');
+  git('config','user.name','Local User');
+  git('config','user.email','local@example.org');
+  await writeFile(join(cwd,'.mailmap'),'Canonical Name <author@example.org>\n');
+  const rows = ['author','local','other'].map(user => ({author:'Original',email:user+'@example.org',avatarName:''}));
+  await resolveAvatars(cwd,rows,new AbortController().signal);
+  assert.deepEqual(rows.map(row => row.avatarName),['Canonical Name','Local User','']);
+  assert.ok(rows.every(row => row.author === 'Original'));
+});

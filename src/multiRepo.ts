@@ -1,3 +1,4 @@
+import { resolveAvatars } from './localAvatars';
 import { coordinateRoots, recoverWorkspace, WorkspaceAction } from './updateProject';
 import { TrackingQueue } from './branchSidebar';
 import { autoRefresh } from './autoRefresh';
@@ -112,12 +113,17 @@ export function unifiedGraph(panel: vscode.WebviewPanel, repos: GitRepository[],
       if (!append) { history.dispose(); history = new CommitWindow<Row>(); rows.clear(); }
       refs = result.trees;
       const commits = result.commits.filter(commit => !rows.has(commit.hash));
+      for (const i of new Set(commits.map(commit => commit.repo))) {
+        if (settings.read().showAvatars)
+          await resolveAvatars(services[i].repository,commits.filter(commit => commit.repo === i),signal);
+      }
       if (rows.size + commits.length > history.capacity) {
         const active = [...rows.values(), ...commits];
         await history.trim(active, signal);
         signal.throwIfAborted();
         rows = new Map(active.map(row => [row.hash, row]));
       } else for (const commit of commits) rows.set(commit.hash, commit);
+      await history.reserve([...rows.values()], signal);
       history.more = result.hasMore;
       await send({ type: 'state', state: { commits, appendFrom, windowOffset: history.offset, slide: append, hasMore: result.hasMore,
         refs: append ? undefined : roots() } });

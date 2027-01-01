@@ -40,8 +40,8 @@ const commit = () => `
     <button id="stash" role="menuitem"><span class="codicon codicon-archive"></span>${text(t('Stash Changes'))}</button>
   </div>
 </div>
-<div id="drawer" hidden>
-  <div id="signingStatus" role="status" hidden></div>
+<div id="drawer" role="group" aria-label="Commit Options" hidden>
+  <div id="signingStatus" role="status" aria-atomic="true" hidden></div>
 <fieldset><legend>Git</legend>
   <label class="author">Author<input id="author" type="text" placeholder="Name &lt;email&gt;"></label>
   <label><input id="amend" type="checkbox">Amend</label>
@@ -173,6 +173,7 @@ summary:is(:focus-within,:active), .row.selected {
 summary:focus,.file:focus { outline:1px solid var(--vscode-list-focusAndSelectionOutline,var(--vscode-list-focusOutline,var(--vscode-focusBorder))); outline-offset:-1px }
 .file { flex:1; display:flex; align-self:stretch; align-items:center; gap:var(--gap); min-width:0; text-align:left }
 img.file-type { width:var(--icon-size); height:var(--icon-size) }
+#signingStatus { padding:4px; background:var(--vscode-badge-background); color:var(--vscode-badge-foreground); border:1px solid var(--vscode-contrastBorder) }
 .problem-error { color:var(--vscode-problemsErrorIcon-foreground) }
 .problem-warning { color:var(--vscode-problemsWarningIcon-foreground) }
 .file-type { flex:0 0 var(--icon-size); text-align:center; font-size:.85em; font-weight:700; color:var(--vscode-symbolIcon-fileForeground,var(--vscode-foreground)) }

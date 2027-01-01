@@ -112,8 +112,9 @@ function renderCommits() {
   }
 }
 function avatar(commit) {
-  const initials = (commit.author || '?').trim().split(/\s+/).slice(0, 2).map(word => Array.from(word)[0]).join('').toUpperCase();
+  const initials = (commit.avatarName || commit.author || '?').trim().split(/\s+/).slice(0, 2).map(word => Array.from(word)[0]).join('').toUpperCase();
   const badge = el('span', 'author-avatar', initials);
+  badge.title = commit.avatarName || commit.author || '';
   badge.setAttribute('aria-hidden', 'true');
   return badge;
 }
