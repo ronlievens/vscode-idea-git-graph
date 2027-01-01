@@ -76,6 +76,7 @@
   "command.bisectBad": "Bisect: Mark Bad",
   "command.bisectGood": "Bisect: Mark Good",
   "command.bisectStart": "Start Bisect (Mark Bad)",
+  "command.coordinate": "Coordinate Workspace Repositories",
   "command.palette": "Git Command Palette",
   "command.redoLastAction": "Redo Last Git Action",
   "command.undoLastAction": "Undo Last Git Action",

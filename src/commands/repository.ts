@@ -186,6 +186,22 @@ export function registerRepositoryCommands(context: vscode.ExtensionContext, gra
     } catch (error) { void vscode.window.showErrorMessage(t('Cannot open Git repository: {0}', String(error))); }
   }));
 
+  context.subscriptions.push(vscode.commands.registerCommand('ideaGitGraph.coordinate', async () => {
+    if (!vscode.workspace.isTrusted) return;
+    const { workspaceBranchLabel } = await import('../branchPopup');
+    const roots = (await getGitRepositories()).filter(repo => repo.rootUri.scheme === 'file');
+    const selected = await vscode.window.showQuickPick(roots.map(repo => ({
+      label: repo.rootUri.fsPath, description: workspaceBranchLabel(repo), repo, picked: true
+    })), {canPickMany:true, title:t('Workspace repositories')});
+    if (!selected?.length) return;
+    const action = await vscode.window.showQuickPick((['checkout','fetch','pull','rebase','preview'] as const)
+      .map((id,i) => ({id,label:['Checkout Branch','Fetch','Pull (fast-forward only)','Pull with Rebase','Push Preflight'][i]})));
+    if (!action) return;
+    const branch = action.id === 'checkout' ? await vscode.window.showInputBox({prompt:t('Local branch name')}) : '';
+    if (branch === undefined) return;
+    await (await import('../multiRepo')).workspaceOperation(vscode,selected.map(item => item.repo),action.id,branch);
+    await graph.refreshGraph();
+  }));
   const updating = new Set<string>();
   context.subscriptions.push(vscode.commands.registerCommand('ideaGitGraph.updateProject', async (source?: vscode.SourceControl) => {
     if (!vscode.workspace.isTrusted) { void vscode.window.showWarningMessage(t('IDEA Git requires a trusted workspace.')); return; }

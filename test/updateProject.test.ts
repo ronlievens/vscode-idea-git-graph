@@ -225,3 +225,27 @@ test('Smart Update retries a blocked rebase and restores unstaged edits', async 
   assert.equal(read('other'), 'local edits\n');
   assert.equal(git('stash', 'list'), '');
 });
+
+test('coordinated checkout detects divergence and offers guarded rollback on the second failure', async t => {
+  const { coordinateRoots, recoverWorkspace, diverged } = await import('../src/updateProject');
+  assert.equal(diverged(2,1),true);
+  assert.equal(diverged(0,1),false);
+  const a = fixture(t), b = fixture(t);
+  const roots = [a.rootUri.fsPath,b.rootUri.fsPath];
+  const signal = new AbortController().signal;
+  a.git('branch','topic');
+  await assert.rejects(coordinateRoots(roots,'checkout','topic',signal,()=>{},async()=>assert.fail()));
+  assert.equal(a.git('branch','--show-current'),'main');
+  b.git('branch','topic');
+  let restored = false;
+  await assert.rejects(coordinateRoots(roots,'checkout','topic',signal,(root,phase) => {
+    if (root === roots[1] && phase === 'checkout') b.dirty('file');
+  },async step => {
+    assert.equal(a.git('branch','--show-current'),'topic');
+    await recoverWorkspace(step,signal);
+    restored = true;
+  }));
+  assert.equal(restored,true);
+  assert.equal(a.git('branch','--show-current'),'main');
+  assert.equal(b.read('file'),'local edits\n');
+});

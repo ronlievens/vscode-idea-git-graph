@@ -2,7 +2,7 @@
   "name": "idea-git-graph",
   "displayName": "%extension.displayName%",
   "description": "%extension.description%",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "publisher": "ronlievens",
   "license": "MIT",
   "repository": {
@@ -99,6 +99,7 @@
       { "command": "ideaGitGraph.previousConflict", "key": "shift+alt+f8", "when": "isWorkspaceTrusted && gitOpenRepositoryCount > 0" }
     ],
     "commands": [
+      {"command":"ideaGitGraph.coordinate","title":"%command.coordinate%","category":"IDEA Git Graph","enablement":"isWorkspaceTrusted"},
       {"command":"ideaGitGraph.palette","title":"%command.palette%","category":"IDEA Git Graph","enablement":"isWorkspaceTrusted"},
       {"command":"ideaGitGraph.redoLastAction","title":"%command.redoLastAction%","category":"IDEA Git Graph","enablement":"isWorkspaceTrusted"},
       {"command": "ideaGitGraph.popup.update", "title": "%command.popup.update%", "category": "IDEA Git Graph", "enablement": "isWorkspaceTrusted"},

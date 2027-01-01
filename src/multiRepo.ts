@@ -1,3 +1,4 @@
+import { coordinateRoots, recoverWorkspace, WorkspaceAction } from './updateProject';
 import { TrackingQueue } from './branchSidebar';
 import { autoRefresh } from './autoRefresh';
 import { Timeline, timelineGroup } from './timeline';
@@ -214,27 +215,9 @@ export function unifiedGraph(panel: vscode.WebviewPanel, repos: GitRepository[],
       const selected = repos.filter((_, i) => (raw.repos as unknown[]).includes(i));
       if (!selected.length) return;
       batch = true;
-      const signal = lifetime.signal;
       try {
-        if (action !== 'preview' && !await vs.window.showWarningMessage(
-          action + ' · ' + selected.map(repo => names[repos.indexOf(repo)]).join(', '), { modal: true }, 'Continue')) return;
-        const report: string[] = [];
-        for (const repo of selected) {
-          if (signal.aborted) return;
-          const i = repos.indexOf(repo);
-          statusChanged(i, 'loading');
-          try {
-            const args = action === 'preview' ? ['push', '--dry-run', '--porcelain', '--no-verify'] :
-              action === 'pull' ? ['pull', '--ff-only'] : ['fetch'];
-            const output = await gitText(services[i].repository, args, { signal });
-            report.push(names[i] + '\n' + (output.trim() || '✓'));
-            if (!signal.aborted) statusChanged(i, 'ready');
-          } catch (error) {
-            report.push(names[i] + '\n' + errorMessage(error));
-            if (!signal.aborted) statusChanged(i, 'error', errorMessage(error));
-          }
-        }
-        if (!signal.aborted) await vs.window.showTextDocument(await vs.workspace.openTextDocument({ content: report.join('\n\n') }), vs.ViewColumn.Beside);
+        await workspaceOperation(vs, selected, action, '', lifetime.signal, (root, status, error) =>
+          statusChanged(repos.findIndex(repo => repo.rootUri.fsPath === root), status, error));
       } finally { batch = false; }
       return;
     }
@@ -319,4 +302,44 @@ export function unifiedGraph(panel: vscode.WebviewPanel, repos: GitRepository[],
     disposables.forEach(d => d.dispose());
   });
   return () => load();
+}
+
+export async function workspaceOperation(vs: typeof vscode, repos: GitRepository[], action: WorkspaceAction,
+  branch = '', lifetime?: AbortSignal, status?: (root:string, state:string, error?:string) => void) {
+  if (!vs.workspace.isTrusted || !repos.length) return;
+  const roots = repos.map(repo => repo.rootUri.fsPath);
+  const title = action + (branch ? ' · ' + branch : '');
+  if (action !== 'preview' && !await vs.window.showWarningMessage(title,
+    {modal:true,detail:roots.join('\n')}, t('Continue'))) return;
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  if (lifetime?.aborted) return;
+  lifetime?.addEventListener('abort',cancel,{once:true});
+  const results: string[] = [];
+  let active = '';
+  try {
+    await vs.window.withProgress({location:vs.ProgressLocation.Notification,title,cancellable:true},async (progress,token) => {
+      const listener = token.onCancellationRequested(cancel);
+      try {
+        await coordinateRoots(roots,action,branch,controller.signal,(root,phase) => {
+          progress.report({message:root+' · '+phase.slice(0,120)});
+          active = root;
+          status?.(root,phase === action ? 'loading' : 'ready');
+          results.push(root+' · '+phase.slice(0,8192));
+        },async step => {
+          const restore = t('Restore');
+          if (await vs.window.showWarningMessage(t('Restore the previous revision?'),
+            {modal:true,detail:[step.before.root,step.before.branch,step.before.head].join('\n')},restore) === restore)
+            await recoverWorkspace(step,new AbortController().signal);
+        });
+      } finally { listener.dispose(); }
+    });
+  } catch (error) {
+    if (active && !lifetime?.aborted) status?.(active,'error',errorMessage(error));
+    results.push(errorMessage(error),t('Check the failed repository for unfinished operations before retrying.'));
+  } finally {
+    lifetime?.removeEventListener('abort',cancel);
+    for (const repo of repos) await repo.status().catch(() => {});
+  }
+  if (!lifetime?.aborted) await vs.window.showTextDocument(await vs.workspace.openTextDocument({content:results.join('\n')}),vs.ViewColumn.Beside);
 }

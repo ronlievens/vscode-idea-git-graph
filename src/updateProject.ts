@@ -1,3 +1,6 @@
+import { readdir } from 'node:fs/promises';
+import { gitText } from './gitProcess';
+import { isArgument } from './validation';
 import { smartUpdate } from './refCheckout';
 import { publishedWarning } from './published';
 import type * as vscode from 'vscode';
@@ -112,4 +115,83 @@ export async function updateWorkspace(api: Api, repositories: GitRepository[], r
   const options = { modal: true, detail: results.join('\n') };
   if (updated === repositories.length) void api.window.showInformationMessage(title, options);
   else void api.window.showWarningMessage(title, options);
+}
+
+export type WorkspaceAction = 'checkout' | 'fetch' | 'pull' | 'rebase' | 'preview';
+type Snapshot = {root:string; head:string; branch:string};
+export type Recovery = { before:Snapshot; after:Snapshot };
+
+export function diverged(ahead = 0, behind = 0) { return ahead > 0 && behind > 0; }
+
+async function snapshot(root: string, signal: AbortSignal, clean: boolean): Promise<Snapshot> {
+  const read = async (...args:string[]) => (await gitText(root,args,{signal})).trim();
+  const branch = await read('branch','--show-current');
+  if (clean) {
+    if (!branch) throw Error(t('Detached HEAD'));
+    if (await gitText(root,['status','--porcelain','-z','--ignore-submodules=none'],{signal,maxBytes:1}))
+      throw Error(t('Commit or stash local changes first.'));
+    const dir = await read('rev-parse','--absolute-git-dir');
+    const markers = await readdir(dir);
+    if (markers.some(name => /^(rebase-apply|rebase-merge|sequencer|MERGE_HEAD|CHERRY_PICK_HEAD|REVERT_HEAD|BISECT_LOG)$/.test(name)))
+      throw Error(t('Finish the current Git operation first.'));
+  }
+  return {root,branch,head:await read('rev-parse','--verify','HEAD')};
+}
+
+export async function recoverWorkspace({before,after}: Recovery, signal: AbortSignal) {
+  const current = await snapshot(before.root,signal,true);
+  if (current.head !== after.head || current.branch !== after.branch)
+    throw Error(t('Repository changed. Recovery cancelled.'));
+  if (before.branch !== after.branch) {
+    const tip = await gitText(before.root,['rev-parse','--verify','refs/heads/'+before.branch],{signal});
+    if (tip.trim() !== before.head) throw Error(t('Previous branch has moved.'));
+    await gitText(before.root,['switch','--no-guess','--no-overwrite-ignore','--',before.branch],{signal});
+  } else await gitText(before.root,['reset','--keep',before.head],{signal});
+}
+
+export async function coordinateRoots(roots:string[], action: WorkspaceAction, branch:string, signal:AbortSignal,
+  report:(root:string,phase:string)=>void, recover:(step:Recovery)=>Promise<void>) {
+  const plans: Snapshot[] = [], completed: Recovery[] = [];
+  const clean = action !== 'fetch' && action !== 'preview';
+  let active = '';
+  try {
+    for (const root of new Set(roots)) {
+      active = root;
+      report(root,t('Preflight'));
+      const before = await snapshot(root,signal,clean);
+      if (action === 'checkout') {
+        if (!isArgument(branch)) throw Error(t('Invalid branch'));
+        await gitText(root,['check-ref-format','refs/heads/'+branch],{signal});
+        await gitText(root,['show-ref','--verify','--quiet','refs/heads/'+branch],{signal});
+        const trees = await gitText(root,['worktree','list','--porcelain','-z'],{signal});
+        if (branch !== before.branch && trees.split('\0').includes('branch refs/heads/'+branch))
+          throw Error(t('Branch already checked out in another worktree.'));
+      } else if (action === 'pull' || action === 'rebase') {
+        await gitText(root,['rev-parse','--verify','@{upstream}'],{signal});
+      }
+      plans.push(before);
+    }
+    for (const before of plans) {
+      active = before.root;
+      report(active,action);
+      const current = await snapshot(active,signal,clean);
+      if (before.head !== current.head || before.branch !== current.branch) throw Error(t('Repository changed.'));
+      const args = action === 'checkout' ? ['switch','--no-guess','--no-overwrite-ignore','--',branch] :
+        action === 'preview' ? ['push','--dry-run','--porcelain','--no-verify'] :
+        action === 'fetch' ? ['fetch'] : ['pull',action === 'pull' ? '--ff-only' : '--rebase','--no-autostash'];
+      const output = await gitText(active,args,{signal});
+      if (clean) {
+        const after = await snapshot(active,new AbortController().signal,false);
+        if (after.head !== before.head || after.branch !== before.branch) completed.push({before,after});
+      }
+      report(active,output.trim() || t('Completed'));
+    }
+  } catch (error) {
+    const failures = [active + ' · ' + errorMessage(error)];
+    for (const step of completed.reverse()) {
+      try { await recover(step); }
+      catch (failure) { failures.push(step.before.root + ' · ' + errorMessage(failure)); }
+    }
+    throw Error(failures.join('\n'));
+  }
 }

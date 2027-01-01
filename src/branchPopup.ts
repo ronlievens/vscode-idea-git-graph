@@ -10,7 +10,7 @@ import { showPushDialog } from './pushDialog';
 import { checkoutRef, smartCheckout } from './refCheckout';
 import { createRefActions, deleteBranchWithUndo } from './refActions';
 import { revisionUri } from './revisionUri';
-import { rebaseBranch, updateProject } from './updateProject';
+import { diverged, rebaseBranch, updateProject } from './updateProject';
 import { isArgument, isRepositoryPath } from './validation';
 import { worktreeAction } from './worktrees';
 
@@ -119,4 +119,10 @@ export async function popupAction(repo: GitRepository, action: unknown, target: 
         break;
     }
   } finally { await refresh(); }
+}
+
+export function workspaceBranchLabel(repo: GitRepository) {
+  const head = repo.state.HEAD;
+  return (head?.name ?? t('Detached HEAD')) + (diverged(head?.ahead,head?.behind)
+    ? ' · ' + t('Diverged') + ' ↑' + head?.ahead + ' ↓' + head?.behind : '');
 }
