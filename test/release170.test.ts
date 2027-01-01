@@ -5,7 +5,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CherryCache, parseCherry } from '../src/cherry';
-import { pushArguments, pushTips } from '../src/push';
+import { previewPage, pushArguments, pushTips } from '../src/push';
 import { GitService } from '../src/gitService';
 
 const hash = 'a'.repeat(40);
@@ -48,6 +48,12 @@ test('outgoing history uses both tips and cherry detects a replay of a different
   const cache = new CherryCache();
   assert.deepEqual(await cache.applied(root, head, tip, signal), [tip]);
   const service = new GitService(root);
+  await writeFile(join(root, '.git', 'FETCH_HEAD'), '');
+  const tips = await pushTips(root, 'origin', 'topic', 'new', signal);
+  assert.equal(tips.hasTrackingRef, false);
+  assert.ok(tips.lastFetchedAt && tips.lastFetchedAt <= Date.now() + 1000);
+  assert.deepEqual(previewPage(false, 80, 80, 21), { limit: 20, truncated: true, more: false });
+  assert.equal(previewPage(false, 250, 0, 100).truncated, false);
   const outgoing = await service.log({ ...await pushTips(root, 'origin', 'topic', 'main', signal), signal });
   assert.deepEqual(outgoing.map(c => c.hash), [tip]);
   assert.equal(outgoing[0].email, 'test@example.com');

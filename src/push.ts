@@ -1,3 +1,5 @@
+import { stat } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { gitText } from './gitProcess';
 import { isArgument, isHash } from './validation';
 import { t } from './l10n';
@@ -45,5 +47,17 @@ export async function pushTips(root: string, remote: string, source: string, tar
   }
   const revision = tips.get(local);
   if (!revision) throw new Error(t('Unknown branch'));
-  return { revision, exclude: tips.get(tracking) };
+  const [path, upstream] = await Promise.all([
+    gitText(root, ['rev-parse', '--git-path', 'FETCH_HEAD'], { signal }),
+    gitText(root, ['rev-parse', '--verify', '--quiet', source + '@{u}'], { signal }).catch(() => '')
+  ]);
+  const lastFetchedAt = await stat(resolve(root, path.trim())).then(file => file.mtimeMs, () => undefined);
+  signal.throwIfAborted();
+  return { revision, exclude: tips.get(tracking), lastFetchedAt, hasTrackingRef: isHash(upstream.trim()) };
+}
+
+export function previewPage(hasTrackingRef: boolean, requested: number, skip: number, available = 0) {
+  const limit = hasTrackingRef ? requested : Math.max(0, Math.min(requested, 100 - skip));
+  const truncated = !hasTrackingRef && skip + limit >= 100 && available > limit;
+  return { limit, truncated, more: !truncated && available > limit };
 }

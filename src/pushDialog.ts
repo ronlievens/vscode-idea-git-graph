@@ -4,7 +4,7 @@ import { errorMessage } from './gitApi';
 import { GitService, Commit } from './gitService';
 import { gitText } from './gitProcess';
 import { t } from './l10n';
-import { pushArguments, pushTips } from './push';
+import { previewPage, pushArguments, pushTips } from './push';
 import { isProtectedBranch, isWebviewMessage } from './validation';
 import { previewAssets, previewOptions, attachPreview } from './commandPreview';
 
@@ -57,7 +57,7 @@ export async function showPushDialog(git: GitService, refresh: () => Promise<voi
         request.abort(); detail.abort(); preview = undefined;
         return;
       }
-      if (msg.type === 'preview' || msg.type === 'more') {
+      if (msg.type === 'fetch' || msg.type === 'preview' || msg.type === 'more') {
         const { id, remote, target } = msg;
         if (typeof id !== 'number' || typeof remote !== 'string' || !names.includes(remote) || typeof target !== 'string') return;
         const append = msg.type === 'more';
@@ -66,12 +66,15 @@ export async function showPushDialog(git: GitService, refresh: () => Promise<voi
         request = new AbortController();
         signal = request.signal;
         if (!append) { preview = undefined; known.clear(); detail.abort(); fileCursor.dispose(); selectedHash = ""; }
+        if (msg.type === 'fetch') await gitText(root, ['fetch', '--', remote], { signal });
         const tips = await pushTips(root, remote, source, target, signal);
         signal.throwIfAborted();
         const skip = append && preview ? preview.count : 0;
         if (append && (preview?.revision !== tips.revision || preview.exclude !== tips.exclude))
           throw new Error(t('Branch tips changed. Refresh the preview.'));
-        const limit = typeof msg.limit === 'number' && Number.isInteger(msg.limit) ? Math.min(250, Math.max(30, msg.limit)) : 50;
+        const requested = typeof msg.limit === 'number' && Number.isInteger(msg.limit) ? Math.min(250, Math.max(30, msg.limit)) : 50;
+        const { limit } = previewPage(tips.hasTrackingRef && !!tips.exclude, requested, skip);
+        if (!limit) return;
         const key = JSON.stringify([tips.revision, tips.exclude, skip, limit]);
         const rows = cache.get(key) ?? await git.log({ cursor, ...tips, signal, skip, limit: limit + 1 });
         signal.throwIfAborted();
@@ -81,7 +84,8 @@ export async function showPushDialog(git: GitService, refresh: () => Promise<voi
         const commits = rows.slice(0, limit);
         for (const commit of commits) known.add(commit.hash);
         preview = { ...tips, id, remote, target, count: skip + commits.length };
-        await view.postMessage({ type: 'commits', id, append, commits, more: rows.length > limit, existing: !!tips.exclude });
+        await view.postMessage({ type: 'commits', id, append, commits, ...previewPage(tips.hasTrackingRef && !!tips.exclude, requested, skip, rows.length),
+          lastFetchedAt: tips.lastFetchedAt, hasTrackingRef: tips.hasTrackingRef, existing: !!tips.exclude });
         return;
       }
       const current = preview;
@@ -150,6 +154,7 @@ export async function showPushDialog(git: GitService, refresh: () => Promise<voi
   main { display:grid; grid-template-columns:3fr 2fr; gap:12px }
   section { min-width:0; border:1px solid var(--border); overflow:auto; height:55vh }
   h3,p { padding:0 12px; overflow-wrap:anywhere }
+  #warning {color:var(--vscode-editorWarning-foreground)}
   small,#status { color:var(--vscode-descriptionForeground) }
   small { display:block; margin-top:4px }
   #list button { width:100%; display:block; text-align:left; color:inherit; background:none; overflow-wrap:anywhere }
@@ -159,6 +164,8 @@ export async function showPushDialog(git: GitService, refresh: () => Promise<voi
   @media(max-width:600px){ main { grid-template-columns:1fr } section {height:30vh} }
   </style></head><body>
   <fieldset id="controls"><strong id="source"></strong> → <select id="remote"></select><input id="target"><button id="refresh"></button></fieldset>
+  <div><i class="codicon codicon-sync"></i> <span id="age"></span> <button id="fetch">Fetch now</button>
+    <span id="warning" hidden><i class="codicon codicon-warning"></i> <span id="reason"></span></span></div>
   <div id="status" role="status"></div>
   <main><section><h3 id="outgoing"></h3><div id="list"></div><button id="more" hidden></button></section>
   <section><h3 id="files"></h3><div id="paths"></div></section></main>
@@ -176,15 +183,17 @@ export async function showPushDialog(git: GitService, refresh: () => Promise<voi
     if(get(key).checked) get(key==='tags'?'allTags':'tags').checked=false;
   };
   const send=type=>api.postMessage({type,id,remote:remote.value,target:target.value,limit:Math.ceil(innerHeight/24)});
-  function preview() {
+  function preview(fetchNow) {
+    get("age").textContent=""; get("warning").hidden=true;
     document.dispatchEvent(new Event('preview'));
     clearTimeout(timer);
     send('cancel'); id++;
     list.replaceChildren(); paths.replaceChildren(); selected=active=undefined;
     get('push').disabled=get('more').hidden=true;
     statusLine.textContent=labels.loading;
-    timer=setTimeout(()=>send('preview'),180);
+    timer=setTimeout(()=>send(fetchNow===true?'fetch':'preview'),180);
   }
+  get("fetch").onclick=()=>preview(true);
   target.oninput=remote.onchange=get('refresh').onclick=preview;
   get('more').onclick=()=>{ get('more').hidden=true; get('push').disabled=true; send('more'); };
   get('push').onclick=()=>{
@@ -219,6 +228,10 @@ export async function showPushDialog(git: GitService, refresh: () => Promise<voi
       }
     }
     if(data.type!=='commits') return;
+    const minutes=Math.max(0,Math.floor((Date.now()-data.lastFetchedAt)/60000));
+    get('age').textContent=data.lastFetchedAt?'Last fetch '+new Intl.RelativeTimeFormat().format(-minutes,'minute'):'Last fetch unknown';
+    get('warning').hidden=data.hasTrackingRef && !data.truncated;
+    get('reason').textContent=(data.hasTrackingRef?'':'No upstream tracking ref. ')+(data.truncated?'Showing first 100 commits.':'');
     statusLine.textContent=data.existing?labels.existing:labels.missing;
     if(!data.commits.length) list.textContent=labels.empty;
     for(const commit of data.commits){
