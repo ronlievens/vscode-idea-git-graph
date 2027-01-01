@@ -117,7 +117,21 @@ function avatar(commit) {
   badge.setAttribute('aria-hidden', 'true');
   return badge;
 }
+let trimmed = false;
+export function setGraphVisible(visible) {
+  if (trimmed === !visible) return;
+  trimmed = !visible;
+  if (visible) return renderCommits();
+  session.visibleRows.clear();
+  session.visibleStart = visibleEnd = -1;
+  canvas.width = canvas.height = 0;
+  const spacer = el('div', 'virtual-spacer');
+  spacer.style.height = state.commits.length * rowHeight + 'px';
+  commitList.replaceChildren(spacer);
+}
+
 function renderVisibleCommits() {
+  if (trimmed) return;
   const wide = session.graphWidth > 140 && session.columns.includes('graph') && !!canvas.getContext;
   updateTimeline(Math.floor(commitList.scrollTop / rowHeight));
   const start = Math.min(state.commits.length, Math.max(0, Math.floor(commitList.scrollTop / rowHeight) - overscan));
@@ -263,6 +277,7 @@ function renderVisibleCommits() {
 let rowHeight;
 
 export function mountVirtualList() {
+  document.addEventListener?.('visibilitychange', () => setGraphVisible(!document.hidden));
   const probe = el('div', 'commit-row');
   commitList.append(probe);
   rowHeight = probe.offsetHeight || 32;

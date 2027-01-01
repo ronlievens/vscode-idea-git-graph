@@ -1,7 +1,7 @@
 import { session, state, send } from './modules/state.js';
 import { mountHistory, activity, pageStatus, retry, commitList, older } from './modules/history.js';
 import { renderRootPatch, mountDetailsPane, renderDetails, submoduleLogs, filesPane, renderFiles, renderSignature } from './modules/detailsPane.js';
-import { mountVirtualList, renderCommits, jumpProgress, endJump, rowHeight, scrollToCommit, checkBottom, viewportPageSize } from './modules/virtualList.js';
+import { setGraphVisible, mountVirtualList, renderCommits, jumpProgress, endJump, rowHeight, scrollToCommit, checkBottom, viewportPageSize } from './modules/virtualList.js';
 import { mountToolbar, showStats, statsStatus, repository, statsToggle, presentationOptions, applyPresentation, setEdgeMode, showBisect } from './modules/toolbar.js';
 import { showConflictPreview, mountRefTree, rootStatus, rootControls, showError, renderRefs, tracking, refRows, appendTracking, highlightRef } from './modules/sidebar.js';
 import { t, el, context } from './modules/dom.js';
@@ -58,6 +58,8 @@ window.addEventListener('message', (event) => {
   if (!message || typeof message !== 'object') return;
   if (message.type !== 'tracking' && message.generation !== undefined && message.generation !== session.generation) return;
   if (message.request !== undefined && message.request !== session.detailRequest) return;
+  if (message.type === 'trimMemory') return setGraphVisible(false);
+  if (message.type === 'restoreViewport') return setGraphVisible(true);
   if (message.type === 'rootPatch' && message.hash === state.selected) return renderRootPatch(message);
   if (message.type === 'conflictPreview') return showConflictPreview(message);
   if (message.type === 'popupShortcut') return branches.shortcut(message.action);

@@ -192,7 +192,15 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     }
     updateIndicator(selectedRepository);
-    const viewListener = currentPanel.onDidChangeViewState(() => { if (currentPanel.active) updateIndicator(selectedRepository); });
+    let graphVisible = true;
+    const viewListener = currentPanel.onDidChangeViewState(() => {
+      if (currentPanel.active) updateIndicator(selectedRepository);
+      if (graphVisible === currentPanel.visible) return;
+      graphVisible = currentPanel.visible;
+      history.setVisible(graphVisible);
+      details.setVisible(graphVisible);
+      void send({ type: graphVisible ? 'restoreViewport' : 'trimMemory' });
+    });
     const css = currentPanel.webview.asWebviewUri(vscode.Uri.joinPath(context.extensionUri, 'media', 'style.css'));
     const parser = currentPanel.webview.asWebviewUri(vscode.Uri.joinPath(context.extensionUri, 'out', 'src', 'queryParser.js'));
     const activityScript = currentPanel.webview.asWebviewUri(vscode.Uri.joinPath(context.extensionUri, 'media', 'activity.js'));
@@ -544,7 +552,7 @@ export function activate(context: vscode.ExtensionContext): void {
           commits = active;
           window.more = hasMore;
         }
-        if (replacement) { history.dispose(); history = replacement; replacement = undefined; }
+        if (replacement) { history.dispose(); history = replacement; history.setVisible(graphVisible); replacement = undefined; }
         if (incremental && previousOffset === history.offset) for (const row of result) publishedHashes.add(row.hash);
         else publishedHashes = new Set(commits.map(row => row.hash));
         if (focusHash && !publishedHashes.has(focusHash)) finishReveal(false);

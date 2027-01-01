@@ -24,8 +24,19 @@ export class CommitDetailsCache {
 
   constructor(private readonly git: Pick<GitService, 'repository' | 'commitDetails'>, private readonly maxBytes = 16 * 1024 * 1024) {}
 
+  private visible = true;
+
+  setVisible(visible: boolean) {
+    this.visible = visible;
+    if (!visible) this.evict();
+  }
+
   clear() {
     this.hide();
+    this.evict();
+  }
+
+  private evict() {
     this.entries = new Map();
     this.files = 0;
     this.bytes = 0;
@@ -45,7 +56,7 @@ export class CommitDetailsCache {
     const detail = await this.git.commitDetails(hash, { signal, patch: false, refs: false, compare, onMetadata, ...(onMetadata && { fileLimit: detailPageSize, countFiles: true }) });
     signal?.throwIfAborted();
     const count = detail.diff.files.length;
-    if (detail.diff.more || entries !== this.entries || !isHash(hash) || (compare && !isHash(compare)) || count > 15_000 || this.entries.has(key)) return detail;
+    if (!this.visible || detail.diff.more || entries !== this.entries || !isHash(hash) || (compare && !isHash(compare)) || count > 15_000 || this.entries.has(key)) return detail;
     // Estimate UTF-16 storage without serializing an entire large diff at once.
     let bytes = 2 * (key.length + JSON.stringify({ ...detail, diff: { ...detail.diff, files: [] } }).length);
     for (const file of detail.diff.files) {

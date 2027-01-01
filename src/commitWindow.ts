@@ -107,8 +107,18 @@ export class CommitWindow<T extends { hash: string }> {
     });
   }
 
+  private visible = true;
+  get prefetchedPages() { return this.prefetch.size; }
+
+  setVisible(visible: boolean) {
+    if (this.visible === visible) return;
+    this.visible = visible;
+    this.warm(false);
+  }
+
   private warm(backwards: boolean) {
     this.prefetch.clear();
+    if (!this.visible) return;
     for (const stack of backwards ? [this.before, this.after] : [this.after, this.before]) {
       const paths = stack[stack.length - 1];
       if (paths) this.prefetch.set(paths, this.read(paths).catch(() => undefined));

@@ -52,3 +52,17 @@ test('oversized commits and cancellation do not advance the window', async t => 
   assert.equal(cache.offset, 0);
   assert.equal(rows.length, 2);
 });
+
+test('hidden windows release all prefetched pages and resume in order', async t => {
+  const cache = new CommitWindow<{hash: string}>(2, 4);
+  t.after(() => cache.dispose());
+  const rows = Array.from({length: 6}, (_, i) => ({hash: String(i)}));
+  const { signal } = new AbortController();
+  await cache.trim(rows, signal);
+  assert.equal(cache.prefetchedPages, 1);
+  cache.setVisible(false);
+  assert.equal(cache.prefetchedPages, 0);
+  cache.setVisible(true);
+  assert.equal(cache.prefetchedPages, 1);
+  assert.equal((await cache.shift(rows, true, signal))[0].hash, '0');
+});
