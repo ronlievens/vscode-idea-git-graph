@@ -322,6 +322,11 @@ test('one-click fixup reports rebase conflicts and leaves them available for res
   t.after(() => handler.dispose());
   await assert.rejects(executeCommitAction(dir, { type: 'fixupAndAutosquash', target }, async () => true));
   assert.equal(reported, dir);
+  const { recoveryState } = await import('../src/reflogUndo');
+  const { GitService } = await import('../src/gitService');
+  const progress = await recoveryState(new GitService(dir));
+  assert.equal(progress.original, git('rev-parse', 'ORIG_HEAD'));
+  assert.ok(progress.todo.length && progress.done.length);
   assert.equal(git('diff', '--name-only', '--diff-filter=U'), 'file');
   git('rebase', '--abort');
   assert.equal(git('log', '-1', '--format=%s'), 'fixup! target');
@@ -455,4 +460,34 @@ test('interactive rebase keeps Git-generated autosquash and update-ref instructi
   assert.equal(git('rev-list', '--count', upstream + '..HEAD'), '1');
   assert.equal(git('rev-parse', 'side'), git('rev-parse', 'HEAD'));
   assert.match(git('diff'), /\+local/);
+});
+
+test('autosquash retains a merge and restores tracked worktree edits', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'merge-fixup-'));
+  t.after(() => rm(dir, {recursive:true, force:true}));
+  const git = (...args: string[]) => execFileSync('git', args, {cwd:dir, encoding:'utf8'}).trim();
+  git('init','-qb','main');
+  git('config','user.name','Test');
+  git('config','user.email','a@example.org');
+  git('config','commit.gpgsign','false');
+  const save = async (name: string) => {
+    await writeFile(join(dir,name), name);
+    git('add',name);
+    git('commit','-qm',name);
+  };
+  await save('base');
+  await save('target');
+  const target = git('rev-parse','HEAD');
+  git('checkout','-qb','side');
+  await save('side');
+  git('checkout','-q','main');
+  await save('other');
+  git('merge','--no-ff','-qm','merge','side');
+  await writeFile(join(dir,'target'),'fixed');
+  git('add','target');
+  await writeFile(join(dir,'other'),'dirty');
+  await executeCommitAction(dir, {type:'fixupAndAutosquash', target, mode:'preserve'}, async () => true);
+  assert.equal(git('rev-list','--count','--merges','HEAD'),'1');
+  assert.equal(git('show','HEAD:target'),'fixed');
+  assert.match(git('diff'),/dirty/);
 });

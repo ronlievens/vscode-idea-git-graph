@@ -1,4 +1,5 @@
 {
+  "command.recoveryTimeline": "History Editing and Recovery...",
   "command.buildPatch": "Build Patch from Hunks...",
   "command.revertSelection": "Revert Selection",
   "command.unstageSelection": "Unstage Selection",

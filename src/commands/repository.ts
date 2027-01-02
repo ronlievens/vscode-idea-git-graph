@@ -1,3 +1,4 @@
+import { recoveryState, resolveWithUndo } from '../reflogUndo';
 import { editorGuard, redoPlan, restoreRedo } from '../reflogUndo';
 import { idleMaintenance } from '../repositoryInfo';
 import { createPgpKeysPanel } from '../pgpKeysPanel';
@@ -163,7 +164,7 @@ export function registerRepositoryCommands(context: vscode.ExtensionContext, gra
     } catch (error) { void vscode.window.showErrorMessage(errorMessage(error)); }
   }));
   repositoryCommand('undoLastAction', undoLastAction);
-  repositoryCommand('redoLastAction', async (git, refresh) => {
+  async function redoAction(git: GitService, refresh: () => Promise<void>) {
     const plan = redoPlan(git);
     if (!plan) throw Error(t('No Git action available to redo.'));
     const redo = t('Redo');
@@ -171,6 +172,31 @@ export function registerRepositoryCommands(context: vscode.ExtensionContext, gra
       'git reset --keep ' + plan.target].join('\n');
     if (await vscode.window.showWarningMessage(t('Redo Last Git Action'), {modal:true, detail}, redo) !== redo) return;
     await restoreRedo(git, plan, editorGuard(git));
+    await refresh();
+  }
+  repositoryCommand('redoLastAction', redoAction);
+  repositoryCommand('recoveryTimeline', async (git, refresh) => {
+    const state = await recoveryState(git);
+    const operation = state.operation;
+    const items = operation && operation !== 'bisect'
+      ? [{ label: t('Continue'), action: 'continue' }, { label: t('Abort'), action: 'abort' }]
+      : [{ label: t('Undo Last Git Action'), action: 'undo' },
+        ...(redoPlan(git) ? [{ label: t('Redo Last Git Action'), action: 'redo' }] : [])];
+    const choice = await vscode.window.showQuickPick([...items,
+      ...state.done.map(step => ({ label: '$(check) ' + step, action: '' })),
+      ...state.todo.map(step => ({ label: '$(clock) ' + step, action: '' }))], {
+      title: state.label, placeHolder: t('Original HEAD: {0} · {1} completed · {2} remaining', state.original, state.done.length, state.todo.length)
+    });
+    if (!choice?.action) return;
+    if (choice.action === 'undo') return undoLastAction(git, refresh);
+    if (choice.action === 'redo') return redoAction(git, refresh);
+    if (!operation || operation === 'bisect') return;
+    if (choice.action === 'abort' && await vscode.window.showWarningMessage(t('Abort {0} and discard conflict resolutions?', operation),
+      {modal:true}, t('Abort')) !== t('Abort')) return;
+    if (JSON.stringify(await recoveryState(git)) !== JSON.stringify(state)) throw Error(t('Operation changed. Refresh and retry.'));
+    editorGuard(git)();
+    if (state.split && choice.action === 'continue') return continueSplit(git, refresh);
+    await resolveWithUndo(git, operation, choice.action === 'abort' ? 'abort' : 'continue', refresh);
     await refresh();
   });
   repositoryCommand('showReflog', (git, refresh) => showReflog(git, refresh, openComparison));

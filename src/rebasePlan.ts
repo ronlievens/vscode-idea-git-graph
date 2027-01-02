@@ -88,10 +88,8 @@ export async function planRebase(window: typeof vscode.window, repo: string, ups
   const { rows, merges } = range;
   let mode: 'preserve' | 'flatten' | undefined;
   if (merges) {
-    const preserve = t('Preserve merges (--rebase-merges)');
-    const choice = await window.showQuickPick([preserve, t('Flatten history (omit merges and their manual resolutions)')], { placeHolder: t('This range contains merge commits') });
-    if (!choice) return;
-    mode = choice === preserve ? 'preserve' : 'flatten';
+    mode = await chooseMergeMode(window);
+    if (!mode) return;
   }
   if (!rows.length) throw new Error(t('No non-merge commits to edit.'));
   const actions = mode === 'preserve' ? ['pick', 'edit', 'drop'] : ['pick', 'fixup', 'squash', 'drop', 'reword', 'edit'];
@@ -265,4 +263,11 @@ function visualPlan(window: typeof vscode.window, rows: Row[]) {
       api.postMessage({ type: 'ready' });
     </script></body></html>`;
   });
+}
+
+export async function chooseMergeMode(window: typeof vscode.window) {
+  const preserve = t('Preserve merges (--rebase-merges)');
+  const choice = await window.showQuickPick([preserve, t('Flatten history (omit merges and their manual resolutions)')],
+    { placeHolder: t('This range contains merge commits') });
+  return !choice ? undefined : choice === preserve ? 'preserve' as const : 'flatten' as const;
 }

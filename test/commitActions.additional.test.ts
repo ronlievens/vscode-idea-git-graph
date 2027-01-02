@@ -97,10 +97,14 @@ test('fixup and squash validate staging and autosquash working tree', async t =>
       await assert.rejects(executeCommitAction(dir, { type, target: base }, yes), /Staged changes/);
       await writeFile(join(dir, 'staged'), 'staged'); git('add', 'staged');
       await writeFile(join(dir, 'base'), 'unstaged');
-      await assert.rejects(executeCommitAction(dir, { type, target: base, autosquash: true }, yes), /clean working tree/);
+      assert.equal(await executeCommitAction(dir, { type, target: base, autosquash: true }, async () => false), false);
       assert.equal(git('rev-parse', 'HEAD'), base);
       assert.equal(git('diff', '--cached', '--name-only'), 'staged');
-      assert.equal(await executeCommitAction(dir, { type, target: base }, yes), true);
+      assert.equal(await executeCommitAction(dir, { type, target: base, autosquash: true }, yes), true);
+      assert.equal(git('show', 'HEAD:staged'), 'staged');
+      assert.equal(git('diff', '--name-only'), 'base');
+      await writeFile(join(dir, 'staged'), 'again'); git('add', 'staged');
+      assert.equal(await executeCommitAction(dir, { type, target: 'HEAD' }, yes), true);
       assert.match(git('log', '-1', '--format=%s'), new RegExp(`^${type}! base`));
       assert.equal(git('diff', '--name-only'), 'base');
     });
@@ -253,6 +257,10 @@ test('split pauses with unstaged files, requires a first part and restores the o
   assert.equal(await splitCommit({ showWarningMessage: async () => 'Split Commit' } as any, service, target), true);
   assert.equal(git('rev-parse', 'HEAD'), base);
   assert.equal(git('diff', '--cached', '--name-only'), '');
+  const progress = await (await import('../src/reflogUndo')).recoveryState(new GitService(dir));
+  assert.equal(progress.split, true);
+  assert.equal(progress.original, tip);
+  assert.ok(progress.todo.length);
   await assert.rejects(resume(), /first part/);
   git('add', 'first');
   git('commit', '-qm', 'part one');

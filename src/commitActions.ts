@@ -19,8 +19,8 @@ export type CommitAction =
   | { type: 'cherryPick' | 'revert'; target: string }
   | { type: 'reset'; target: string; mode: 'soft' | 'mixed' | 'hard' | 'keep' }
   | { type: 'undo' | 'drop' | 'amendHead'; target: string }
-  | { type: 'fixupAndAutosquash'; target: string }
-  | { type: 'fixup' | 'squash'; target: string; autosquash?: boolean }
+  | { type: 'fixupAndAutosquash'; mode?: 'preserve' | 'flatten'; target: string }
+  | { type: 'fixup' | 'squash'; target: string; autosquash?: boolean; mode?: 'preserve' | 'flatten' }
   | { type: 'multiSquash'; hashes: string[]; message: string }
   | { type: 'editMessage'; target: string; message: string }
   | { type: 'multiCherryPick' | 'multiRevert' | 'multiDrop'; hashes: string[] }
@@ -68,7 +68,7 @@ export async function executeCommitAction(repository: string, action: CommitActi
     }
     return branch;
   };
-  const linearTarget = async (target: string): Promise<string[]> => {
+  const linearTarget = async (target: string, allowMerges = false): Promise<string[]> => {
     try {
       await run(['merge-base', '--is-ancestor', target, head]);
     } catch (error) {
@@ -76,7 +76,7 @@ export async function executeCommitAction(repository: string, action: CommitActi
       throw error;
     }
     const parents = (await run(['rev-list', '--parents', '-n', '1', target])).trim().split(' ');
-    if (parents.length > 2 || (await run(['rev-list', '--max-count=1', '--merges', `${target}..${head}`])).trim()) throw new Error(t('Merge commits are not supported'));
+    if (parents.length > 2 || !allowMerges && (await run(['rev-list', '--max-count=1', '--merges', `${target}..${head}`])).trim()) throw new Error(t('Merge commits are not supported'));
     return parents;
   };
   switch (action.type) {
@@ -122,14 +122,12 @@ export async function executeCommitAction(repository: string, action: CommitActi
       if (!(await run(['diff', '--cached', '--name-only', '-z', '--'])).trim()) throw new Error(t('Staged changes required'));
       if (immediate || action.autosquash) {
         publishedRoot = target;
-        const parents = await linearTarget(target);
-        if (immediate) {
-          stagedTree = await run(['write-tree']);
-          autosquash = ['-c', 'rebase.updateRefs=false', 'rebase', '-i', '--autosquash', '--autostash', parents[1] ? target + '~1' : '--root'];
-        } else {
-          if ((await run(['diff', '--name-only', '-z', '--'])).trim()) throw new Error(t('Autosquash requires a clean working tree'));
-          autosquash = ['-c', 'rebase.updateRefs=false', 'rebase', '-i', '--autosquash', '--no-autostash', ...(parents[1] ? [parents[1]] : ['--root'])];
-        }
+        const parents = await linearTarget(target, true);
+        const merges = (await run(['rev-list', '--max-count=1', '--merges', target + '..' + head])).trim();
+        stagedTree = await run(['write-tree']);
+        autosquash = ['-c', 'rebase.updateRefs=false', 'rebase', '-i', '--autosquash', '--autostash',
+          ...(merges ? [action.mode === 'flatten' ? '--no-rebase-merges' : '--rebase-merges'] : []),
+          parents[1] ? target + '~1' : '--root'];
       }
       args = ['commit', `--${immediate ? 'fixup' : action.type}=${target}`];
       break;
@@ -311,7 +309,9 @@ export async function runCommitActionWorkflow(repository: string, type: CommitAc
     const autosquash = t('Create commit and run autosquash');
     const choice = await pick([t('Create commit only'), autosquash], t('Autosquash'));
     if (!choice) return false;
-    action = { type, target, autosquash: choice === autosquash };
+    const mode = choice === autosquash ? await (await import('./fixup')).autosquashMode(repository, target) : undefined;
+    if (choice === autosquash && !mode) return false;
+    action = { type, target, autosquash: choice === autosquash, mode };
   } else {
     action = { type, target };
   }

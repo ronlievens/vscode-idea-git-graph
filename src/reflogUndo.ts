@@ -150,3 +150,26 @@ export async function restoreRedo(git: GitService, plan: Redo, checkEditors: () 
   if (plan.deleted) await gitText(git.repository, ['branch','-D','--',plan.deleted]);
   else await gitText(git.repository, ['reset','--keep',plan.target]);
 }
+
+// Git's sequencer files survive reloads, including split-commit edit stops.
+export async function recoveryState(git: GitService, signal?: AbortSignal) {
+  const { detectOperation, gitDirectory } = await import('./gitOperation');
+  const dir = await gitDirectory(git, signal);
+  const state = await detectOperation(git, dir, signal);
+  const head = await git.headHash(signal);
+  const files = await readdir(dir);
+  const sub = files.includes('rebase-merge') ? 'rebase-merge' : files.includes('rebase-apply') ? 'rebase-apply' : 'sequencer';
+  const read = async (name: string) => {
+    try { return (await readFile(resolve(dir, sub, name), { encoding: 'utf8', signal })).trim(); }
+    catch { signal?.throwIfAborted(); return ''; }
+  };
+  const steps = (raw: string) => raw.split('\n').filter(line => line && !line.startsWith('#'));
+  const original = await read(sub === 'sequencer' ? 'head' : 'orig-head');
+  const done = steps(await read('done'));
+  const todo = steps(await read(sub === 'sequencer' ? 'todo' : 'git-rebase-todo'));
+  if (!state?.operation) {
+    const log = await gitText(git.repository, ['reflog', '-20', '--format=%h %gs', 'HEAD'], { signal });
+    done.push(...steps(log));
+  }
+  return { ...state, head, original: original || head, label: state?.label ?? t('History Editing and Recovery'), done, todo };
+}
