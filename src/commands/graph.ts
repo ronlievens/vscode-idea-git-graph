@@ -10,6 +10,7 @@ import { errorMessage, GitRepository } from '../gitApi';
 import { sidebarRef } from '../refCheckout';
 import { createRefActions } from '../refActions';
 import { t } from '../l10n';
+export { activeReview, reviewLabel } from '../prReview/providerBridge';
 
 export interface PanelCommands {
   readonly service: GitService | undefined;
@@ -174,32 +175,4 @@ export function registerGraphCommands(graph: GraphCommands) {
     });
     panelDisposables.push(disposable);
   }
-}
-
-type Provider = NonNullable<ReturnType<typeof import('../graphPresentation').reviewProvider>>;
-
-export async function reviewLabel(provider: Provider, repo: GitRepository) {
-  const extension = vscode.extensions.getExtension(provider.id);
-  if (!extension?.isActive) return;
-  const api = extension.exports;
-  if (typeof api?.getRepositoryDescription === 'function') {
-    const data = await api.getRepositoryDescription(repo.rootUri);
-    const pr = data?.pullRequest ?? data?.mergeRequest;
-    if (Number.isSafeInteger(pr?.number)) {
-      const status = pr.isDraft ? 'Draft' : typeof pr.state === 'string' ? pr.state : '';
-      return ['#' + pr.number, status, String(pr.title ?? '').slice(0, 200)].filter(Boolean).join(' · ');
-    }
-  }
-  return provider.id.startsWith('GitLab') ? 'Merge Request' : 'Pull Request';
-}
-
-export async function activeReview(provider: Provider, repo: GitRepository) {
-  const label = await reviewLabel(provider, repo);
-  if (!label) return;
-  const action = await vscode.window.showQuickPick([
-    {label:'$(git-pull-request) ' + label, command:provider.command},
-    ...(provider.threads ? [{label:'$(comment-discussion) Review Threads', command:provider.threads}] : []),
-    ...(provider.checkout ? [{label:'$(git-branch) Checkout Review Branch...', command:provider.checkout}] : [])
-  ], {title:repo.state.HEAD?.name});
-  if (action) await vscode.commands.executeCommand(action.command);
 }

@@ -1,5 +1,5 @@
 import { resolveAvatars } from './localAvatars';
-import { reviewProvider, ReviewCache } from './graphPresentation';
+import { ReviewCache } from './graphPresentation';
 import { issueLinks } from './blame';
 import { panelKeys } from './panelKeys';
 import { idleMaintenance } from './repositoryInfo';
@@ -55,6 +55,7 @@ import { revisionContent, revisionScheme, revisionUri } from './revisionUri';
 import { registerReviewRevisionProvider, ReviewSessionStore } from './prReview/reviewSession';
 import { registerReviewComments } from './prReview/commentController';
 import { registerReviewTreeView } from './prReview/reviewTreeView';
+import { detectProviderBridge, ReviewProvider } from './prReview/providerBridge';
 import { registerRepositoryCommands, pickRepository, pickPatchDestination, savePatch, openComparison } from './commands/repository';
 import { routeSidebarCommand, registerGraphCommands, registerBrowseCommand, registerQuickSelectBranch } from './commands/graph';
 import { registerFileCommands } from './commands/files';
@@ -257,14 +258,16 @@ export function activate(context: vscode.ExtensionContext) {
     const issueUrls = new Set<string>();
     const links = new ReviewCache<ReturnType<typeof issueLinks>>();
     const origin = selectedRepository.state.remotes?.find(remote => remote.name === 'origin')?.fetchUrl;
-    let provider: ReturnType<typeof reviewProvider>;
+    let provider: ReviewProvider | undefined;
     const installed = (id: string) => !!vscode.extensions?.getExtension?.(id)?.isActive;
     let review: { branch: string; label: string } | undefined;
     async function updateReview() {
       const branch = selectedRepository.state.HEAD?.name;
       if (!origin || !branch || unified || !vscode.workspace.isTrusted ||
           !(installed('GitHub.vscode-pull-request-github') || installed('GitLab.gitlab-workflow'))) return;
-      provider = reviewProvider(origin, installed, await vscode.commands.getCommands(true));
+      provider = detectProviderBridge(origin, {
+        getExtension: id => vscode.extensions?.getExtension?.(id)
+      }, await vscode.commands.getCommands(true));
       if (!provider) return;
       const label = await (await import('./commands/graph')).reviewLabel(provider, selectedRepository);
       if (label && branch === selectedRepository.state.HEAD?.name && !lifetime.signal.aborted) {

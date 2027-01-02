@@ -59,6 +59,8 @@ Add inline or multi-line comments in the diff or a working-tree editor. Threads,
 
 The review uses refs already available in the local repository, including `refs/pull/<id>/head` and `refs/merge-requests/<id>/head` when present. **Open PR Ref in Worktree** creates a detached linked worktree at the selected revision and opens it in a new VS Code window. These review actions do not make network requests or alter the current checkout.
 
+If the matching GitHub or GitLab extension is active, Git Graph can also offer its existing PR/MR actions for the current branch, such as opening the provider review or its review threads. This delegates to commands advertised by that extension; local IDEA Git Review threads are not synchronized or submitted to the provider.
+
 ### Find the controls
 
 - **Source Control** hosts **Changes Plus** and, after you browse a commit, **Repository at Revision**. The Changes Plus toolbar lets you refresh, open the graph, update the selected repository or apply a patch.
