@@ -1111,19 +1111,30 @@ export class GitService {
       ...(truncated && { truncation: truncationInfo('maxBytes', diffLimit) }), hasMore, next: range ? undefined : next };
   }
 
-  async fileDiffPage(hash: string, path: string, offset: number, signal: AbortSignal, viewport?: (text: string) => void) {
+  async fileDiffPage(hash: string, path: string, offset: number, signal: AbortSignal, viewport?: (text: string) => void, previousPath?: string) {
     this.paths([path]);
     if (!isHash(hash) || !Number.isSafeInteger(offset) || offset < 0) throw new Error(t('Invalid revision'));
+    if (previousPath) this.paths([previousPath]);
+    let old = 0, next = 0, continuation = '';
     let bytes = 0, lines = 0, firstLine = 1, lastLine = 0, nextHunk = -1;
     let text = '', size = 0, complete = false, prefix = '', lineStart = 0;
     await this.run(['diff-tree', '--root', '-m', '--first-parent', '--no-commit-id', '-r',
-      '--no-ext-diff', '--no-textconv', '--no-color', '-p', hash, '--', path], undefined, signal, chunk => {
+      '--no-ext-diff', '--no-textconv', '--no-color', '-p', '-M', '-l200', hash, '--', path, ...(previousPath ? [previousPath] : [])], undefined, signal, chunk => {
       for (let i = 0; i < chunk.length;) {
         const newline = chunk.indexOf('\n', i);
         const end = newline < 0 ? chunk.length : newline + 1;
         const part = chunk.slice(i, end);
-        prefix = (prefix + part.slice(0, 3)).slice(0, 3);
-        if (nextHunk < 0 && lineStart > offset && prefix === '@@ ') nextHunk = lineStart;
+        prefix = (prefix + part.slice(0, 96)).slice(0, 96);
+        if (newline >= 0 && lineStart < offset) {
+          const header = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(prefix);
+          if (header) { old = Number(header[1]); next = Number(header[2]); }
+          else if (old || next) {
+            if (' -'.includes(prefix[0])) old++;
+            if (' +'.includes(prefix[0])) next++;
+          }
+        }
+        if (!size && bytes === offset && offset && (old || next)) continuation = '@@ -' + old + ' +' + next + ' @@ (continued)\n';
+        if (nextHunk < 0 && lineStart > offset && prefix.startsWith('@@ ')) nextHunk = lineStart;
         const data = Buffer.from(part);
         if (!complete && bytes + data.length > offset) {
           if (!size) firstLine = lines + 1;
@@ -1136,7 +1147,7 @@ export class GitService {
           complete = stop < data.length || size >= diffLimit || (newline >= 0 && lines + 2 - firstLine >= 10000);
         }
         if (viewport && (lastLine - firstLine >= 79 || size >= 32768)) {
-          viewport(text);
+          viewport(continuation + text);
           viewport = undefined;
         }
         bytes += data.length;
@@ -1145,7 +1156,7 @@ export class GitService {
       }
       return false;
     });
-    return { text, firstLine, lastLine, lines: lines + Number(bytes > lineStart), offset,
+    return { text, continuation, firstLine, lastLine, lines: lines + Number(bytes > lineStart), offset,
       end: offset + size, bytes, nextHunk, truncated: offset > 0 || offset + size < bytes,
       ...(offset + size < bytes && { truncation: lastLine - firstLine + 1 >= 10000
         ? truncationInfo('maxLines', 10000) : truncationInfo('maxBytes', diffLimit) }) };

@@ -17,10 +17,28 @@ function contextGaps(send) {
       const button = document.createElement('button');
       button.textContent = 'Expand 20 lines ' + (up ? 'up' : 'down');
       bar.appendChild(button);
+      let amount = 20;
+      button.title = 'Drag vertically or use + and - to adjust context';
+      const resize = value => {
+        amount = Math.max(1, Math.min(20, value));
+        button.textContent = 'Expand ' + amount + ' lines ' + (up ? 'up' : 'down');
+      };
+      button.onkeydown = event => {
+        if (event.key === '+' || event.key === '-') {
+          event.preventDefault();
+          resize(amount + (event.key === '+' ? 1 : -1));
+        }
+      };
+      button.onpointerdown = event => {
+        button.setPointerCapture(event.pointerId);
+        const initial = amount;
+        button.onpointermove = move => resize(initial + Math.round((move.clientY - event.clientY) / (up ? -5 : 5)));
+        button.onlostpointercapture = () => { button.onpointermove = null; };
+      };
       button.onclick = () => {
         for (const child of bar.children) child.disabled = true;
-        const from = up ? Math.max(start, end - 20) : start;
-        const count = Math.min(20, end - from);
+        const from = up ? Math.max(start, end - amount) : start;
+        const count = Math.min(amount, end - from);
         const request = ++contextRequest;
         pending.set(request, ({lines, error}) => {
           for (const child of bar.children) child.disabled = false;

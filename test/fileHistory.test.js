@@ -425,3 +425,17 @@ test('offscreen history pages release their rows and restore selection at the me
   send({ type: 'commits', commits: [] });
   assert.equal(elements.commits.parentElement.children.length, 1);
 });
+
+test('context can be resized with keyboard and drag before expansion', () => {
+  const { panel } = setup();
+  const { elements, send, messages } = frontend(panel.webview.html);
+  send({ type: 'commits', commits });
+  send({ type:'diff', hash:commits[0].hash, patch:'@@ -100 +100 @@\n-a\n+b\n' });
+  const button = elements.diff.children[0].children[2].children[0].children[0];
+  button.onkeydown({key:'-', preventDefault() {}});
+  button.setPointerCapture = () => {};
+  button.onpointerdown({clientY: 0});
+  button.onpointermove({clientY: 25});
+  button.onclick();
+  assert.equal(messages.at(-1).count, 14);
+});

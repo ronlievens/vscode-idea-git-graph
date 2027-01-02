@@ -1,3 +1,4 @@
+import { Worker } from 'node:worker_threads';
 import { gitResult, gitText, diffLimit } from './gitProcess';
 import { lstat, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -137,7 +138,22 @@ export async function loadMerge(repo: string, name: string, signal: AbortSignal)
       ? headers(repo, ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '-U0', ids[0], id], signal) : ''))
   ]);
   const [base, yours, theirs] = texts;
-  const hunks = ids.every(Boolean) ? parseChanges(texts, patches) :
+  const hunks = ids.every(Boolean) ? await reconstruct(texts, patches, signal) :
     [{ start: 0, end: base.length, left: 0, right: 0, base, yours, theirs }];
   return { saved, model: { name, base, yours, theirs, hunks, deleted: !ids[1] ? 'Yours' : !ids[2] ? 'Theirs' : '' } };
+}
+
+export async function reconstruct(texts: string[], patches: string[], signal: AbortSignal) {
+  signal.throwIfAborted();
+  return new Promise<Hunk[]>((resolve, reject) => {
+    const worker = new Worker(join(__dirname, 'mergeWorker.js'), { workerData: { texts, patches } });
+    const abort = () => { reject(signal.reason); void worker.terminate(); };
+    signal.addEventListener('abort', abort, { once: true });
+    worker.once('message', resolve);
+    worker.once('error', reject);
+    worker.once('exit', () => {
+      signal.removeEventListener('abort', abort);
+      reject(new Error('Merge reconstruction stopped'));
+    });
+  });
 }

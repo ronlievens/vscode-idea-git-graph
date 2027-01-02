@@ -52,7 +52,7 @@ export function openFileHistory(git: GitService, path: string, revision?: string
       }
       return;
     }
-    const entry = message.type === 'select' && typeof message.hash === 'string' ? commits.get(message.hash) : undefined;
+    const entry = (message.type === 'select' || message.type === 'diffPage') && typeof message.hash === 'string' ? commits.get(message.hash) : undefined;
     const append = message.type === 'more';
     const request = new AbortController();
     if (entry) {
@@ -74,9 +74,16 @@ export function openFileHistory(git: GitService, path: string, revision?: string
     try {
       if (entry) {
         const { hash, path, previousPath } = entry;
-        const patch = entry.patch ?? await git.fileHistoryDiff(hash, path, previousPath, signal,
-          preview => { void send({ type: 'diff', hash, patch: preview }); });
-        send({ type: 'diff', hash, patch });
+        if (entry.patch === undefined && git.fileDiffPage) {
+          const offset = message.type === 'diffPage' && typeof message.offset === 'number' ? message.offset : 0;
+          const result = await git.fileDiffPage(hash, path, offset, signal,
+            patch => { void send({ type: 'diff', hash, patch, preview: true }); }, previousPath);
+          send({ type: 'diff', hash, patch: result.continuation + result.text, offset,
+            more: result.end < result.bytes ? result.end : undefined });
+        } else {
+          const patch = entry.patch ?? await git.fileHistoryDiff(hash, path, previousPath, signal);
+          send({ type: 'diff', hash, patch });
+        }
       } else {
         const limit = typeof message.pageSize === 'number' && Number.isInteger(message.pageSize)
           ? Math.min(250, Math.max(50, message.pageSize)) : 50;
@@ -191,7 +198,8 @@ ${css ? `<link rel="stylesheet" href="${css}">` : ''}
     return relativeTime.format(Math.round(seconds / size), unit);
   }
   ${diffContextScript}
-  function renderDiff(patch, commit) {
+  let offsets = [0];
+  function renderDiff(patch, commit, page) {
     diffObserver?.disconnect();
     diff.replaceChildren();
     if (!patch) { diff.textContent = labels.unchanged; return; }
@@ -245,14 +253,13 @@ ${css ? `<link rel="stylesheet" href="${css}">` : ''}
       for (let i = 0; i < Math.max(removed.length, added.length); i++) rows.push({ left: removed[i], right: added[i], changed: true });
       removed = []; added = [];
     }
-    const lines = patch.split('\\n', 10001);
-    const truncated = lines.length > 10000 || patch.endsWith(${JSON.stringify(truncatedDiff)});
-    lines.slice(0, 10000).forEach(line => {
+    const truncated = patch.endsWith(${JSON.stringify(truncatedDiff)});
+    patch.split('\\n').forEach(line => {
       const header = /^@@ -(\\d+)(?:,\\d+)? \\+(\\d+)(?:,\\d+)? @@/.exec(line);
       if (header) {
         const start = Math.max(0, newNumber - 1), end = Number(header[2]) - 1;
         flush();
-        if (end > start) rows.push({gap:true, start, end, delta:oldNumber - newNumber});
+        if ((!page.offset || hasHunk) && end > start) rows.push({gap:true, start, end, delta:oldNumber - newNumber});
         inHunk = true; hasHunk = true; oldNumber = Number(header[1]); newNumber = Number(header[2]); last = [];
         rows.push(line);
       } else if (inHunk && line.startsWith('\\\\ No newline at end of file')) {
@@ -267,7 +274,7 @@ ${css ? `<link rel="stylesheet" href="${css}">` : ''}
       }
     });
     flush();
-    if (hasHunk && !truncated && newNumber > 0)
+    if (hasHunk && !page.more && !page.preview && !truncated && newNumber > 0)
       rows.push({gap:true, start:newNumber - 1, end:Infinity, delta:oldNumber - newNumber});
     const batch = 100;
     if (rows.length <= batch * 2) renderRows(grid, 0, rows.length);
@@ -408,7 +415,21 @@ ${css ? `<link rel="stylesheet" href="${css}">` : ''}
       else if (!selected) select(message.commits[0].hash, list.firstElementChild);
       if (message.hasMore) observer.observe(sentinel);
     } else if (message.type === 'diff' && message.hash === selected) {
-      renderDiff(message.patch, historyCommits.get(selected));
+      renderDiff(message.patch, historyCommits.get(selected), message);
+      if (!message.preview) {
+        if (!message.offset) offsets = [0];
+        const navigate = (label, offset) => {
+          const button = document.createElement('button');
+          button.textContent = label;
+          button.onclick = () => vscode.postMessage({type:'diffPage', hash:selected, offset});
+          diff.appendChild(button);
+        };
+        if (message.offset) navigate('Previous page', offsets[offsets.indexOf(message.offset)-1] || 0);
+        if (message.more) {
+          if (!offsets.includes(message.more)) offsets.push(message.more);
+          navigate('Next page', message.more);
+        }
+      }
       diff.scrollTop = 0; diff.scrollLeft = 0;
     } else if (message.type === 'diffError' && message.hash === selected) {
       diff.textContent = message.message;

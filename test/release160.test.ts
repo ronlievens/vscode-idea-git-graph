@@ -181,3 +181,25 @@ test('editor ranges pair replacements across hunks without adjacent changes', as
   }
   assert.throws(() => rangePatch(raw, 'f', [[3,5]], false));
 });
+
+test('extreme diff pages continue the same hunk and reconstruction can be cancelled', async t => {
+  const { service, signal, commit, git } = await repository(t);
+  const { reconstruct } = await import('../src/threeWay');
+  const controller = new AbortController();
+  const job = reconstruct(['a\n'.repeat(100000), '', ''], ['', ''], controller.signal);
+  controller.abort();
+  await assert.rejects(job, { name: 'AbortError' });
+  await commit('x\n'.repeat(50001), 'large');
+  const hash = git('rev-parse','HEAD').toString().trim();
+  let offset = 0, count = 0;
+  const start = performance.now();
+  do {
+    const page = await service.fileDiffPage(hash, file, offset, signal, () => {
+      if (!offset) assert.ok(performance.now() - start < 200);
+    });
+    if (offset) assert.match(page.continuation, /^@@/);
+    count += page.text.match(/^\+x$/gm)?.length ?? 0;
+    offset = page.end < page.bytes ? page.end : 0;
+  } while (offset);
+  assert.equal(count, 50001);
+});
