@@ -51,6 +51,14 @@ Starting without a repository? In **Source Control → Changes Plus**, choose **
 
 You can hide the standard **Changes** view by right-clicking a Source Control view heading. Keep **Git** enabled. Remote operations use your Git credentials. Fetching remote data and looking up public keys require network access.
 
+### Review a branch or local PR ref
+
+In **Git Graph**, right-click a branch or commit and choose **Review Branch / Compare with Base**. Select the base branch to compare with the selected branch or commit. The **IDEA Git Review** view in Source Control lists changed files; open one to see a native diff without checking out either revision. The review list keeps viewed state and can be filtered to a pair of commits.
+
+Add inline or multi-line comments in the diff or a working-tree editor. Threads, replies, resolved state and suggestions are stored locally in workspace state. **Submit Local Review Thread** only marks a note as submitted in this local review; it does not upload or submit a review to a hosting service. Use **Export Review as Markdown...** to save the local notes. Suggestions can be applied to the working-tree file.
+
+The review uses refs already available in the local repository, including `refs/pull/<id>/head` and `refs/merge-requests/<id>/head` when present. **Open PR Ref in Worktree** creates a detached linked worktree at the selected revision and opens it in a new VS Code window. These review actions do not make network requests or alter the current checkout.
+
 ### Find the controls
 
 - **Source Control** hosts **Changes Plus** and, after you browse a commit, **Repository at Revision**. The Changes Plus toolbar lets you refresh, open the graph, update the selected repository or apply a patch.

@@ -132,6 +132,8 @@ function host() {
     };
     const receive = Function(...Object.keys(scope), js + '\nreturn handleMessage;')(...Object.values(scope));
     options.handleMessage = receive;
+    commands.set('ideaGitGraph.review.branch', data => record('reviewBranch')(data.repoPath, data.kind, data.target));
+    commands.set('ideaGitGraph.review.openWorktree', data => record('openReviewWorktree')(data.repoPath, data.kind, data.target));
     graph.registerGraphCommands(options);
     registerFileCommands(options);
     graph.registerBrowseCommand(panel, undefined, () => repoPath, record('browse'));
@@ -169,7 +171,7 @@ function graph(extra = {}) {
   return ui;
 }
 const rows = ui => ui.all().filter(n => n.classList.contains('commit-row'));
-const single = words('browseRevision containingBranches checkout createBranch createTag cherryPick revert reset interactiveRebase editMessage fixup fixupAndAutosquash squash createPatch extractChanges splitCommit drop');
+const single = words('browseRevision containingBranches checkout createBranch createTag cherryPick revert reset interactiveRebase editMessage fixup fixupAndAutosquash squash createPatch extractChanges splitCommit drop reviewBranch openReviewWorktree');
 const selection = words('multiSquash multiCherryPick copyRevisions createPatch multiRevert multiDrop');
 for (const active of [false, true]) test('commit, merge and root actions with bisect ' + active, async () => {
   const ui = graph({ bisectActive: active });
@@ -183,14 +185,16 @@ for (const active of [false, true]) test('commit, merge and root actions with bi
       localCommit: i === 0, bisectActive: active, ...(i === 1 ? { branchName: branch } : {}) });
     const expected = [...single, ...words(i ? 'merge rebase' : 'undo amendHead moveCommit'),
       ...words(active ? 'bisectGood bisectBad bisectSkip bisectReset' : 'bisectStart')];
-    menu(data, expected.filter(a => !['moveCommit', 'splitCommit', 'extractChanges'].includes(a)), false);
+    menu(data, expected.filter(a => !['moveCommit', 'splitCommit', 'extractChanges', 'reviewBranch', 'openReviewWorktree'].includes(a)), false);
     const integration = i === 1 ? branch : target;
     const routes = {
       browseRevision: ['browse', repoPath, target], containingBranches: ['branches', target],
       checkout: ['checkout', repoPath, target], createBranch: ['git', repoPath, 'createBranch', target, 'new'],
       createTag: ['ref', 'createTag', target], createPatch: ['patch', '/patch', { repo: repoPath, hashes: [target] }],
       merge: ['git', repoPath, 'merge', integration, 'option'], rebase: ['rebase', integration],
-      extractChanges: ['extract', target, undefined], splitCommit: ['split', target], moveCommit: ['move', target]
+      extractChanges: ['extract', target, undefined], splitCommit: ['split', target], moveCommit: ['move', target],
+      reviewBranch: ['reviewBranch', repoPath, data.kind, data.target],
+      openReviewWorktree: ['openReviewWorktree', repoPath, data.kind, data.target]
     };
     for (const id of menu(data, expected)) {
       const action = id.split('.').pop();
@@ -256,12 +260,13 @@ const labels = {
   rebase: 'Rebase Current onto Here...', createBranch: 'Create Branch...', renameBranch: 'Rename Branch...',
   pinBranch: 'Pin Branch', unpinBranch: 'Unpin Branch', pushDialog: 'Push...', pushForce: 'Push (Force)...',
   deleteBranch: 'Delete Branch...', fetch: 'Fetch', pull: 'Pull...', push: 'Push...',
-  deleteRemoteBranch: 'Delete Remote Branch...', pushTag: 'Push Tag...', deleteTag: 'Delete Tag...',
+  deleteRemoteBranch: 'Delete Remote Branch...', reviewBranch: 'Review Branch / Compare with Base',
+  openReviewWorktree: 'Open PR Ref in Worktree', pushTag: 'Push Tag...', deleteTag: 'Delete Tag...',
   deleteRemoteTag: 'Delete Remote Tag...'
 };
-const common = 'checkout compareCurrent merge rebase createBranch ';
+const common = 'checkout compareCurrent merge rebase createBranch reviewBranch openReviewWorktree ';
 for (const [kind, target, actions] of [
-  ['local', 'main', 'merge rebase createBranch renameBranch pinBranch pushDialog deleteBranch'],
+  ['local', 'main', 'merge rebase createBranch reviewBranch openReviewWorktree renameBranch pinBranch pushDialog deleteBranch'],
   ['local', local, common + 'renameBranch pinBranch pushDialog pushForce deleteBranch'],
   ['local', local, common + 'renameBranch unpinBranch pushDialog pushForce deleteBranch'],
   ['remote', remote, common + 'pinBranch fetch pull push deleteRemoteBranch'],
@@ -335,7 +340,9 @@ for (const [kind, target, actions] of [
     merge: ['git', repoPath, 'merge', ref, 'option'], rebase: ['rebase', ref],
     createBranch: ['git', repoPath, 'createBranch', ref, 'new'], renameBranch: ['rename', target, 'new'],
     pinBranch: ['pin', ref, ref], unpinBranch: ['pin', ref, undefined],
-    pushDialog: ['push', repoPath, target], pushForce: ['force', target], deleteBranch: ['delete', target]
+    pushDialog: ['push', repoPath, target], pushForce: ['force', target], deleteBranch: ['delete', target],
+    reviewBranch: ['reviewBranch', repoPath, kind, target],
+    openReviewWorktree: ['openReviewWorktree', repoPath, kind, target]
   };
   for (const [index, action] of items.entries()) {
     const item = open()[index];

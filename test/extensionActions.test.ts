@@ -150,6 +150,9 @@ test('graph context commands use the displayed comparison and dispose with the p
       if (id === 'vscode') return vscode;
       if (id === './gitProcess' && args[0].filename.endsWith('autoRefresh.js')) return { runGit: async () => Buffer.from('HEAD') };
       if (id === './gitService' || id === '../gitService') return { GitService };
+      if (id === './prReview/reviewSession') return { ReviewSessionStore: class {}, registerReviewRevisionProvider() {} };
+      if (id === './prReview/commentController') return { registerReviewComments: () => ({}) };
+      if (id === './prReview/reviewTreeView') return { registerReviewTreeView() {} };
       if (id === './gitApi' || id === '../gitApi') return { invalidateRepositoryPaths() {}, errorMessage: (error: Error) => error.message, getGitRepositories: async () => [repository], getGitRepository: async (root: string) => root === '/other' ? other : repository };
       if (id === './refActions' || id === '../refActions') return { createConflictPreview: () => ({ cancel() {} }), createRefActions: (_git: any, refresh: () => Promise<void>) => ({ run: async (...args: any[]) => { refCalls.push(args); if (args[0] === 'deleteRemoteBranch') { branchExists = false; await refresh(); } } }) };
       if (id === './updateProject' || id === '../updateProject') return { updateProject: async (_: unknown, repo: typeof repository) => targeted.push(repo.rootUri.fsPath) };

@@ -644,6 +644,20 @@ export class GitService {
     return (await this.indexedRefs(signal, listed)).refs;
   }
 
+  async reviewRefs(signal?: AbortSignal): Promise<Ref[]> {
+    const refs: Ref[] = [];
+    const lines = records('\n', line => {
+      const [name, hash, type] = line.split('\0');
+      if (type === 'commit' && isHash(hash) &&
+          /^refs\/(?:pull\/\d+\/head|merge-requests\/\d+\/head)$/.test(name))
+        refs.push({ name, hash, head: false });
+    });
+    await this.run(['for-each-ref', '--format=%(refname)%00%(objectname)%00%(objecttype)',
+      'refs/pull', 'refs/merge-requests'], undefined, signal, lines.consume);
+    lines.finish();
+    return refs;
+  }
+
   async indexedRefs(signal?: AbortSignal, listed?: (refs: Ref[]) => void, delta?: (refs: Ref[]) => void, priority: string[] = []) {
     const refs = listed ? await this.sidebarRefs(signal, listed, delta, priority) : await this.sortedRefs(signal);
     signal?.throwIfAborted();
@@ -772,6 +786,12 @@ export class GitService {
     await this.run(['check-ref-format', 'refs/heads/' + branch]);
     if (!create) await this.run(['show-ref', '--verify', '--quiet', 'refs/heads/' + branch]);
     await this.run(['worktree', 'add', ...(create ? ['-b', branch, '--', path, 'HEAD'] : ['--', path, branch])]);
+  }
+
+  async addDetachedWorktree(path: string, revision: string) {
+    if (!isAbsolute(path)) throw new Error(t('Invalid worktree path or branch'));
+    const hash = await this.revision(revision);
+    await this.run(['worktree', 'add', '--detach', '--', path, hash]);
   }
 
   async changeWorktree(path: string, action: 'lock' | 'unlock' | 'remove') {

@@ -32,6 +32,11 @@ test('resolves a merge base and loads a revision document without changing the w
   run('commit', '-qam', 'head');
   const head = run('rev-parse', 'HEAD');
   const service = new GitService(dir);
+  run('update-ref', 'refs/pull/123/head', head);
+  run('update-ref', 'refs/merge-requests/45/head', head);
+  assert.deepEqual((await service.reviewRefs()).map(ref => ref.name), [
+    'refs/merge-requests/45/head', 'refs/pull/123/head'
+  ]);
   assert.equal(await service.mergeBase(base, head), base);
   const state = new MemoryState();
   const store = new ReviewSessionStore(state);
@@ -42,6 +47,13 @@ test('resolves a merge base and loads a revision document without changing the w
   const restored = await ReviewSession.open(service, base, head, store);
   assert.equal(restored.viewed.has('reviewed.txt'), true);
   assert.throws(() => restored.markViewed('../outside'));
+  await restored.setCommitRange(service, [base, head]);
+  const ranged = await ReviewSession.open(service, base, head, store);
+  assert.deepEqual(ranged.commitRange, [base, head]);
+  assert.deepEqual(ranged.data.files.map(file => file.path), ['reviewed.txt']);
+  await assert.rejects(ranged.setCommitRange(service, [head, base]), /Commit range must be inside/);
+  await ranged.setCommitRange(service);
+  assert.equal((await ReviewSession.open(service, base, head, store)).commitRange, undefined);
   const uri = { query: JSON.stringify({ repository: dir, revision: head, path: 'reviewed.txt' }) };
   assert.equal(await reviewRevisionContent(uri, async repository => repository === dir ? dir : undefined), 'head\n');
   assert.equal(run('status', '--porcelain'), '');

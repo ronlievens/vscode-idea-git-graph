@@ -115,6 +115,9 @@ test('source control patch commands create, apply and report a clean tree', asyn
   try {
     loader._load = function (id: string, ...args: any[]) {
       if (id === 'vscode') return { ...vscode, l10n: { t: (message: string) => message } };
+      if (id === './prReview/reviewSession') return { ReviewSessionStore: class {}, registerReviewRevisionProvider() {} };
+      if (id === './prReview/commentController') return { registerReviewComments: () => ({}) };
+      if (id === './prReview/reviewTreeView') return { registerReviewTreeView() {} };
       if (id === './gitApi' || id === '../gitApi') return { getGitRepositories: async () => [native], errorMessage: (error: Error) => error.message };
       if (id === './commitViews') return { registerCommitViews() {} };
       if (id === './operationIndicator') return { registerOperationIndicator: () => () => {} };

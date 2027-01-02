@@ -53,9 +53,11 @@ export class ReviewSession {
   static async open(git: GitService, baseRef: string, headRef: string, store: ReviewSessionStore, signal?: AbortSignal) {
     const [base, head] = await Promise.all([git.revision(baseRef, signal), git.revision(headRef, signal)]);
     const mergeBase = await git.mergeBase(base, head, signal);
-    const diff = await git.diff(head, mergeBase, { patch: false, signal });
     const id = JSON.stringify([git.repository, mergeBase, head]);
     const previous = await store.get(id);
+    const diff = previous?.commitRange
+      ? await git.diff(previous.commitRange[1], previous.commitRange[0], { patch: false, signal })
+      : await git.diff(head, mergeBase, { patch: false, signal });
     const data: ReviewSessionData = {
       id, repository: git.repository, baseRef, headRef, base, head, mergeBase,
       files: diff.files, viewed: previous?.viewed ?? [],
@@ -75,9 +77,20 @@ export class ReviewSession {
     return this.save();
   }
 
-  async setCommitRange(range?: [string, string]) {
+  async setCommitRange(git: GitService, range?: [string, string]) {
     if (range && !range.every(isHash)) throw new Error(t('Invalid commit range'));
+    let files: FileChange[];
+    if (range) {
+      const [from, to] = range;
+      const [rangeBase, rangeHead, reviewBase] = await Promise.all([
+        git.mergeBase(from, to), git.mergeBase(to, this.data.head), git.mergeBase(this.data.mergeBase, from)
+      ]);
+      if (rangeBase !== from || rangeHead !== to || reviewBase !== this.data.mergeBase)
+        throw new Error(t('Commit range must be inside the active review.'));
+      files = (await git.diff(to, from, { patch: false })).files;
+    } else files = (await git.diff(this.data.head, this.data.mergeBase, { patch: false })).files;
     this.commitRange = range;
+    this.data.files = files;
     return this.save();
   }
 
@@ -124,13 +137,14 @@ export class ReviewSessionStore {
 
 export const reviewRevisionScheme = 'idea-git-review';
 
-export function reviewRevisionUri(Uri: typeof import('vscode').Uri, session: ReviewSessionData, side: 'base' | 'head', path: string) {
+export function reviewRevisionUri(Uri: typeof import('vscode').Uri, session: ReviewSessionData, side: 'base' | 'head', path: string, revision?: string) {
   if (!isRepositoryPath(path)) throw new Error(t('Invalid repository path'));
-  const revision = side === 'base' ? session.base : session.head;
+  const hash = revision ?? (side === 'base' ? session.mergeBase : session.head);
+  if (hash !== '' && !isHash(hash)) throw new Error(t('Invalid revision'));
   return Uri.from({
     scheme: reviewRevisionScheme,
     path: '/' + path,
-    query: JSON.stringify({ repository: session.repository, revision, path })
+    query: JSON.stringify({ repository: session.repository, revision: hash, path })
   });
 }
 

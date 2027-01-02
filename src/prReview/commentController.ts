@@ -89,7 +89,7 @@ function pathForDocument(uri: vscode.Uri, session: ReviewSessionData): { path: s
     let data: unknown;
     try { data = JSON.parse(uri.query); } catch { return undefined; }
     if (!isRecord(data) || data.repository !== session.repository || !isRepositoryPath(data.path) ||
-        typeof data.revision !== 'string' || ![session.base, session.head].includes(data.revision)) return undefined;
+        typeof data.revision !== 'string' || ![session.mergeBase, session.head].includes(data.revision)) return undefined;
     return { path: data.path, revision: data.revision };
   }
   if (uri.scheme !== 'file') return undefined;

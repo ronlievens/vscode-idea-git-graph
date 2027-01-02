@@ -177,7 +177,7 @@ function renderVisibleCommits() {
       ?? commit.refs?.find(ref => ref.startsWith('refs/remotes/'));
     if (commit.repo !== undefined)
       context(row, { webviewSection: 'rootCommit', repo: commit.repo, target: commit.hash.split(':')[1] });
-    else context(row, { webviewSection: multi ? 'commitSelection' : 'commit', target: commit.hash, hash: commit.hash, branchName, isHead, localCommit: !!commit.localCommit, bisectActive: !!state.bisectActive, ...(multi ? { hashes: session.selectedHashes } : {}) });
+    else context(row, { webviewSection: multi ? 'commitSelection' : 'commit', repoPath: state.repoPath, target: commit.hash, hash: commit.hash, branchName, isHead, localCommit: !!commit.localCommit, bisectActive: !!state.bisectActive, ...(multi ? { hashes: session.selectedHashes } : {}) });
     const main = button('', t('Select {hash}', { hash: commit.hash }), (event) => {
       if (commit.folded) {
         expandedRuns.add(commit.hash);

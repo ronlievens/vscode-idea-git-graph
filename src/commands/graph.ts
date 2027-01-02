@@ -49,8 +49,8 @@ export function registerBrowseCommand(currentPanel: vscode.WebviewPanel, unified
 
 const branchCommands = ['checkout', 'compareCurrent', 'merge', 'rebase', 'createBranch', 'pinBranch', 'unpinBranch'];
 const sidebarCommands = {
-  local: [...branchCommands, 'renameBranch', 'pushDialog', 'pushForce', 'deleteBranch'],
-  remote: [...branchCommands, 'fetch', 'pull', 'push', 'deleteRemoteBranch'],
+  local: [...branchCommands, 'reviewBranch', 'openReviewWorktree', 'renameBranch', 'pushDialog', 'pushForce', 'deleteBranch'],
+  remote: [...branchCommands, 'reviewBranch', 'openReviewWorktree', 'fetch', 'pull', 'push', 'deleteRemoteBranch'],
   tags: ['checkout', 'createBranch', 'pushTag', 'deleteRemoteTag', 'deleteTag']
 };
 
@@ -68,6 +68,12 @@ export async function routeSidebarCommand(raw: Record<string, unknown>, reposito
 export function registerGraphCommands(graph: GraphCommands) {
   const { panelDisposables, selectedRepository, refresh, handleMessage, reportFileError,
     pins, lifetime, send, refreshRepository, showGraphCommit, pushForce } = graph;
+  panelDisposables.push(
+    vscode.commands.registerCommand('ideaGitGraph.context.reviewBranch', data =>
+      vscode.commands.executeCommand('ideaGitGraph.review.branch', { ...data, repoPath: selectedRepository.rootUri.fsPath })),
+    vscode.commands.registerCommand('ideaGitGraph.context.openReviewWorktree', data =>
+      vscode.commands.executeCommand('ideaGitGraph.review.openWorktree', { ...data, repoPath: selectedRepository.rootUri.fsPath }))
+  );
   for (const action of multiActions) {
     const disposable = vscode.commands.registerCommand(`ideaGitGraph.context.${action}`, (data: { hashes?: string[]; hash?: string }) => {
       // A single commit row has a hash but no selection.

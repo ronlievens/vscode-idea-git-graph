@@ -12,7 +12,8 @@ test('SCM contributes Changes Plus without a built-in input toggle', () => {
   const { contributes } = require(join(process.cwd(), 'package.json'));
   assert.deepEqual(contributes.views.scm.map((v: any) => [v.id, v.name, v.type]), [
     ['ideaGitGraph.revision', 'Repository at Revision', undefined],
-    ['ideaGitGraph.changesPlusView', 'Changes Plus', 'webview']
+    ['ideaGitGraph.changesPlusView', 'Changes Plus', 'webview'],
+    ['ideaGitGraph.reviewFiles', 'IDEA Git Review', undefined]
   ]);
   assert.ok(!contributes.commands.some((c: any) => c.command === 'ideaGitGraph.toggleCommitInput'));
 });

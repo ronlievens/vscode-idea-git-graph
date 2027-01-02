@@ -9,7 +9,8 @@ const local = 'feature/next', remote = 'origin/' + local, tag = 'v1.5.0';
 const common = {
   'Checkout...': 'checkout', 'Compare with Current': 'compareCurrent',
   'Merge into Current...': 'merge', 'Rebase Current onto Here...': 'rebase',
-  'Create Branch...': 'createBranch', 'Pin Branch': 'pinBranch'
+  'Create Branch...': 'createBranch', 'Pin Branch': 'pinBranch',
+  'Review Branch / Compare with Base': 'reviewBranch', 'Open PR Ref in Worktree': 'openReviewWorktree'
 };
 const menus = [
   ['local', local, 'refs/heads/' + local, { ...common, 'Rename Branch...': 'renameBranch',
@@ -41,6 +42,8 @@ function host() {
     };
     function gitPush(git, refresh, target) { calls.push(['pushDialog', target]); }
     const { registerGraphCommands, routeSidebarCommand } = require('../out/src/commands/graph');
+    commands.set('ideaGitGraph.review.branch', data => calls.push(['reviewBranch', data.repoPath, data.kind, data.target]));
+    commands.set('ideaGitGraph.review.openWorktree', data => calls.push(['openReviewWorktree', data.repoPath, data.kind, data.target]));
     registerGraphCommands({
       panelDisposables: [], refs, service: { repository: repoPath }, selectedRepository: { rootUri: { fsPath: repoPath } },
       pins: { update: (ref, value) => calls.push([value ? 'pinBranch' : 'unpinBranch', ref]), visible: () => [] },
@@ -99,6 +102,7 @@ for (const [kind, target, ref, actions] of menus) test(kind + ' sidebar routes e
     let result = [action, target];
     if (['compareCurrent', 'checkout'].includes(action)) result.push(kind);
     if (['merge', 'rebase', 'createBranch', 'pinBranch'].includes(action)) result = [action, ref];
+    if (['reviewBranch', 'openReviewWorktree'].includes(action)) result = [action, repoPath, kind, target];
     if (['fetch', 'pull', 'push'].includes(action)) result = [action + 'RemoteBranch', target];
     assert.deepEqual(calls.splice(0), [result]);
     await route({ ...expected, repoPath: '/other' });

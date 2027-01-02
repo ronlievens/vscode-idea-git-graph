@@ -164,6 +164,10 @@ function openBranchMenu(event, ref, kind, pinned, tracked, status, isHead, row) 
     ['rebase', 'Rebase Current onto Here...']
   );
   actions.push(['createBranch', 'Create Branch...']);
+  if (kind === 'local' || kind === 'remote') actions.push(
+    ['reviewBranch', 'Review Branch / Compare with Base'],
+    ['openReviewWorktree', 'Open PR Ref in Worktree']
+  );
   if (kind === 'local') actions.push(['renameBranch', 'Rename Branch...']);
   if (kind !== 'tags') actions.push(pinned ? ['unpinBranch', 'Unpin Branch'] : ['pinBranch', 'Pin Branch']);
   if (kind === 'local') actions.push(
