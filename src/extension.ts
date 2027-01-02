@@ -749,6 +749,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }));
     currentPanel.onDidDispose(() => {
       finishReveal(false);
+      details.setVisible(false);
       previewRequest.abort();
       logRequest?.abort();
       sidebarRequest?.abort();

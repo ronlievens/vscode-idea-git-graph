@@ -76,6 +76,7 @@ interface GitOptions {
   env?: NodeJS.ProcessEnv;
   input?: string | Buffer;
   signal?: AbortSignal;
+  binary?: (chunk: Buffer) => void;
   consume?: (chunk: string) => boolean;
 }
 
@@ -101,10 +102,11 @@ export function gitResult(cwd: string, args: string[], options: GitOptions = {})
     child.stdout!.on('data', (chunk: Buffer) => {
       if (complete || signal?.aborted) return;
       record(chunk);
-      const data = options.allowUnbounded ? chunk : chunk.subarray(0, limit - bytesRead);
+      const data = options.allowUnbounded && options.maxBytes === undefined ? chunk : chunk.subarray(0, limit - bytesRead);
       bytesRead += data.length;
       try {
-        if (consume) complete = consume(decoder.decode(data, { stream: true }));
+        if (options.binary) options.binary(data);
+        else if (consume) complete = consume(decoder.decode(data, { stream: true }));
         else output.push(data);
         if (signal?.aborted) return;
         if (!complete && data.length < chunk.length) {
@@ -124,7 +126,7 @@ export function gitResult(cwd: string, args: string[], options: GitOptions = {})
         try {
           const tail = decoder.decode();
           if (consume && tail && (!complete || truncated)) consume(tail);
-          const stdout = Buffer.allocUnsafe(consume ? 0 : bytesRead);
+          const stdout = Buffer.allocUnsafe(consume || options.binary ? 0 : bytesRead);
           let offset = 0;
           for (const data of output) offset += data.copy(stdout, offset);
           resolve({ code: complete ? 0 : code, stdout, stderr, bytesRead, truncated,
@@ -186,4 +188,25 @@ export async function gitText(repository: string, args: string[], options?: GitO
     options?.onTruncate?.();
   } });
   return text + (clipped ? truncatedDiff : '');
+}
+
+export const patchLimit = 32 << 20;
+
+export async function assemblePatch(parts: Buffer[], signal?: AbortSignal) {
+  const size = parts.reduce((n, part) => n + part.length, 0);
+  if (size > patchLimit) throw new RangeError('Patch exceeds 32 MiB');
+  signal?.throwIfAborted();
+  const result = Buffer.allocUnsafe(size);
+  let offset = 0, next = 1 << 20;
+  for (const part of parts) {
+    for (let i = 0; i < part.length; i += 1 << 20) {
+      offset += part.copy(result, offset, i, Math.min(part.length, i + (1 << 20)));
+      if (offset >= next) {
+        await new Promise<void>(resolve => setImmediate(resolve));
+        signal?.throwIfAborted();
+        next = offset + (1 << 20);
+      }
+    }
+  }
+  return result;
 }

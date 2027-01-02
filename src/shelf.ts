@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { atomicWrite, ensureDirectory } from './changelists';
 import { changePaths, changeRows } from './changesPlus';
-import { GitError, gitText, runGit } from './gitProcess';
+import { assemblePatch, patchLimit, GitError, gitText, runGit } from './gitProcess';
 import { GitService } from './gitService';
 import { t } from './l10n';
 import { isHash, isRepositoryPath } from './validation';
@@ -230,6 +230,9 @@ export class Shelf {
         working.push(...patch);
         cached.push(...stagedPatch);
       }
+      // Reject before removing changes if this shelf cannot be restored in memory.
+      if ([working, cached].some(parts => parts.reduce((n, part) => n + part.length, 0) > patchLimit))
+        throw new RangeError('Patch exceeds 32 MiB');
       const entry = { id: randomUUID(), timestamp: Date.now(), name: name.trim(), baseCommitHash, branchName, files };
       const patch = this.path(entry.id, '.patch'), stagedPatch = this.path(entry.id, '.index.patch');
       const reverse = async (check: boolean) => {
@@ -259,21 +262,29 @@ export class Shelf {
     if (input.length) await runGit(this.git.repository, ['apply', '--whitespace=nowarn', ...flags, '-'], { input, signal, env });
   }
 
-  async patches(entry: ShelfEntry, selected?: string[]) {
+  async patches(entry: ShelfEntry, selected?: string[], signal?: AbortSignal) {
     const wanted = new Set(selected ?? entry.files.map(file => file.path));
     const files = entry.files.filter(file => wanted.has(file.path));
     if (!files.length || files.length !== wanted.size) throw invalid();
     const extract = async (side: 'work' | 'staged') => {
       if (!entry.files.some(file => file[side])) return Buffer.alloc(0);
-      const data = await this.read(entry.patchId ?? entry.id, side === 'work' ? '.patch' : '.index.patch');
-      const chunks = [];
-      let offset = 0;
+      const path = this.path(entry.patchId ?? entry.id, side === 'work' ? '.patch' : '.index.patch');
+      const stat = await lstat(path);
+      if (!stat.isFile() || entry.files.reduce((n, f) => n + f[side], 0) !== stat.size) throw invalid();
+      const size = files.reduce((n, f) => n + f[side], 0);
+      if (size > patchLimit) throw new RangeError('Patch exceeds 32 MiB');
+      const data = Buffer.allocUnsafe(size);
+      let offset = 0, written = 0;
       for (const file of entry.files) {
-        if (wanted.has(file.path)) chunks.push(data.subarray(offset, offset + file[side]));
+        signal?.throwIfAborted();
+        if (wanted.has(file.path) && file[side]) {
+          for await (const chunk of createReadStream(path, { start: offset, end: offset + file[side] - 1, signal }))
+            written += chunk.copy(data, written);
+        }
         offset += file[side];
       }
-      if (offset !== data.length) throw invalid();
-      return Buffer.concat(chunks);
+      if (written !== size) throw invalid();
+      return data;
     };
     return { files, work: await extract('work'), staged: await extract('staged') };
   }
@@ -283,7 +294,7 @@ export class Shelf {
     if (files.every(file => file.work)) return work;
     // A staged edit may have been undone in the working file. Include its index delta.
     let w = 0, s = 0;
-    return Buffer.concat(files.map(file => {
+    return assemblePatch(files.map(file => {
       const patch = file.work ? work.subarray(w, w + file.work) : staged.subarray(s, s + file.staged);
       w += file.work;
       s += file.staged;
@@ -328,7 +339,7 @@ export class Shelf {
     if (!selected.length || selected.some(i => !choices[i])) throw invalid();
     if (new Set(selected).size === choices.length)
       return this.unshelve(entry.id, [path], true, signal, false);
-    const { work, staged } = await this.patches(current);
+    const { work, staged } = await this.patches(current, undefined, signal);
     const files = current.files.map(file => ({ ...file }));
     const index = files.findIndex(file => file.path === path);
     const split = async (archive: Buffer, side: 'work' | 'staged') => {
@@ -361,11 +372,11 @@ export class Shelf {
         const base = (await gitText(root, ['write-tree'], { env, signal })).trim();
         await this.apply(rest, ['--cached'], signal, env);
         return runGit(root, ['-c', 'core.quotePath=false', 'diff', '--cached', '--full-index', '--no-ext-diff', '--no-textconv',
-          '--no-color', '--src-prefix=a/', '--dst-prefix=b/', base, '--', path], { env, signal, maxBytes: Buffer.byteLength(raw) * 4 + 8192,
+          '--no-color', '--src-prefix=a/', '--dst-prefix=b/', base, '--', path], { env, signal, maxBytes: Math.min(patchLimit, Buffer.byteLength(raw) * 4 + 8192),
             onTruncate() { throw invalid(); } });
       });
       files[index][side] = residual.length;
-      return { apply: part(true), next: Buffer.concat([archive.subarray(0, start), residual, archive.subarray(end)]) };
+      return { apply: part(true), next: await assemblePatch([archive.subarray(0, start), residual, archive.subarray(end)], signal) };
     };
     const w = await split(work, 'work'), s = await split(staged, 'staged');
     await this.apply(w.apply, ['--check'], signal);
@@ -381,7 +392,7 @@ export class Shelf {
   async unshelve(id: string, selected: string[] | undefined, remove: boolean, signal: AbortSignal, threeWay?: boolean,
     assign?: (paths: string[]) => Promise<void>, beforeRetry?: () => Promise<void>) {
     const entry = await this.get(id);
-    const { files, work, staged } = await this.patches(entry, selected);
+    const { files, work, staged } = await this.patches(entry, selected, signal);
     signal.throwIfAborted();
     if (!threeWay) {
       // Only preflight failures are safe to retry. Neither side has been written yet.
@@ -412,7 +423,7 @@ export class Shelf {
   }
 
   async preview(entry: ShelfEntry, file: ShelfFile, signal: AbortSignal) {
-    const { work, staged } = await this.patches(entry, [file.path]);
+    const { work, staged } = await this.patches(entry, [file.path], signal);
     return this.temporary(entry.baseCommitHash, signal, async env => {
       const content = (path: string) => runGit(this.git.repository, ['cat-file', 'blob', ':' + path], { env, signal });
       // A partial shelf starts at the remaining local content, not HEAD.

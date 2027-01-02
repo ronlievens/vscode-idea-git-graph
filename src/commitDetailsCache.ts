@@ -5,6 +5,7 @@ const detailPageSize = 500;
 
 /** One graph owns this cache. Only immutable revisions can be reused. */
 export class CommitDetailsCache {
+  private static owners = new Map<CommitDetailsCache, number>();
   private entries = new Map<string, CommitDetails>();
   private files = 0;
   private bytes = 0;
@@ -12,7 +13,7 @@ export class CommitDetailsCache {
   private displayed?: { hash: string; compare?: string; detail: CommitDetails };
 
   display(detail: CommitDetails, compare?: string) {
-    this.displayed = { hash: detail.hash, compare, detail };
+    if (this.visible) this.displayed = { hash: detail.hash, compare, detail };
   }
 
   current(hash: string, compare?: string) {
@@ -28,7 +29,7 @@ export class CommitDetailsCache {
 
   setVisible(visible: boolean) {
     this.visible = visible;
-    if (!visible) this.evict();
+    if (!visible) this.clear();
   }
 
   clear() {
@@ -37,6 +38,7 @@ export class CommitDetailsCache {
   }
 
   private evict() {
+    CommitDetailsCache.owners.delete(this);
     this.entries = new Map();
     this.files = 0;
     this.bytes = 0;
@@ -74,6 +76,16 @@ export class CommitDetailsCache {
       this.bytes -= this.sizes.get(oldest)!;
       this.sizes.delete(oldest);
       this.entries.delete(oldest);
+    }
+    const owners = CommitDetailsCache.owners;
+    owners.delete(this);
+    owners.set(this, this.bytes);
+    let total = 0;
+    for (const size of owners.values()) total += size;
+    for (const [owner, size] of owners) {
+      if (total <= 48 * 1024 * 1024) break;
+      owner.evict();
+      total -= size;
     }
     return detail;
   }

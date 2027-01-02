@@ -1,4 +1,4 @@
-import { notifyConflicts, GitError, runGit } from './gitProcess';
+import { assemblePatch, patchLimit, notifyConflicts, GitError, runGit } from './gitProcess';
 import { isHash, isRepositoryPath } from './validation';
 import { t } from './l10n';
 
@@ -9,19 +9,24 @@ type ApplyMode = 'plain' | '3way' | 'reject';
 const diffOptions = ['--binary', '--no-ext-diff', '--no-textconv', '--no-color', '--src-prefix=a/', '--dst-prefix=b/'];
 
 /** Mail-formatted patches for the given commits, oldest first. */
-export async function commitsPatch(repository: string, hashes: string[]): Promise<Buffer> {
+export async function commitsPatch(repository: string, hashes: string[], signal?: AbortSignal): Promise<Buffer> {
   if (!hashes.length || !hashes.every(isHash)) throw new Error(t('Expected full commit hashes'));
-  const ordered = (await runGit(repository, ['rev-list', '--no-walk', '--reverse', '--topo-order', ...new Set(hashes), '--'])).toString().trim().split('\n');
+  const ordered = (await runGit(repository, ['rev-list', '--no-walk', '--reverse', '--topo-order', ...new Set(hashes), '--'], { signal })).toString().trim().split('\n');
   const patches: Buffer[] = [];
+  let remaining = patchLimit;
   for (const hash of ordered) {
     // format-patch silently skips a merge and emits an older commit instead.
-    const parents = (await runGit(repository, ['rev-list', '--parents', '-n', '1', hash])).toString().trim().split(' ');
+    const parents = (await runGit(repository, ['rev-list', '--parents', '-n', '1', hash], { signal })).toString().trim().split(' ');
     if (parents.length > 2) throw new Error(t('Merge commits are not supported'));
-    const patch = await runGit(repository, ['format-patch', '--stdout', '--no-signature', ...diffOptions, '-1', hash]);
-    if (!patch.length) throw new Error(t('Cannot create a patch for commit {0}', hash));
-    patches.push(patch);
+    const before = remaining;
+    await runGit(repository, ['format-patch', '--stdout', '--no-signature', ...diffOptions, '-1', hash], {
+      signal, maxBytes: remaining,
+      binary(chunk) { remaining -= chunk.length; patches.push(chunk); },
+      onTruncate() { throw new RangeError('Patch exceeds 32 MiB'); }
+    });
+    if (before === remaining) throw new Error(t('Cannot create a patch for commit {0}', hash));
   }
-  return Buffer.concat(patches);
+  return assemblePatch(patches, signal);
 }
 
 export async function localChanges(repository: string): Promise<{ tracked: boolean; untracked: boolean; conflicted: boolean }> {

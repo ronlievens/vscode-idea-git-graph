@@ -93,3 +93,29 @@ test('byte budget promotes hits and bypasses a huge merge body even with few fil
   await cache.load(hash(1));
   assert.equal(calls.length, 7);
 });
+
+test('hiding drops displayed and reusable details even when a load completes late', async () => {
+  const cache = new CommitDetailsCache({ repository: '/hidden', async commitDetails(id) {
+    return { hash: id, diff: { files: [] } } as unknown as CommitDetails;
+  } });
+  const detail = await cache.load(hash(1));
+  cache.display(detail);
+  const pending = cache.load(hash(2));
+  cache.setVisible(false);
+  cache.display(await pending);
+  assert.equal(cache.current(hash(1)), undefined);
+  assert.equal(cache.current(hash(2)), undefined);
+  cache.setVisible(true);
+  assert.notEqual(await cache.load(hash(1)), detail);
+  cache.clear();
+});
+
+test('binary streams enforce exact byte caps and preserve arbitrary bytes', async () => {
+  const { gitResult, assemblePatch, patchLimit } = await import('../src/gitProcess');
+  const chunks: Buffer[] = [];
+  const result = await gitResult(process.cwd(), ['--version'], { maxBytes: 3, binary: chunk => chunks.push(chunk) });
+  assert.equal(result.truncated, true);
+  assert.equal((await assemblePatch(chunks)).toString(), 'git');
+  const block = Buffer.alloc(1024);
+  await assert.rejects(assemblePatch(Array(patchLimit / 1024 + 1).fill(block)), RangeError);
+});
