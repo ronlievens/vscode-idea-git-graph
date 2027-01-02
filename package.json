@@ -177,6 +177,13 @@
       { "command": "ideaGitGraph.applyPatch", "category": "IDEA Git Graph", "title": "%command.applyPatch%", "icon": "$(diff-added)", "enablement": "isWorkspaceTrusted" },
       { "command": "ideaGitGraph.createPatch", "category": "IDEA Git Graph", "title": "%command.createChangesPatch%", "icon": "$(diff)", "enablement": "isWorkspaceTrusted" },
       { "command": "ideaGitGraph.compareBranches", "category": "IDEA Git Graph", "title": "%command.compareBranches%" },
+      { "command": "ideaGitGraph.review.reply", "category": "IDEA Git Graph", "title": "%command.review.reply%", "enablement": "isWorkspaceTrusted" },
+      { "command": "ideaGitGraph.review.submit", "category": "IDEA Git Graph", "title": "%command.review.submit%", "enablement": "isWorkspaceTrusted" },
+      { "command": "ideaGitGraph.review.resolve", "category": "IDEA Git Graph", "title": "%command.review.resolve%", "enablement": "isWorkspaceTrusted" },
+      { "command": "ideaGitGraph.review.unresolve", "category": "IDEA Git Graph", "title": "%command.review.unresolve%", "enablement": "isWorkspaceTrusted" },
+      { "command": "ideaGitGraph.review.delete", "category": "IDEA Git Graph", "title": "%command.review.delete%", "enablement": "isWorkspaceTrusted" },
+      { "command": "ideaGitGraph.review.applySuggestion", "category": "IDEA Git Graph", "title": "%command.review.applySuggestion%", "enablement": "isWorkspaceTrusted" },
+      { "command": "ideaGitGraph.review.export", "category": "IDEA Git Graph", "title": "%command.review.export%", "enablement": "isWorkspaceTrusted" },
       { "command": "ideaGitGraph.context.merge", "category": "IDEA Git Graph", "title": "%command.merge%" },
       { "command": "ideaGitGraph.context.rebase", "category": "IDEA Git Graph", "title": "%command.rebase%" },
       { "command": "ideaGitGraph.context.createBranch", "category": "IDEA Git Graph", "title": "%command.createBranch%" },
@@ -261,6 +268,18 @@
       { "id": "ideaGitGraph.explorer.sourceControl", "label": "%submenu.explorer.sourceControl%" }
     ],
     "menus": {
+      "comments/commentThread/reply": [
+        { "command": "ideaGitGraph.review.reply", "when": "commentController == idea-git-graph.review" }
+      ],
+      "comments/commentThread/title": [
+        { "command": "ideaGitGraph.review.submit", "when": "commentThread == reviewPending", "group": "inline@1" },
+        { "command": "ideaGitGraph.review.resolve", "when": "commentThreadState == unresolved && (commentThread == reviewPending || commentThread == reviewSubmitted)", "group": "inline@2" },
+        { "command": "ideaGitGraph.review.unresolve", "when": "commentThreadState == resolved && (commentThread == reviewPending || commentThread == reviewSubmitted)", "group": "inline@2" },
+        { "command": "ideaGitGraph.review.delete", "when": "commentThread == reviewPending || commentThread == reviewSubmitted", "group": "inline@3" }
+      ],
+      "comments/comment/title": [
+        { "command": "ideaGitGraph.review.applySuggestion", "when": "comment == reviewSuggestion", "group": "inline" }
+      ],
       "view/title": [
         { "command": "ideaGitGraph.revision.search", "when": "view == ideaGitGraph.revision", "group": "navigation" },
         { "command": "ideaGitGraph.refreshChangesPlus", "when": "view == ideaGitGraph.changesPlusView", "group": "navigation@1" },
@@ -316,6 +335,12 @@
         { "command": "ideaGitGraph.explorer.remotes", "group": "6_repository@1" }
       ],
       "commandPalette": [
+        { "command": "ideaGitGraph.review.reply", "when": "false" },
+        { "command": "ideaGitGraph.review.submit", "when": "false" },
+        { "command": "ideaGitGraph.review.resolve", "when": "false" },
+        { "command": "ideaGitGraph.review.unresolve", "when": "false" },
+        { "command": "ideaGitGraph.review.delete", "when": "false" },
+        { "command": "ideaGitGraph.review.applySuggestion", "when": "false" },
         { "command": "ideaGitGraph.changesPlus.updateProject", "when": "false" },
         {"command": "ideaGitGraph.popup.update", "when": "false"},
         {"command": "ideaGitGraph.popup.commit", "when": "false"},

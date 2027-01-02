@@ -52,7 +52,8 @@ import { commitsPatch } from './patches';
 import { realpath } from 'node:fs/promises';
 import { basename, relative, sep } from 'node:path';
 import { revisionContent, revisionScheme, revisionUri } from './revisionUri';
-import { registerReviewRevisionProvider } from './prReview/reviewSession';
+import { registerReviewRevisionProvider, ReviewSessionStore } from './prReview/reviewSession';
+import { registerReviewComments } from './prReview/commentController';
 import { registerRepositoryCommands, pickRepository, pickPatchDestination, savePatch, openComparison } from './commands/repository';
 import { routeSidebarCommand, registerGraphCommands, registerBrowseCommand, registerQuickSelectBranch } from './commands/graph';
 import { registerFileCommands } from './commands/files';
@@ -60,6 +61,8 @@ import { registerFileCommands } from './commands/files';
 export function activate(context: vscode.ExtensionContext) {
   if (vscode.workspace.onDidChangeWorkspaceFolders) context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(invalidateRepositoryPaths));
   if (vscode.workspace.isTrusted === false) return;
+  const reviewSessions = new ReviewSessionStore(context.workspaceState);
+  const reviewComments = registerReviewComments(context, reviewSessions);
   const checkedGraphs = new Set<string>();
   configurePreview(context.extensionUri);
   context.subscriptions.push(vscode.commands.registerCommand('ideaGitGraph.palette', async (input?: unknown) => {
