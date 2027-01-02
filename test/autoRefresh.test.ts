@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { autoRefresh } from '../src/autoRefresh';
-import * as git from '../src/gitProcess';
+import { changedNamespaces } from '../src/branchSidebar';
+import { windowsExecutable } from '../src/keyImport';
 
 test('polling checks refs only while active and serializes refreshes across interval changes', async t => {
   let interval: number | undefined, change!: (event: unknown) => void;
@@ -16,11 +17,6 @@ test('polling checks refs only while active and serializes refreshes across inte
     getConfiguration: () => ({ get: (_: string, fallback: number) => interval ?? fallback }),
     onDidChangeConfiguration(fn: typeof change) { change = fn; return { dispose() {} }; }
   } };
-  t.mock.method(git, 'runGit', async (_: string, args: string[], options: any) => {
-    if (args[0] === 'rev-parse') { reads++; return Buffer.from('HEAD'); }
-    assert.equal(args[0], 'for-each-ref');
-    options.consume(head);
-  });
   t.mock.timers.enable({ apis: ['setInterval'] });
   const tick = async (ms: number) => {
     t.mock.timers.tick(ms);
@@ -29,7 +25,7 @@ test('polling checks refs only while active and serializes refreshes across inte
   const polling = autoRefresh(vs as any, panel as any, {} as any, ['/repo'], () => busy, async () => {
     loads++;
     await new Promise<void>(resolve => { finish = resolve; });
-  });
+  }, async () => { reads++; return head; });
   const set = (seconds: number) => {
     interval = seconds;
     change({ affectsConfiguration: () => true });
@@ -69,4 +65,19 @@ test('polling checks refs only while active and serializes refreshes across inte
   await tick(30000);
   assert.equal(reads, 4);
   assert.deepEqual(messages, [15, 2, 0, 1]);
+});
+
+test('loose ref changes narrow the query while packed changes invalidate all', () => {
+  const paths = ['/git/packed-refs', '/git/refs/heads/topic'];
+  assert.deepEqual(changedNamespaces(paths, '1,2', '1,3'), ['refs/heads/topic']);
+  assert.equal(changedNamespaces(paths, '1,2', '2,2'), undefined);
+});
+
+test('Windows Git lookup skips relative and inaccessible candidates asynchronously', async () => {
+  const seen: string[] = [];
+  assert.equal(await windowsExecutable(['git', 'C:/bad', 'C:/good'], 'git', async path => {
+    seen.push(String(path));
+    if (path === 'C:/bad') throw Error();
+  }), 'C:/good');
+  assert.deepEqual(seen, ['C:/bad', 'C:/good']);
 });

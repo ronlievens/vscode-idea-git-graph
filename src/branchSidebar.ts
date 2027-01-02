@@ -105,3 +105,17 @@ export class TrackingQueue {
     }).catch(error => { if (valid()) console.warn(error); });
   }
 }
+
+// Git updates loose refs by atomic rename. A directory timestamp identifies
+// the affected subtree. Packed refs and HEAD require a complete refresh.
+export function changedNamespaces(paths: string[], before: string, after: string) {
+  const old = before.split(','), next = after.split(',');
+  const prefixes = new Set<string>();
+  for (let i = 0; i < paths.length; i++) {
+    if (old[i] === next[i]) continue;
+    const match = paths[i].split('\\').join('/').match(/\/(refs\/(?:heads|tags|remotes)(?:\/[^*?\[]+)?)$/);
+    if (!match) return undefined;
+    prefixes.add(match[1]);
+  }
+  return [...prefixes];
+}

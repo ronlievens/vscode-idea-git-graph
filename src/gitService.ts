@@ -13,7 +13,7 @@ import { graphModified, parseReflog, parseSubmodules, parseWorktrees } from './r
 import { truncationInfo, TruncationInfo, diffLimit, GitError, runGit, gitResult, gitText, notifyConflicts } from './gitProcess';
 import { mergeArguments } from './operationArguments';
 import { leaseFlags } from './push';
-import { parseTracking, trackingTargets } from './branchSidebar';
+import { changedNamespaces, parseTracking, trackingTargets } from './branchSidebar';
 import { isArgument, isHash, isRepositoryPath } from './validation';
 import { BisectAction, bisectCommand } from './bisect';
 import { getGitRepository } from './gitApi';
@@ -141,7 +141,7 @@ export function updateProjectArgs(strategy: string, autoStash = true): string[] 
 
 // Git replaces loose refs atomically. Track their parent directories, including nested branches.
 const sidebarCache = new Map<string, { paths: string[]; stamp: string; refs: Ref[] }>();
-async function refStamp(paths: string[]) {
+export async function refStamp(paths: string[]) {
   return (await Promise.all(paths.map(path => stat(path, { bigint: true })
     .then(s => s.ino + ':' + s.mtimeNs, () => '-')))).join(',');
 }
@@ -153,7 +153,7 @@ async function worktreeGitDir(root: string) {
   return realpath((await gitText(root, ['rev-parse', '--absolute-git-dir'])).replace(/\r?\n$/, ''));
 }
 
-async function refPaths(root: string) {
+export async function refPaths(root: string) {
   const git = await worktreeGitDir(root);
   const linked = await lstat(resolve(git, 'commondir')).catch(() => undefined);
   const common = linked ? await realpath(resolve(root,
@@ -570,7 +570,8 @@ export class GitService {
   private async sidebarRefs(signal: AbortSignal | undefined, listed: (refs: Ref[]) => void, delta?: (refs: Ref[]) => void, priority: string[] = []) {
     const root = resolve(this.repository);
     const cached = sidebarCache.get(root);
-    if (cached && await refStamp(cached.paths) === cached.stamp) {
+    const current = cached && await refStamp(cached.paths);
+    if (cached && current === cached.stamp) {
       signal?.throwIfAborted();
       sidebarCache.delete(root);
       sidebarCache.set(root, cached);
@@ -590,7 +591,14 @@ export class GitService {
     }
     const paths = await refPaths(root).catch(() => []);
     const stamp = await refStamp(paths);
-    const refs = await this.sortedRefs(signal, listed, delta, priority);
+    const changed = cached && current && !delta && changedNamespaces(cached.paths, cached.stamp, current);
+    let refs: Ref[];
+    if (cached && changed && changed.length) {
+      const updated = await this.sortedRefs(signal, undefined, undefined, [], changed);
+      refs = cached.refs.filter(ref => !changed.some(prefix => ref.name.startsWith(prefix + '/'))).concat(updated);
+      refs.sort((a,b) => (b.commitTime ?? 0) - (a.commitTime ?? 0) || a.name.localeCompare(b.name));
+      listed(refs);
+    } else refs = await this.sortedRefs(signal, listed, delta, priority);
     signal?.throwIfAborted();
     if (paths.length) {
       sidebarCache.delete(root);
@@ -626,7 +634,7 @@ export class GitService {
   }
 
   // Git's last sort key wins. Creator date uses tagger time for annotated tags and commit time otherwise.
-  private async sortedRefs(signal?: AbortSignal, listed?: (refs: Ref[]) => void, delta?: (refs: Ref[]) => void, priority: string[] = []) {
+  private async sortedRefs(signal?: AbortSignal, listed?: (refs: Ref[]) => void, delta?: (refs: Ref[]) => void, priority: string[] = [], subset?: string[]) {
     const refs: Ref[] = [], tags: Ref[] = [];
     const prioritized = new Set(priority);
     let firstTier = true;
@@ -642,7 +650,7 @@ export class GitService {
       refs.push(ref);
     };
     let sent = 0;
-    const tiers = delta ? [['refs/heads', ...priority], ['refs/remotes', 'refs/tags']] : [['refs/heads', 'refs/remotes', 'refs/tags']];
+    const tiers = subset ? [subset] : delta ? [['refs/heads', ...priority], ['refs/remotes', 'refs/tags']] : [['refs/heads', 'refs/remotes', 'refs/tags']];
     for (const patterns of tiers) {
       let pending = '';
       await this.run(['for-each-ref', '--sort=-committerdate', '--sort=-creatordate',

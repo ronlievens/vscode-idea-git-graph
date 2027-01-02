@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { access } from 'node:fs/promises';
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, win32 } from 'node:path';
@@ -30,13 +30,21 @@ function run(command: string, args: string[], cwd: string, input?: string, signa
   });
 }
 
-export function gitExecutable(): string {
+export async function windowsExecutable(paths: (string | undefined)[], fallback: string, probe = access) {
+  for (const path of paths) {
+    if (!path || !win32.isAbsolute(path)) continue;
+    try { await probe(path); return path; } catch { /* Try the next installation. */ }
+  }
+  return fallback;
+}
+
+export async function gitExecutable() {
   if (process.platform === 'win32') {
     try {
       const api = require('vscode') as typeof import('vscode');
       const configured = api.workspace.getConfiguration('git').get<string | string[]>('path');
       const paths = Array.isArray(configured) ? configured : [configured];
-      return paths.find(path => path && win32.isAbsolute(path) && existsSync(path)) || 'git';
+      return windowsExecutable(paths, 'git');
     } catch { /* Running outside VS Code. */ }
   }
   return 'git';
@@ -57,7 +65,7 @@ export function windowsGpgPaths(git: string, execPath: string, env: NodeJS.Proce
 
 /** The gpg that Git verifies with, so the key lands in the keyring Git reads. */
 async function gpgProgram(repository: string, signal?: AbortSignal): Promise<string> {
-  const git = gitExecutable();
+  const git = await gitExecutable();
   for (const setting of ['gpg.openpgp.program', 'gpg.program']) {
     const configured = await run(git, ['config', '--type=path', '--get', setting], repository, undefined, signal);
     if (configured.code === 0 && configured.stdout.trim()) {
@@ -68,7 +76,7 @@ async function gpgProgram(repository: string, signal?: AbortSignal): Promise<str
   }
   if (process.platform === 'win32') {
     const execPath = (await run(git, ['--exec-path'], repository, undefined, signal)).stdout.trim();
-    return windowsGpgPaths(git, execPath, process.env).find(existsSync) ?? 'gpg';
+    return windowsExecutable(windowsGpgPaths(git, execPath, process.env), 'gpg');
   }
   return 'gpg';
 }

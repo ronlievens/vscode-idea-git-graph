@@ -1,31 +1,42 @@
+import { watch } from 'node:fs';
+import { basename } from 'node:path';
 import type * as vscode from 'vscode';
-import { createHash } from 'node:crypto';
-import { runGit } from './gitProcess';
+import { refPaths, refStamp } from './gitService';
 
-async function fingerprint(paths: string[], signal: AbortSignal) {
-  const roots: string[] = [];
-  for (const path of paths) {
-    const hash = createHash('sha256');
-    try {
-      // Include detached HEAD and distinguish branches pointing at the same commit.
-      hash.update(await runGit(path, ['rev-parse', '--revs-only', 'HEAD'], { signal }));
-      hash.update('\0');
-      await runGit(path, ['for-each-ref', '--format=%(HEAD) %(objectname) %(refname) %(symref)'], {
-        signal, allowUnbounded: true,
-        consume(chunk) { hash.update(chunk); return false; }
-      });
-      roots.push(hash.digest('hex'));
-    } catch (error) {
-      // An unavailable workspace root must not block checks of healthy repositories.
-      if (signal.aborted || paths.length === 1) throw error;
-      roots.push('unavailable');
+export function refMonitor(notify?: () => void) {
+  const cache = new Map<string, { paths: string[], stamp: string }>();
+  const watched = new WeakMap<AbortSignal, Set<string>>();
+  return async (root: string, signal: AbortSignal) => {
+    signal.throwIfAborted();
+    const previous = cache.get(root);
+    if (watched.get(signal)?.has(root) && previous && await refStamp(previous.paths) === previous.stamp) return previous.stamp;
+    const paths = await refPaths(root);
+    const stamp = await refStamp(paths);
+    signal.throwIfAborted();
+    const roots = watched.get(signal) ?? new Set<string>();
+    if (!roots.has(root)) {
+      roots.add(root);
+      watched.set(signal, roots);
+      const refs = paths.find(path => basename(path) === 'refs');
+      if (refs && notify) {
+        try {
+          watch(refs, { recursive: true, persistent: false, signal }, () => notify())
+            .on('error', () => { /* Polling remains active. */ });
+        } catch { /* Recursive watching is optional. */ }
+      }
     }
-  }
-  return roots.join(',');
+    cache.set(root, { paths, stamp });
+    return stamp;
+  };
 }
 
 export function autoRefresh(vs: typeof vscode, panel: vscode.WebviewPanel, uri: vscode.Uri,
-  paths: string[], busy: () => boolean, refresh: () => Promise<void>) {
+  paths: string[], busy: () => boolean, refresh: () => Promise<void>, probe?: ReturnType<typeof refMonitor>) {
+  let pending: ReturnType<typeof setTimeout> | undefined;
+  const monitor = probe ?? refMonitor(() => {
+    clearTimeout(pending);
+    pending = setTimeout(() => { if (controller) void check(controller.signal); }, 150);
+  });
   let timer: ReturnType<typeof setInterval> | undefined;
   let controller: AbortController | undefined;
   let previous: string | undefined;
@@ -36,7 +47,10 @@ export function autoRefresh(vs: typeof vscode, panel: vscode.WebviewPanel, uri: 
     if (running || signal.aborted || (!initial && (!active() || busy()))) return;
     running = true;
     try {
-      const current = await fingerprint(paths, signal);
+      const current = JSON.stringify(await Promise.all(paths.map(root => monitor(root, signal).catch(error => {
+        if (signal.aborted || paths.length === 1) throw error;
+        return 'unavailable';
+      }))));
       if (signal.aborted) return;
       if (current !== previous) {
         if (!initial) {
@@ -52,6 +66,7 @@ export function autoRefresh(vs: typeof vscode, panel: vscode.WebviewPanel, uri: 
 
   function stop() {
     clearInterval(timer);
+    clearTimeout(pending);
     controller?.abort();
   }
   function configure() {
