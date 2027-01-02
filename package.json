@@ -706,6 +706,12 @@
           "default": false,
           "description": "%configuration.inlineBlame.description%"
         },
+        "ideaGitGraph.blame.heatmap.mode": {
+          "type": "string",
+          "enum": ["repo", "branch"],
+          "default": "repo",
+          "description": "Normalize blame heatmap ages across the repository or the active branch"
+        },
         "ideaGitGraph.graph.columns": {
           "type": "array",
           "scope": "resource",

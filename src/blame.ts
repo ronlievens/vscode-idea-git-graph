@@ -109,6 +109,10 @@ export function heatBucket(time: number, oldest: number, newest: number) {
   return oldest === newest ? last : Math.max(0, Math.min(last, Math.round((time - oldest) / (newest - oldest) * last)));
 }
 
+export function branchHeatBucket(time: number, forkTime: number, headTime: number) {
+  return heatBucket(time, forkTime, headTime);
+}
+
 export function issueTokenizer(config: import('vscode').WorkspaceConfiguration) {
   const rules = config.get<Autolink[]>('autolinks', []);
   return (text: string) => issueLinks(text, Array.isArray(rules) ? rules : []);
