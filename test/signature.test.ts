@@ -28,7 +28,11 @@ test('a missing signing key can be identified and the commit reverified after im
   assert.match(missing!.key, /^[A-F0-9]{16,40}$/);
   assert.ok(good!.key.endsWith(missing!.key));
   execFileSync('gpg', ['--batch', '--import'], { input: publicKey });
-  assert.deepEqual(await verify(), { ...good, status: 'U' });
+  const imported = await verify();
+  assert.equal(imported?.status, 'U');
+  assert.equal(imported?.key, good?.key);
+  assert.equal(imported?.signer, good?.signer);
+  assert.notEqual(imported?.trust, good?.trust);
 });
 
 test('local signing configuration distinguishes OpenPGP, missing, invalid and configured SSH settings', async t => {

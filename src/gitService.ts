@@ -1014,7 +1014,7 @@ export class GitService {
     if (!isHash(hash)) throw new Error(t('Invalid revision'));
     const raw = await this.run(['cat-file', 'commit', hash], undefined, signal);
     if (!/^gpgsig(-sha256)? /m.test(raw.split('\n\n', 1)[0])) return;
-    const signature = parseSignature(await this.run(['show', '-s', '--no-show-signature', '--format=format:%G?%x00%GS%x00%GF%x00%GK', hash, '--'], undefined, signal));
+    const signature = parseSignature(await this.run(['show', '-s', '--no-show-signature', '--format=format:%G?%x00%GS%x00%GF%x00%GK%x00%GT%x00%GP', hash, '--'], undefined, signal));
     // Git can report N for a signature it cannot decode.
     if (signature.status === 'N') signature.status = 'E';
     if (/^gpgsig(-sha256)? -----BEGIN SSH SIGNATURE-----/m.test(raw.split('\n\n', 1)[0])) {
@@ -1606,6 +1606,6 @@ export class GitService {
 }
 
 export function parseSignature(raw: string) {
-  const [code, signer = '', fingerprint, key = ''] = raw.split('\0');
-  return { status: /^[GBUXYREN]$/.test(code) ? code : '?', signer, key: fingerprint || key };
+  const [code, signer = '', fingerprint, key = '', trust, primary] = raw.split('\0');
+  return { status: /^[GBUXYREN]$/.test(code) ? code : '?', signer, key: fingerprint || key, ...(trust && { trust }), ...(primary && primary !== fingerprint && { primary }) };
 }

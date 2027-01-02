@@ -79,3 +79,17 @@ test('merge and signing controls expose region labels and high contrast fallback
   const detail = readFileSync('media/modules/detailsPane.js','utf8');
   assert.match(detail,/badge.setAttribute\('aria-label',badge.title\)/);
 });
+
+test('all four theme classes and shared focus navigation cover transient panels', () => {
+  const security = readFileSync('src/webviewSecurity.ts', 'utf8');
+  for (const name of ['light','dark','high-contrast','high-contrast-light'])
+    assert.ok(security.includes('vscode-' + name));
+  for (const file of ['extension','commitViewHtml','pushDialog','rebasePlan'])
+    assert.ok(readFileSync('src/' + file + '.ts','utf8').includes('(${panelKeys})()'));
+});
+
+test('Git trust levels and primary fingerprints are separate from signature validity', async () => {
+  const { parseSignature } = await import('../src/gitService');
+  assert.deepEqual(parseSignature(['G','Pat','sub','id','fully','primary'].join('\0')),
+    {status:'G', signer:'Pat', key:'sub', trust:'fully', primary:'primary'});
+});

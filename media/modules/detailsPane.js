@@ -11,7 +11,15 @@ function renderSignature(meta, detail) {
   const { status, signer, key } = detail.signature || {};
   if (!status || status === 'N') return;
   const setup = detail.signature.ssh ? detail.signature.diagnostic || t('SSH signature') : status === 'E' || status === 'U' ? t('Check the local GPG keyring and trust settings or gpg.ssh.allowedSignersFile for the signer and public key.') : '';
-  const hint = [setup, {
+  const trust = {
+    ultimate: t('Ultimate trust in the signer identity.'),
+    fully: t('The signer identity meets the local trust policy.'),
+    marginal: t('Limited trust. Verify the fingerprint independently.'),
+    never: t('The local trust policy rejects this identity.'),
+    undefined: t('No local trust decision for this identity.'),
+    unknown: t('Trust could not be determined.')
+  }[detail.signature.trust];
+  const hint = [setup, trust, detail.signature.primary, {
     U: t('Confirm the signer identity and trust settings locally.'),
     E: detail.signature.ssh ? t('Check the SSH signer principal and public key.') : t('Run gpg --list-keys and check gpg.program.'),
     B: t('The signature does not match the commit.'),

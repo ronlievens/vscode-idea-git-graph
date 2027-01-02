@@ -81,7 +81,7 @@ export async function trustKeyWorkflow(api: Api, repository: string, keyId: stri
     const identity = `Signer: ${key.userIds.join('\n')}\nFingerprint: ${grouped(key.fingerprint)}`;
     if (!await ask(api, 'showInformationMessage', 'Trust this public key?', identity, 'Continue')) return;
     const sure = `Locally sign the public key of ${signer(key)} (${keyId})?`;
-    const scope = `${identity}\n\nVerify the fingerprint independently before continuing. Your GPG key will certify all identities on this key locally. Manage this certification in GnuPG.`;
+    const scope = `${identity}\n\nVerify the fingerprint independently before continuing. Your GPG key will certify all identities on this key locally. Owner trust separately controls whether you rely on this signer to certify other people. Manage this certification in GnuPG.`;
     if (!await ask(api, 'showWarningMessage', sure, scope, 'Trust Key')) return;
     await changeExternalKey(repository, key.fingerprint, 'trust');
     await send({ type: 'keyTrust', keyId, state: 'done' });

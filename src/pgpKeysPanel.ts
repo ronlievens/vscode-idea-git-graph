@@ -155,6 +155,7 @@ ${meta}
 <section aria-labelledby="external-title">
 <h2 id="external-title">Imported External PGP Keys</h2>
 <p>Keys with local secret material are excluded.</p>
+<p>Valid means GnuPG accepts the identity under your trust policy. For an untrusted key, verify the full fingerprint with the signer before certifying it. Expired and revoked keys need a current replacement.</p>
 <div id="external"></div>
 </section>
 <section aria-labelledby="unknown-title">

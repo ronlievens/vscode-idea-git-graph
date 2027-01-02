@@ -194,6 +194,10 @@ export async function showPushDialog(git: GitService, refresh: () => Promise<voi
     statusLine.textContent=labels.loading;
     timer=setTimeout(()=>send(fetchNow===true?'fetch':'preview'),180);
   }
+  document.addEventListener?.('keydown', event => {
+    if (event.key === 'Escape' && !event.defaultPrevented) target.focus();
+    if (event.key === 'F5' && !get('controls').disabled) { event.preventDefault(); preview(); }
+  });
   get("fetch").onclick=()=>preview(true);
   target.oninput=remote.onchange=get('refresh').onclick=preview;
   get('more').onclick=()=>{ get('more').hidden=true; get('push').disabled=true; send('more'); };

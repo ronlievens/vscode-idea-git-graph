@@ -2,7 +2,7 @@
   "name": "idea-git-graph",
   "displayName": "%extension.displayName%",
   "description": "%extension.description%",
-  "version": "2.9.0",
+  "version": "3.0.0",
   "publisher": "ronlievens",
   "license": "MIT",
   "repository": {
@@ -86,7 +86,7 @@
       ]
     },
     "keybindings": [
-      {"command":"ideaGitGraph.palette","key":"ctrl+alt+g","mac":"cmd+alt+g","when":"isWorkspaceTrusted && (webviewId == ideaGitGraph || webviewId == ideaGitGraph.changesPlusView || webviewId == ideaGitGraph.merge || webviewId == ideaGitGraph.push)"},
+      {"command":"ideaGitGraph.palette","key":"ctrl+alt+g","mac":"cmd+alt+g","when":"isWorkspaceTrusted && (webviewId == ideaGitGraph || webviewId == ideaGitGraph.changesPlusView || webviewId == ideaGitGraph.merge || webviewId == ideaGitGraph.push || webviewId == ideaGitGraph.rebase)"},
       {"command": "ideaGitGraph.popup.update", "key": "ctrl+t", "mac": "cmd+t", "when": "isWorkspaceTrusted && (focusedView == ideaGitGraph.changesPlusView || webviewId == ideaGitGraph.changesPlusView || webviewId == ideaGitGraph)"},
       {"command": "ideaGitGraph.popup.commit", "key": "ctrl+k", "mac": "cmd+k", "when": "isWorkspaceTrusted && (focusedView == ideaGitGraph.changesPlusView || webviewId == ideaGitGraph.changesPlusView || webviewId == ideaGitGraph)"},
       {"command": "ideaGitGraph.popup.push", "key": "ctrl+shift+k", "mac": "cmd+shift+k", "when": "isWorkspaceTrusted && (focusedView == ideaGitGraph.changesPlusView || webviewId == ideaGitGraph.changesPlusView || webviewId == ideaGitGraph)"},
@@ -734,6 +734,7 @@
     }
   },
   "scripts": {
+    "test:themes": "node test/runThemes.cjs",
     "benchmark": "npm run --silent compile >&2 && node --expose-gc test/scalability.benchmark.js && node --expose-gc test/benchmarkGraph.cjs",
     "bundle": "esbuild media/main.js --bundle --outfile=out/webview/main.js",
     "bundle:host": "node scripts/host.cjs",

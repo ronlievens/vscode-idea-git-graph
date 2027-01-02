@@ -145,7 +145,7 @@ window.addEventListener('scroll', event => {
   if (branchMenu && event.target !== branchMenu.menu) closeBranchMenu();
 }, true);
 
-function openBranchMenu(event, ref, kind, pinned, tracked, status, isHead) {
+function openBranchMenu(event, ref, kind, pinned, tracked, status, isHead, row) {
   event.preventDefault();
   event.stopPropagation();
   closeBranchMenu();
@@ -191,7 +191,13 @@ function openBranchMenu(event, ref, kind, pinned, tracked, status, isHead) {
   }
   menu.addEventListener('mouseleave', () => menu.focus());
   menu.addEventListener('keydown', e => {
-    if (e.key === 'Escape') closeBranchMenu();
+    if (e.key === 'Escape') {
+      closeBranchMenu();
+      row.querySelector?.('.ref-name')?.focus();
+    } else if (e.key === 'Home' || e.key === 'End') {
+      const enabled = items.filter(item => !item.disabled);
+      enabled[e.key === 'Home' ? 0 : enabled.length - 1]?.focus();
+    }
     else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       const enabled = items.filter(item => !item.disabled);
       const index = enabled.indexOf(e.target);
@@ -437,7 +443,7 @@ function renderRefs() {
       row.addEventListener('contextmenu', event => {
         const current = state.refs.tracking?.get(fullRef);
         const hasUpstream = key === 'local' && (current?.upstream || tracked.has(ref));
-        openBranchMenu(event, ref, key, pinned.has(fullRef), hasUpstream, current, isHead);
+        openBranchMenu(event, ref, key, pinned.has(fullRef), hasUpstream, current, isHead, row);
       });
       if (status) {
         appendTracking(row, status);

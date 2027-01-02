@@ -58,6 +58,14 @@ window.addEventListener('message', (event) => {
   if (!message || typeof message !== 'object') return;
   if (message.type !== 'tracking' && message.generation !== undefined && message.generation !== session.generation) return;
   if (message.request !== undefined && message.request !== session.detailRequest) return;
+  if (message.type === 'themeProbe') {
+    const row = document.querySelector('.commit-row');
+    const style = getComputedStyle(document.body);
+    send({type:'themeSample', theme:document.body.className, rows:document.querySelectorAll('.commit-row').length,
+      visible:!!row?.getClientRects().length, foreground:style.getPropertyValue('--vscode-foreground'),
+      background:style.getPropertyValue('--vscode-editor-background'), renderer:document.querySelector('svg.graph circle') ? 'svg' : document.querySelector('canvas.graph') ? 'canvas' : ''});
+    return;
+  }
   if (message.type === 'trimMemory') return setGraphVisible(false);
   if (message.type === 'restoreViewport') return setGraphVisible(true);
   if (message.type === 'rootPatch' && message.hash === state.selected) return renderRootPatch(message);

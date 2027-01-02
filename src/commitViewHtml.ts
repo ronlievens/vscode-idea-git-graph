@@ -698,7 +698,16 @@ document.addEventListener('pointerdown',e => { if (!popup.contains(e.target)) po
 window.addEventListener('blur',() => popup.hidden = true);
 popup.onkeydown = e => {
   const items = [...popup.querySelectorAll('button:enabled')];
-  if (e.key === 'Escape' || e.key === 'Tab') { popup.hidden = true; return; }
+  if (e.key === 'Escape' || e.key === 'Tab') {
+    popup.hidden = true;
+    if (e.key === 'Escape') { e.preventDefault(); list.focus(); }
+    return;
+  }
+  if (e.key === 'Home' || e.key === 'End') {
+    e.preventDefault();
+    items[e.key === 'Home' ? 0 : items.length - 1]?.focus();
+    return;
+  }
   const action = ({F4:'open',Delete:'deleteFiles'})[e.key] ||
     (e.key === 'Enter' && (e.ctrlKey || e.metaKey) ? 'commitFiles' : undefined);
   if (action) { e.preventDefault(); items.find(i => i.dataset.action === action)?.click(); }

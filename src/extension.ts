@@ -56,7 +56,7 @@ import { registerRepositoryCommands, pickRepository, pickPatchDestination, saveP
 import { routeSidebarCommand, registerGraphCommands, registerBrowseCommand, registerQuickSelectBranch } from './commands/graph';
 import { registerFileCommands } from './commands/files';
 
-export function activate(context: vscode.ExtensionContext): void {
+export function activate(context: vscode.ExtensionContext) {
   if (vscode.workspace.onDidChangeWorkspaceFolders) context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(invalidateRepositoryPaths));
   if (vscode.workspace.isTrusted === false) return;
   const checkedGraphs = new Set<string>();
@@ -1228,4 +1228,7 @@ export function activate(context: vscode.ExtensionContext): void {
     });
     currentPanel.webview.html = graphHtml;
   }
+  if (context.extensionMode !== undefined && context.extensionMode === vscode.ExtensionMode?.Test)
+    return { graphWebview: () => panel?.webview };
+
 }

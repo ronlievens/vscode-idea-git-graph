@@ -1,3 +1,4 @@
+import { panelKeys } from './panelKeys';
 import type * as vscode from 'vscode';
 import { gitText } from './gitProcess';
 import { webviewSecurity } from './webviewSecurity';
@@ -199,9 +200,9 @@ function visualPlan(window: typeof vscode.window, rows: Row[]) {
       button:disabled{opacity:.5} aside{white-space:pre-wrap;overflow-wrap:anywhere}
       b{padding:5px;border:1px dashed var(--vscode-focusBorder)}
     </style></head><body><h2>Rebase · oldest first</h2>
-    <p>Drag onto a row to insert before it, or onto Fixup or Squash to combine with that commit.</p>
-    <main><div></div><aside aria-live="polite"></aside></main><button>Use plan</button>
-    <script nonce="${nonce}">
+    <p>Use Alt+Up or Alt+Down to move a step. Drag onto Fixup or Squash to combine commits.</p>
+    <main><div role="toolbar" aria-label="Rebase steps"></div><aside aria-live="polite"></aside></main><button>Use plan</button>
+    <script nonce="${nonce}">(${panelKeys})();
       const api = acquireVsCodeApi(), list = document.querySelector('div'), apply = document.querySelector('button');
       let rows, choices, dragged;
       function preview() {
@@ -237,10 +238,21 @@ function visualPlan(window: typeof vscode.window, rows: Row[]) {
           const select = document.createElement('select');
           for (const name of choices) select.add(new Option(name,name));
           select.value = row.action;
+          select.setAttribute('aria-label', row.commit.slice(0,8) + ' ' + row.subject);
+          select.onkeydown = event => {
+            if (!event.altKey || !['ArrowUp','ArrowDown'].includes(event.key)) return;
+            event.preventDefault();
+            const from = rows.indexOf(row), to = from + (event.key === 'ArrowUp' ? -1 : 1);
+            if (to < 0 || to >= rows.length) return;
+            rows.splice(to, 0, ...rows.splice(from, 1));
+            draw();
+            list.querySelectorAll('select')[to].focus();
+          };
           select.onchange = () => {
             row.action = select.value;
             row.message = row.action === 'reword' ? row.subject : undefined;
             draw();
+            list.querySelectorAll('select')[rows.indexOf(row)].focus();
           };
           const text = document.createElement(row.action === 'reword' ? 'textarea' : 'span');
           if (row.action === 'reword') {

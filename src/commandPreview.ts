@@ -83,6 +83,8 @@ export function gitPalette(graph: boolean, conflicts: boolean, initial = '') {
     ...(graph ? [['quickSelectBranch', t('Select Branch'), 'Alt+B']] : [['open', t('Open Git Graph'), '']]),
     ['popup.commit', t('Commit'), modifier + 'K'], ['popup.push', t('Push'), modifier + 'Shift+K'],
     ['popup.update', t('Update Project'), modifier + 'T'], ['showReflog', t('Show Reflog'), ''],
+    ['recoveryTimeline', t('History Editing and Recovery...'), ''],
+    ['buildPatch', t('Build Patch from Hunks...'), ''],
     ['undoLastAction', t('Undo Last Git Action'), ''], ['redoLastAction', t('Redo Last Git Action'), '']
   ];
   picker.items = actions.map(([command,label,description]) => ({command:'ideaGitGraph.' + command,label,description}));
