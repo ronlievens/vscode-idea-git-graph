@@ -23,6 +23,7 @@
   "walkthrough.title": "Get started with IDEA Git Graph",
   "walkthrough.description": "Explore history and manage local changes.",
   "command.console": "Git Console",
+  "command.operationConsole": "Operation Console",
   "command.browseRevision": "Browse Repository at Revision",
   "command.revision.search": "Search Revision",
   "command.revision.open": "Open File at Revision",

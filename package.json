@@ -115,7 +115,7 @@
       { "command": "ideaGit.writeCommitGraph", "category": "IDEA Git Graph", "title": "%command.writeCommitGraph%", "enablement": "isWorkspaceTrusted" },
       { "command": "ideaGitGraph.quickSelectBranch", "category": "IDEA Git Graph", "title": "%command.quickSelectBranch%", "enablement": "isWorkspaceTrusted" },
       { "command": "ideaGitGraph.console", "category": "IDEA Git Graph", "title": "%command.console%", "icon": "$(terminal)" },
-      { "command": "ideaGitGraph.operationConsole", "category": "IDEA Git Graph", "title": "Operation Console", "icon": "$(symbol-operation)" },
+      { "command": "ideaGitGraph.operationConsole", "category": "IDEA Git Graph", "title": "%command.operationConsole%", "icon": "$(symbol-operation)" },
       { "command": "ideaGitGraph.revision.export", "category": "IDEA Git Graph", "title": "%command.revision.export%" },
       { "command": "ideaGitGraph.revision.restore", "category": "IDEA Git Graph", "title": "%command.revision.restore%" },
       { "command": "ideaGitGraph.revision.compare", "category": "IDEA Git Graph", "title": "%command.revision.compare%" },
