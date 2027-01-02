@@ -2,8 +2,43 @@ import { prepareLayout } from './laneLayout';
 import { Worker, parentPort, workerData } from 'node:worker_threads';
 import { join } from 'node:path';
 
-type Input = { measure: unknown[] } | unknown[] | string | { commits: unknown[]; collapse: boolean };
+type Input = { measure: unknown[] } | unknown[] | string |
+  { commits: unknown[]; collapse: boolean } |
+  { diff: string; byteThreshold?: number };
+
+export function parseDiffRows(patch: string) {
+  let oldNumber = 0, newNumber = 0, inHunk = false;
+  let removed: unknown[] = [], added: unknown[] = [];
+  const rows: unknown[] = [];
+  const flush = () => {
+    for (let i = 0; i < Math.max(removed.length, added.length); i++)
+      rows.push({ left: removed[i], right: added[i], changed: true });
+    removed = []; added = [];
+  };
+  for (const line of patch.split('\n')) {
+    const header = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+    if (header) {
+      flush();
+      inHunk = true;
+      oldNumber = Number(header[1]);
+      newNumber = Number(header[2]);
+    } else if (inHunk && line.startsWith('-')) {
+      removed.push({ number: oldNumber++, text: line.slice(1) });
+    } else if (inHunk && line.startsWith('+')) {
+      added.push({ number: newNumber++, text: line.slice(1) });
+    } else if (inHunk && line.startsWith(' ')) {
+      flush();
+      const left = { number: oldNumber++, text: line.slice(1) };
+      const right = { number: newNumber++, text: line.slice(1) };
+      rows.push({ left, right });
+    }
+  }
+  flush();
+  return { rows, truncated: patch.endsWith('\n[Diff truncated]') };
+}
+
 function convert(value: Input) {
+  if (typeof value === 'object' && 'diff' in value) return parseDiffRows(value.diff);
   if (typeof value === 'object' && 'measure' in value) return 4 * Buffer.byteLength(JSON.stringify(value.measure));
   if (typeof value !== 'string' && !Array.isArray(value)) return prepareLayout(value.commits, value.collapse);
   return typeof value === 'string' ? JSON.parse(value) : value.map(row => JSON.stringify(row));

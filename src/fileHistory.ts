@@ -11,6 +11,7 @@ import { webviewSecurity, webviewSender } from './webviewSecurity';
 import { posix } from 'node:path';
 import { isWebviewMessage, isRepositoryPath } from './validation';
 import { t } from './l10n';
+import { PageWorker } from './pageWorker';
 
 /** Opens history for a repository-relative Git path. */
 export function openFileHistory(git: GitService, path: string, revision?: string, range?: [number, number]): vscode.WebviewPanel {
@@ -24,6 +25,8 @@ export function openFileHistory(git: GitService, path: string, revision?: string
   const css = historyIcons && panel.webview.asWebviewUri(vscode.Uri.joinPath(historyIcons, 'codicon.css'));
   const commits = new Map<string, Pick<HistoryCommit, 'hash' | 'path' | 'previousPath' | 'patch'>>();
   const cursor = new GitCursor();
+  const diffWorker = new PageWorker();
+  const largeDiffThreshold = 256 * 1024;
   let page: AbortController | undefined, detail: AbortController | undefined;
   let next: HistoryCommit | undefined;
   let skip = 0, hasMore = false;
@@ -82,7 +85,15 @@ export function openFileHistory(git: GitService, path: string, revision?: string
             more: result.end < result.bytes ? result.end : undefined });
         } else {
           const patch = entry.patch ?? await git.fileHistoryDiff(hash, path, previousPath, signal);
-          send({ type: 'diff', hash, patch });
+          if (!signal.aborted && Buffer.byteLength(patch) > largeDiffThreshold) {
+            const parsed = await diffWorker.convert<{ rows: unknown[]; truncated: boolean }>({
+              diff: patch,
+              byteThreshold: largeDiffThreshold,
+            }, signal);
+            send({ type: 'diff', hash, patch, rows: parsed.rows, workerParsed: true });
+          } else {
+            send({ type: 'diff', hash, patch });
+          }
         }
       } else {
         const limit = typeof message.pageSize === 'number' && Number.isInteger(message.pageSize)
@@ -118,6 +129,7 @@ export function openFileHistory(git: GitService, path: string, revision?: string
   panel.onDidDispose(() => {
     historyFiles.delete(historyPanel);
     cursor.dispose();
+    diffWorker.dispose();
     disposed = true;
     page?.abort();
     detail?.abort();
@@ -227,7 +239,7 @@ ${css ? `<link rel="stylesheet" href="${css}">` : ''}
       return node;
     }
     const gap = contextGaps((request, from, count) => vscode.postMessage({type:'context',from,count, request, hash:commit.hash}));
-    const rows = [];
+    const rows = page.rows || [];
     function renderRows(parent, start, end) {
       for (let i = start; i < end; i++) {
         const row = rows[i];
@@ -254,7 +266,7 @@ ${css ? `<link rel="stylesheet" href="${css}">` : ''}
       removed = []; added = [];
     }
     const truncated = patch.endsWith(${JSON.stringify(truncatedDiff)});
-    patch.split('\\n').forEach(line => {
+    if (!page.rows) patch.split('\\n').forEach(line => {
       const header = /^@@ -(\\d+)(?:,\\d+)? \\+(\\d+)(?:,\\d+)? @@/.exec(line);
       if (header) {
         const start = Math.max(0, newNumber - 1), end = Number(header[2]) - 1;
@@ -274,6 +286,7 @@ ${css ? `<link rel="stylesheet" href="${css}">` : ''}
       }
     });
     flush();
+    if (page.rows) hasHunk = true;
     if (hasHunk && !page.more && !page.preview && !truncated && newNumber > 0)
       rows.push({gap:true, start:newNumber - 1, end:Infinity, delta:oldNumber - newNumber});
     const batch = 100;
