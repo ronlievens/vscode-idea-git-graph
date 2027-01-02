@@ -3,7 +3,7 @@ import { diffLimit, truncatedDiff } from '../src/gitProcess';
 import { isProtectedBranch } from '../src/validation';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, truncate, mkdtemp, rm, writeFile, rename, readFile, utimes } from 'node:fs/promises';
+import { mkdir, truncate, mkdtemp, rm, writeFile, rename, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -402,7 +402,7 @@ test('linked worktrees detect a shared split graph chain.info', async t => {
     return run(args);
   } });
   assert.equal(await service.needsCommitGraph(), false);
-  assert.ok(!commands.some(args => args[0] === 'rev-list'));
+  assert.ok(commands.some(args => args[0] === 'log'));
 });
 
 test('large pack indexes select date order without a graph or a count walk', async t => {
@@ -888,27 +888,30 @@ test('graph branch filters distinguish authored history, HEAD and containing rem
   assert.deepEqual(await service.log({ branchTips: [], limit: 10 }), []);
 });
 
-test('commit graph check uses a bounded count only for missing graphs', async t => {
+test('commit graph bounds size checks and measures HEAD lag across split writes', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'graph-health-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  execFileSync('git', ['init', '-q'], { cwd: dir });
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir });
+  git('init', '-q');
+  const commit = () => git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '--no-gpg-sign', '-qm', 'one');
+  commit();
   const service = new GitService(dir);
-  const calls: string[][] = [];
-  let size = 100000;
-  Object.assign(service, { run: async (args: string[]) => { calls.push(args); return String(size); } });
+  const run = service['run'].bind(service);
+  let size = 50000;
+  Object.assign(service, { run: (...args: Parameters<typeof run>) => args[0][0] === 'rev-list' ? String(size) : run(...args) });
   assert.equal(await service.needsCommitGraph(), false);
   size++;
   assert.equal(await service.needsCommitGraph(), true);
-  const file = join(dir, '.git/objects/info/commit-graph');
-  await writeFile(file, 'graph');
+  git('commit-graph', 'write', '--reachable');
   assert.equal(await service.needsCommitGraph(), false);
-  assert.equal(calls.length, 2);
-  await utimes(file, 1, 1);
+  commit();
+  assert.equal((await service.graphHealth()).behind, 1);
+  assert.equal(await service.needsCommitGraph(), true);
+  git('config', 'maintenance.commit-graph.enabled', 'true');
   assert.equal(await service.needsCommitGraph(), false);
-  assert.equal(calls.length, 2);
-  assert.deepEqual(calls[0], ['rev-list', '--count', '--max-count=100001', '--all']);
+  await assert.rejects(service.writeCommitGraph(AbortSignal.abort()), { name: 'AbortError' });
   await service.writeCommitGraph();
-  assert.deepEqual(calls[2], ['commit-graph', 'write', '--reachable', '--changed-paths']);
+  assert.equal((await service.graphHealth()).behind, 0);
 });
 
 test('graph streams 100 matches before EOF, resumes on demand and terminates paused Git', { timeout: 5000 }, async t => {

@@ -9,7 +9,7 @@ import { open, realpath, access, mkdtemp, readdir, lstat, rm, stat } from 'node:
 import { tmpdir } from 'node:os';
 import { signingStatus, SigningSetting, commitArguments, CommitOptions, todoScanner } from './commitOptions';
 import { sep, isAbsolute, resolve } from 'node:path';
-import { graphModified, parseReflog, parseSubmodules, parseWorktrees } from './repositoryInfo';
+import { graphLag, graphModified, parseReflog, parseSubmodules, parseWorktrees } from './repositoryInfo';
 import { truncationInfo, TruncationInfo, diffLimit, GitError, runGit, gitResult, gitText, notifyConflicts } from './gitProcess';
 import { mergeArguments } from './operationArguments';
 import { leaseFlags } from './push';
@@ -352,11 +352,24 @@ export class GitService {
     return this.largeHistory;
   }
 
+  async graphHealth(signal?: AbortSignal) {
+    const info = await this.objectInfo(signal);
+    const config = await gitResult(this.repository, ['config', '--get-regexp', '^maintenance[.]'], { signal, maxBytes: 65536 });
+    const managed = /^maintenance[.]commit-graph[.]enabled\s+(true|yes|on|1)$/im.test(config.stdout.toString());
+    const present = !!await graphModified(info);
+    // Bound first-parent distance and repository size checks on very large histories.
+    const recent = present ? (await this.run(['log', '--first-parent', '-16', '--format=%H', 'HEAD'], undefined, signal))
+      .trim().split('\n') : [];
+    const behind = await graphLag(info, recent, signal);
+    const needed = (!present || behind > 0) && Number(await this.run(
+      ['rev-list', '--count', '--max-count=50001', '--all'], undefined, signal)) > 50000;
+    if (needed) this.largeHistory = true;
+    return { present, behind, managed, needed };
+  }
+
   async needsCommitGraph(signal?: AbortSignal) {
-    if (await graphModified(await this.objectInfo(signal))) return false;
-    const large = Number(await this.run(['rev-list', '--count', '--max-count=100001', '--all'], undefined, signal)) > 100000;
-    if (large) this.largeHistory = true;
-    return large;
+    const health = await this.graphHealth(signal);
+    return health.needed && !health.managed;
   }
 
   async jumpWindow(hash: string, signal: AbortSignal) {
@@ -364,7 +377,7 @@ export class GitService {
   }
 
   async writeCommitGraph(signal?: AbortSignal) {
-    await this.run(['commit-graph', 'write', '--reachable', '--changed-paths'], undefined, signal);
+    await this.run(['commit-graph', 'write', '--reachable', '--changed-paths', '--split'], undefined, signal);
   }
 
   async timelineFiles(rows: Commit[], scope: LogOptions, signal: AbortSignal,
