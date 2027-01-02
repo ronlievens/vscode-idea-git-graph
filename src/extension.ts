@@ -50,7 +50,7 @@ import { registerBranchCompare } from './branchCompare';
 import { t } from './l10n';
 import { commitsPatch } from './patches';
 import { realpath } from 'node:fs/promises';
-import { basename, relative, sep } from 'node:path';
+import { basename, join, relative, sep } from 'node:path';
 import { revisionContent, revisionScheme, revisionUri } from './revisionUri';
 import { registerReviewRevisionProvider, ReviewSessionStore } from './prReview/reviewSession';
 import { registerReviewComments } from './prReview/commentController';
@@ -59,6 +59,7 @@ import { detectProviderBridge, ReviewProvider } from './prReview/providerBridge'
 import { registerRepositoryCommands, pickRepository, pickPatchDestination, savePatch, openComparison } from './commands/repository';
 import { routeSidebarCommand, registerGraphCommands, registerBrowseCommand, registerQuickSelectBranch } from './commands/graph';
 import { registerFileCommands } from './commands/files';
+import { showOperationConsole } from './operationConsole';
 
 export function activate(context: vscode.ExtensionContext) {
   if (vscode.workspace.onDidChangeWorkspaceFolders) context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(invalidateRepositoryPaths));
@@ -75,6 +76,11 @@ export function activate(context: vscode.ExtensionContext) {
     gitPalette(!!panel?.active, !!repo?.state.mergeChanges?.length, typeof input === 'string' ? input : '');
   }));
   registerGitConsole(context);
+  context.subscriptions.push(vscode.commands.registerCommand('ideaGitGraph.operationConsole', async () => {
+    const repository = service?.repository ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+    if (!repository) return;
+    await showOperationConsole(service ? await gitDirectory(service) : join(repository, '.git'));
+  }));
   registerBranchCompare(context);
   const editorBlame = registerEditorBlame(context, showGraphCommit);
   const { annotate } = editorBlame;
