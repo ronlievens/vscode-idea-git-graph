@@ -111,7 +111,8 @@ function renderCommits() {
     if (target) target.focus({ preventScroll: true });
   }
 }
-function avatar(commit) {
+function avatar(commit, options) {
+  if (!commit.avatarUri && !options.showLocalAvatars) return undefined;
   const initials = (commit.avatarName || commit.author || '?').trim().split(/\s+/).slice(0, 2).map(word => Array.from(word)[0]).join('').toUpperCase();
   const badge = el('span', 'author-avatar', (commit.avatarName || commit.author) ? initials : undefined);
   if (!(commit.avatarName || commit.author)) badge.append(el('span', 'codicon codicon-account'));
@@ -249,7 +250,10 @@ function renderVisibleCommits() {
     if (options.highlightOwnCommits && session.userEmail && commit.email?.toLowerCase() === session.userEmail)
       author.classList.add('own-commit');
     title.title = title.textContent;
-    if (options.showAvatars && session.columns.includes('author')) author.prepend(avatar(commit));
+    if ((options.showAvatars || options.showLocalAvatars || options.showRemoteAvatars) && session.columns.includes('author')) {
+      const badge = avatar(commit, options);
+      if (badge) author.prepend(badge);
+    }
     cells.author = author;
     const widths = { graph: 'min(' + Math.min(session.graphWidth, 140) + 'px, 30%)', subject: 'minmax(0, 3fr)',
       repo: 'minmax(0, 1fr)', author: 'minmax(0, 1fr)', date: 'minmax(0, 1fr)', hash: 'minmax(0, .7fr)' };

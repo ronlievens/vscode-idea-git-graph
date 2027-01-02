@@ -314,6 +314,25 @@ export async function resolveRemoteAvatars(rows: Identity[], resolver: RemoteAva
   return results.flat();
 }
 
+export async function resolveAvatarSettings(rows: Identity[], resolver: RemoteAvatarResolver,
+  signal: AbortSignal, options: { localEnabled: boolean; remoteEnabled: boolean }) {
+  if (!options.localEnabled && !options.remoteEnabled) {
+    for (const row of rows) {
+      row.avatarUri = undefined;
+      row.avatarName = undefined;
+    }
+    return [];
+  }
+  const updates = await resolveRemoteAvatars(rows, resolver, signal, options.remoteEnabled);
+  if (!options.localEnabled) {
+    for (const row of rows) {
+      row.avatarName = undefined;
+      if (!row.avatarUri) continue;
+    }
+  }
+  return updates;
+}
+
 export async function resolveAvatars(root:string, rows:Identity[], signal:AbortSignal,
   files?: { directories: string[]; mapping: Record<string,string>; uri: (path:string) => string }) {
   const resolvedFiles = new Map<string,string | undefined>();

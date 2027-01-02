@@ -1,4 +1,4 @@
-import { RemoteAvatarResolver, resolveAvatars, resolveRemoteAvatars } from './localAvatars';
+import { RemoteAvatarResolver, resolveAvatars, resolveAvatarSettings } from './localAvatars';
 import { ReviewCache } from './graphPresentation';
 import { issueLinks } from './blame';
 import { panelKeys } from './panelKeys';
@@ -37,6 +37,19 @@ import { worktreeAction } from './worktrees';
 import { registerOperationIndicator } from './operationIndicator';
 import { syncTreeIndent } from './treeIndent';
 import * as vscode from 'vscode';
+
+function avatarSettings(config: vscode.WorkspaceConfiguration) {
+  const local = config.inspect?.<boolean>('avatars.local.enabled');
+  const legacy = config.inspect?.<boolean>('graph.showAvatars');
+  const localExplicit = local && (local.workspaceFolderValue !== undefined ||
+    local.workspaceValue !== undefined || local.globalValue !== undefined);
+  const legacyExplicit = legacy && (legacy.workspaceFolderValue !== undefined ||
+    legacy.workspaceValue !== undefined || legacy.globalValue !== undefined);
+  const localEnabled = localExplicit ? config.get('avatars.local.enabled', true)
+    : legacyExplicit ? config.get('graph.showAvatars', false) : true;
+  const remoteEnabled = config.get('avatars.remote.enabled', true);
+  return { localEnabled, remoteEnabled };
+}
 import { CommitDetailsCache } from './commitDetailsCache';
 import { GitService, Commit, CommitMetadata, Ref, LogOptions } from './gitService';
 import { invalidateRepositoryPaths, errorMessage, getGitRepository, GitRepository } from './gitApi';
@@ -640,12 +653,14 @@ export function activate(context: vscode.ExtensionContext) {
         const state = selectedRepository.state;
         const rows = page.map(commit => ({ ...commit, localCommit: local?.known.has(commit.hash) || undefined, bisect: bisect.marks.get(commit.hash), suspect: graph?.suspects.has(commit.hash) || undefined, refs: (byHash.get(commit.hash) || []).map(ref => ref.name).filter(name =>
             !myRefs || !/^refs\/(heads|remotes)\//.test(name) || myRefs.has(name)) }));
-        const showAvatars = config.get('graph.showAvatars', false);
-        if (showAvatars) await resolveAvatars(git.repository, rows, signal, {
+        const avatarConfig = avatarSettings(config);
+        if (avatarConfig.localEnabled) await resolveAvatars(git.repository, rows, signal, {
           directories: avatarRoots.map(uri => uri.fsPath),
           mapping: config.get<Record<string,string>>('graph.avatarFiles', {}) ?? {},
           uri: path => currentPanel.webview.asWebviewUri(vscode.Uri.file(path)).toString()
         });
+        if (!avatarConfig.remoteEnabled)
+          await resolveAvatarSettings(rows, remoteAvatars, signal, avatarConfig);
         if (previewKey && !append && !jump && !history.offset && !refreshTimer) {
           allPreview = { key: previewKey, rows: rows.slice(0, initialLimit) };
         }
@@ -669,8 +684,8 @@ export function activate(context: vscode.ExtensionContext) {
             ? { hash: selection[0], names: detailRefs(selection[0]) } : undefined,
           hasMore, filters, reloadDetails: !append && mode !== 'ready'
         } });
-        if (showAvatars && config.get('avatars.remote.enabled', true)) {
-          void resolveRemoteAvatars(rows, remoteAvatars, signal, true).then(avatars => {
+        if (avatarConfig.remoteEnabled) {
+          void resolveAvatarSettings(rows, remoteAvatars, signal, avatarConfig).then(avatars => {
             if (avatars.length && !signal.aborted && query === queryGeneration)
               void send({ type: 'avatarUpdate', generation: view, avatars });
           }).catch(error => {
@@ -788,8 +803,18 @@ export function activate(context: vscode.ExtensionContext) {
       if (event.affectsConfiguration('ideaGitGraph.graph', selectedRepository.rootUri))
         void send({ type: 'graphConfig', ...presentation() });
       if (event.affectsConfiguration('ideaGitGraph.avatars.remote.enabled', selectedRepository.rootUri) ||
-          event.affectsConfiguration('ideaGitGraph.graph.showAvatars', selectedRepository.rootUri))
+          event.affectsConfiguration('ideaGitGraph.avatars.local.enabled', selectedRepository.rootUri) ||
+          event.affectsConfiguration('ideaGitGraph.graph.showAvatars', selectedRepository.rootUri)) {
+        const avatarConfig = avatarSettings(vscode.workspace.getConfiguration('ideaGitGraph', selectedRepository.rootUri));
+        void send({
+          type: 'graphConfig',
+          ...presentation(),
+          showAvatars: avatarConfig.localEnabled,
+          showLocalAvatars: avatarConfig.localEnabled,
+          showRemoteAvatars: avatarConfig.remoteEnabled
+        });
         void load('refresh');
+      }
     }));
     currentPanel.onDidDispose(() => {
       finishReveal(false);

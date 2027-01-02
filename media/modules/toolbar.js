@@ -28,7 +28,7 @@ edgeToggle.setAttribute('role', 'menuitemcheckbox');
 edgeToggle.setAttribute('aria-checked', 'true');
 edgeToggle.append(icon('check'), document.createTextNode(t('Collapse Long Edges (Jump Arrows)')));
 presentationMenu.append(edgeToggle);
-const options = { highlightOwnCommits: true, dimMergeCommits: true, showCherryPicked: false, showAvatars: false, showTimeline: false };
+const options = { highlightOwnCommits: true, dimMergeCommits: true, showCherryPicked: false, showAvatars: true, showLocalAvatars: true, showRemoteAvatars: true, showTimeline: false };
 const labels = { graph: 'Graph', subject: 'Subject', author: 'Author', date: 'Date', hash: 'Hash', repo: 'Repo' };
 
 const presentationOptions = {};
@@ -78,7 +78,7 @@ function applyPresentation(values) {
     if (typeof values[key] !== 'boolean') continue;
     options[key] = values[key];
     if (key === 'showTimeline') timeline.hidden = !options.showTimeline;
-    presentationOptions[key].setAttribute('aria-checked', String(values[key]));
+    if (presentationOptions[key]) presentationOptions[key].setAttribute('aria-checked', String(values[key]));
   }
 }
 const bisectBar = el('div', 'history-bar');

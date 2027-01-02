@@ -747,6 +747,12 @@
           "default": true,
           "description": "Allow hashed email and public noreply lookups to contact Gravatar and Git hosts for author avatars. Disable for strict offline or air-gapped privacy."
         },
+        "ideaGitGraph.avatars.local.enabled": {
+          "type": "boolean",
+          "scope": "resource",
+          "default": true,
+          "description": "Show deterministic author initials as local avatars. Disable to hide local avatar badges when no remote avatar is available."
+        },
         "ideaGitGraph.graph.showAvatars": {
           "type": "boolean",
           "scope": "resource",

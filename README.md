@@ -125,7 +125,7 @@ In a single repository, click the **History statistics** chart icon. Choose **Fi
 
 Open the eye menu to hide or reorder **Graph**, **Subject**, **Author**, **Date**, **Hash** and **Repo**. The arrows move visible columns left or right. At least one column stays visible. **Show Timeline** adds a date slider across loaded commits. Load older pages to extend its range.
 
-**Show Author Avatars** displays author initials and, when available, remote images. The `ideaGitGraph.avatars.remote.enabled` setting (enabled by default) controls lookups: Gravatar receives a SHA-256 email hash, while recognized GitHub noreply addresses resolve to public profile images. Remote failures and missing avatars keep the initials badge; disabling the setting prevents outbound avatar requests. Images are fetched by the Extension Host, limited to raster formats and 128 KiB, and cached locally.
+**Show Author Avatars** displays author initials and, when available, remote images. `ideaGitGraph.avatars.local.enabled` (enabled by default) controls deterministic initials badges, while `ideaGitGraph.avatars.remote.enabled` (enabled by default) controls lookups: Gravatar receives a SHA-256 email hash, while recognized GitHub noreply addresses resolve to public profile images. Remote failures fall back to local initials only when local avatars are enabled. Disabling both settings removes the avatar slot entirely and prevents outbound avatar requests. Images are fetched by the Extension Host, limited to raster formats and 128 KiB, and cached locally.
 
 In a single repository you can highlight commits matching your Git email and dim merge subjects. Enable **Show Cherry-Picked** to compare the filtered branch or a branch you choose with HEAD. A double check marks equivalent patches.
 
@@ -757,7 +757,8 @@ To try file selection and diff review together, run **Preferences: Open Workspac
 | `ideaGitGraph.autolinks` | array of objects | `[]` | Set [issue links](#issue-links) for Commit Details and blame hovers. |
 | `ideaGitGraph.inlineBlame.enabled` | boolean | `false` | Show Git blame information after the active editor line. |
 | `ideaGitGraph.graph.columns` | array of strings | `["graph","subject","author","date"]` | Choose one or more distinct columns in display order from `graph`, `repo`, `subject`, `author`, `date` and `hash`. Unified history includes `repo` by default. |
-| `ideaGitGraph.graph.showAvatars` | boolean | `false` | Show initials in the Author column. |
+| `ideaGitGraph.avatars.local.enabled` | boolean | `true` | Show deterministic initials badges in the Author column. Disabling it also requires remote lookups to be enabled for a remote badge to appear. |
+| `ideaGitGraph.graph.showAvatars` | boolean | `false` | Legacy initials-avatar alias; when explicitly configured, it preserves backward-compatible local avatar behavior. |
 | `ideaGitGraph.avatars.remote.enabled` | boolean | `true` | Allow hashed-email Gravatar and public Git-host avatar lookups. Disable for strict offline or air-gapped privacy; initials remain available. |
 | `ideaGitGraph.graph.showTimeline` | boolean | `false` | Show the date scrubber above the log. |
 | `ideaGitGraph.graph.highlightOwnCommits` | boolean | `true` | Bold the author of commits matching your configured Git email. |

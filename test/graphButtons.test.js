@@ -98,7 +98,7 @@ test('presentation settings send each option and enforce column limits', () => {
   assert.deepEqual(last(), { type: 'setCollapseLongEdges', collapseLongEdges: false });
   for (const [label,key,value] of [['Highlight Own Commits','highlightOwnCommits',false],
     ['Dim Merge Commits','dimMergeCommits',false],['Show Cherry-Picked','showCherryPicked',true],
-    ['Show Author Avatars','showAvatars',true],['Show Timeline','showTimeline',true]]) {
+    ['Show Author Avatars','showAvatars',false],['Show Timeline','showTimeline',true]]) {
     menu.click();
     button(label).click();
     assert.deepEqual(last(), { type:'setGraphOption', key, value });

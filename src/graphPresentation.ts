@@ -19,9 +19,20 @@ export function presentationSettings(vs: typeof vscode, uri: vscode.Uri, unified
     const config = vs.workspace.getConfiguration('ideaGitGraph', uri);
     const setting = config.inspect?.<string[]>('graph.columns');
     const custom = setting?.workspaceFolderValue ?? setting?.workspaceValue ?? setting?.globalValue;
+    const localSetting = config.inspect<boolean>('avatars.local.enabled');
+    const legacySetting = config.inspect<boolean>('graph.showAvatars');
+    const localExplicit = localSetting && (localSetting.workspaceFolderValue !== undefined ||
+      localSetting.workspaceValue !== undefined || localSetting.globalValue !== undefined);
+    const legacyExplicit = legacySetting && (legacySetting.workspaceFolderValue !== undefined ||
+      legacySetting.workspaceValue !== undefined || legacySetting.globalValue !== undefined);
+    const localEnabled = localExplicit ? config.get('avatars.local.enabled', true)
+      : legacyExplicit ? config.get('graph.showAvatars', false) : true;
+    const remoteEnabled = config.get('avatars.remote.enabled', true);
     return {
       columns: graphColumns(custom, unified),
-      showAvatars: config.get('graph.showAvatars', false),
+      showAvatars: localEnabled,
+      showLocalAvatars: localEnabled,
+      showRemoteAvatars: remoteEnabled,
       showTimeline: config.get('graph.showTimeline', false),
       collapseLongEdges: config.get('graph.collapseLongEdges', true),
       highlightOwnCommits: config.get('graph.highlightOwnCommits', true),
@@ -37,6 +48,9 @@ export function presentationSettings(vs: typeof vscode, uri: vscode.Uri, unified
     const value = key === 'columns' ? graphColumns(raw.columns, unified) : key === 'collapseLongEdges' ? raw.collapseLongEdges : raw.value;
     if (key !== 'columns' && typeof value !== 'boolean') return false;
     const config = vs.workspace.getConfiguration('ideaGitGraph', uri);
+    if (key === 'showAvatars') {
+      return config.update('avatars.local.enabled', value, vs.ConfigurationTarget.WorkspaceFolder);
+    }
     const setting = config.inspect('graph.' + key);
     const target = setting?.workspaceFolderValue !== undefined ? vs.ConfigurationTarget.WorkspaceFolder
       : setting?.workspaceValue !== undefined ? vs.ConfigurationTarget.Workspace : vs.ConfigurationTarget.Global;
