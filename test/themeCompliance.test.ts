@@ -43,7 +43,7 @@ test('detects color literals in inline CSS, SVG, JS and canvas paint', () => {
 
 test('UI paint uses theme tokens in webviews and bundled SVGs', () => {
   const violations: string[] = [];
-  for (const dir of ['media', 'src', 'images', 'dist', 'out/webview']) {
+  for (const dir of ['media', 'src', 'images', 'assets', 'dist', 'out/webview', 'out/src']) {
     if (!existsSync(dir)) continue;
     for (const file of readdirSync(dir, { recursive: true, encoding: 'utf8' })) {
       if (!/\.(css|scss|less|html?|vue|svelte|(?:[cm]?[jt]s|[jt]sx)|svg)$/i.test(file)) continue;
@@ -51,7 +51,7 @@ test('UI paint uses theme tokens in webviews and bundled SVGs', () => {
       let source = readFileSync(path, 'utf8');
       // vscode-textmate initializes its private palette before applying theme rules.
       if (dir === 'dist') source = source.replace(/(\.parentScopes,\w+\.parentScopes\).{0,90})"#[0]{6}",(\w+=)"#[f]{6}"/g, '$1"",$2""');
-      for (const pattern of [literal, named, new RegExp(String.raw`(?:addColorStop|setProperty)\([^,]+,\s*['"](?:${names})['"]`, 'i')]) {
+      for (const pattern of [literal, named, new RegExp(String.raw`(?:addColorStop|setProperty|setAttributeNS)\([^,]+,\s*['"](?:${names})['"]`, 'i')]) {
         for (const match of source.matchAll(new RegExp(pattern, 'gi'))) {
           const line = source.slice(0, match.index).split('\n').length;
           violations.push(`${path}:${line} ${match[0]}`);

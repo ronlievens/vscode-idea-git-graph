@@ -99,6 +99,9 @@
       { "command": "ideaGitGraph.previousConflict", "key": "shift+alt+f8", "when": "isWorkspaceTrusted && gitOpenRepositoryCount > 0" }
     ],
     "commands": [
+      {"command": "ideaGitGraph.stageSelection", "title": "%command.stageSelection%", "category": "IDEA Git Graph", "enablement": "isWorkspaceTrusted"},
+      {"command": "ideaGitGraph.unstageSelection", "title": "%command.unstageSelection%", "category": "IDEA Git Graph", "enablement": "isWorkspaceTrusted"},
+      {"command": "ideaGitGraph.revertSelection", "title": "%command.revertSelection%", "category": "IDEA Git Graph", "enablement": "isWorkspaceTrusted"},
       {"command":"ideaGitGraph.coordinate","title":"%command.coordinate%","category":"IDEA Git Graph","enablement":"isWorkspaceTrusted"},
       {"command":"ideaGitGraph.palette","title":"%command.palette%","category":"IDEA Git Graph","enablement":"isWorkspaceTrusted"},
       {"command":"ideaGitGraph.redoLastAction","title":"%command.redoLastAction%","category":"IDEA Git Graph","enablement":"isWorkspaceTrusted"},
@@ -264,7 +267,15 @@
         { "command": "ideaGitGraph.applyPatch", "when": "view == ideaGitGraph.changesPlusView", "group": "navigation@4" },
         { "command": "ideaGitGraph.openPgpKeys", "when": "view == ideaGitGraph.changesPlusView", "group": "navigation@5" }
       ],
+      "editor/lineNumber/context": [
+      {"command": "ideaGitGraph.stageSelection", "when": "isWorkspaceTrusted && resourceScheme == file", "group": "ideaGitGraph@0"},
+      {"command": "ideaGitGraph.unstageSelection", "when": "isWorkspaceTrusted && (resourceScheme == file || resourceScheme == git)", "group": "ideaGitGraph@1"},
+      {"command": "ideaGitGraph.revertSelection", "when": "isWorkspaceTrusted && resourceScheme == file", "group": "ideaGitGraph@2"}
+      ],
       "editor/context": [
+      {"command": "ideaGitGraph.stageSelection", "when": "isWorkspaceTrusted && resourceScheme == file", "group": "ideaGitGraph@0"},
+      {"command": "ideaGitGraph.unstageSelection", "when": "isWorkspaceTrusted && (resourceScheme == file || resourceScheme == git)", "group": "ideaGitGraph@1"},
+      {"command": "ideaGitGraph.revertSelection", "when": "isWorkspaceTrusted && resourceScheme == file", "group": "ideaGitGraph@2"},
         { "command": "ideaGitGraph.explorer.compareRef", "when": "resourceScheme == file", "group": "navigation@91" },
         { "command": "ideaGitGraph.explorer.selectionHistory", "when": "editorHasSelection && resourceScheme == file", "group": "navigation@90" }
       ],

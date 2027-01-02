@@ -49,6 +49,10 @@ export function parseHunks(raw: string, path: string): Hunk[] {
 export function selectedPatch(raw: string, path: string, index: number, selected: number[] | undefined, reverse: boolean) {
   const hunk = parseHunks(raw, path)[index];
   if (!hunk) invalid();
+  return renderHunk(raw.split('\n', 4).slice(2), hunk, selected, reverse);
+}
+
+function renderHunk(headers: string[], hunk: Hunk, selected: number[] | undefined, reverse: boolean) {
   const keep = selected && new Set(selected);
   if (selected && (!selected.length || selected.some(i => !Number.isInteger(i) || !/^[+-]/.test(hunk.lines[i] ?? ''))))
     throw new Error(t('Select at least one changed line.'));
@@ -79,7 +83,7 @@ export function selectedPatch(raw: string, path: string, index: number, selected
   // Only this hunk is applied. Anchor both sides to the unchanged source file.
   const start = Math.max(1, reverse ? hunk.newStart : hunk.oldStart);
   const range = (count: number) => (count ? start : start - 1) + ',' + count;
-  return [...raw.split('\n', 4).slice(2), '@@ -' + range(oldCount) + ' +' + range(newCount) + ' @@', ...body, ''].join('\n');
+  return [...headers, '@@ -' + range(oldCount) + ' +' + range(newCount) + ' @@', ...body, ''].join('\n');
 }
 
 export function readRawPatch(root: string, path: string, staged: boolean, signal: AbortSignal) {
@@ -138,4 +142,35 @@ export function changedLines(hunk: Hunk) {
     return /^[+-]/.test(line) ? [{ index, label: line.split('\n', 1)[0],
       description: String(line.startsWith('+') ? after : before) }] : [];
   });
+}
+
+// Editor ranges are one-based and inclusive on the modified side. Pair
+// replacement lines by position, anchoring pure deletions to the next line.
+export function rangePatch(raw: string, path: string, ranges: [number, number][], reverse: boolean) {
+  const parts: string[] = [];
+  for (const hunk of parseHunks(raw, path)) {
+    let line = Math.max(1, hunk.newStart);
+    const selected: number[] = [];
+    const paired: string[] = [];
+    for (let i = 0; i < hunk.lines.length;) {
+      if (hunk.lines[i][0] === ' ') { paired.push(hunk.lines[i++]); line++; continue; }
+      const start = i;
+      while (hunk.lines[i]?.startsWith('-')) i++;
+      const added = i;
+      while (hunk.lines[i]?.startsWith('+')) i++;
+      for (let n = 0; n < Math.max(added - start, i - added); n++) {
+        const row = line + Math.min(n, Math.max(0, i - added - 1));
+        const include = ranges.some(([from, to]) => row >= from && row <= to);
+        for (const index of [start + n < added ? start + n : -1, added + n < i ? added + n : -1]) {
+          if (index < 0) continue;
+          if (include) selected.push(paired.length);
+          paired.push(hunk.lines[index]);
+        }
+      }
+      line += i - added;
+    }
+    if (selected.length) parts.push(renderHunk(parts.length ? [] : raw.split('\n', 4).slice(2), { ...hunk, lines: paired }, selected, reverse));
+  }
+  if (!parts.length) throw new Error(t('Select at least one changed line.'));
+  return parts.join('');
 }

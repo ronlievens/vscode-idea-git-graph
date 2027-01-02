@@ -8,10 +8,10 @@ import { Shelf } from './shelf';
 import { addToGitignore } from './fileActions';
 import { chooseShelf, listAction, listActions, LocalState, shelfAction } from './shelfActions';
 import { pickFixup, offerAutosquash } from './fixup';
-import { changedLines, readPatch, readRawPatch, selectedPatch } from './hunks';
+import { rangePatch, changedLines, readPatch, readRawPatch, selectedPatch } from './hunks';
 import { gitText } from './gitProcess';
 import { t } from './l10n';
-import { join } from 'node:path';
+import { relative, sep, join } from 'node:path';
 import { changeIcons } from './changeIcons';
 import { revisionUri } from './revisionUri';
 import { syncTreeIndent } from './treeIndent';
@@ -595,6 +595,46 @@ export function registerCommitViews(context: vscode.ExtensionContext, refresh: (
         else await git.discardWorkingChanges(paths);
       }
     });
+  }
+
+  for (const action of ['stageSelection', 'unstageSelection', 'revertSelection']) {
+    context.subscriptions.push(vscode.commands.registerCommand('ideaGitGraph.' + action, async (arg, lineNumber) => {
+      try {
+        const editor = vscode.window.activeTextEditor;
+        if (!editor || !vscode.workspace.isTrusted || disposed) return;
+        const { document } = editor;
+        const { uri, version } = document;
+        const staged = action === 'unstageSelection', revert = action === 'revertSelection';
+        if (document.isDirty) throw new Error(t('Save the file before applying changes.'));
+        if (uri.scheme !== 'file' && (uri.scheme !== 'git' || !staged || JSON.parse(uri.query).ref !== '')) return;
+        if (arg?.scheme && arg.toString() !== uri.toString()) return;
+        const line = arg?.lineNumber ?? lineNumber;
+        const ranges: [number, number][] = editor.selections.map(({ start, end }) =>
+          [start.line + 1, end.line + (end.character || start.line === end.line ? 1 : 0)]);
+        if (Number.isInteger(line) && !ranges.some(([a,b]) => a <= line && b >= line)) ranges.splice(0, ranges.length, [line, line]);
+        const repo = (await getGitApi())?.getRepository(vscode.Uri.file(uri.fsPath));
+        if (!repo) return;
+        const root = repo.rootUri.fsPath, path = relative(root, uri.fsPath).split(sep).join('/');
+        if (!isRepositoryPath(path)) return;
+        hunkRequest?.abort();
+        const { signal } = hunkRequest = new AbortController();
+        const raw = await readRawPatch(root, path, staged, signal);
+        if (staged && uri.scheme === 'file' && await readRawPatch(root, path, false, signal))
+          throw new Error(t('Select lines in the staged diff to unstage mixed changes.'));
+        const input = rangePatch(raw, path, ranges, staged || revert);
+        const confirm = t('Revert');
+        if (revert && await vscode.window.showWarningMessage(t('Discard the selected changes in {0}? This cannot be undone.', path),
+          { modal: true }, confirm) !== confirm) return;
+        await runOperation(repo, async () => {
+          if (revert) await checkDiscard(repo, [path]);
+          if (disposed || !vscode.workspace.isTrusted || document.version !== version || document.isDirty ||
+              await readRawPatch(root, path, staged, signal) !== raw)
+            throw new Error(t('The diff changed. Refresh and review the selection.'));
+          await gitText(root, ['apply', ...(revert ? [] : ['--cached']), ...(staged || revert ? ['--reverse'] : []),
+            '--whitespace=nowarn', '-'], { input, signal });
+        });
+      } catch (error) { report(error); }
+    }));
   }
 
   async function hunkAction(repo: Repository, git: GitService, { path, staged }: ChangeRow) {

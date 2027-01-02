@@ -1,4 +1,7 @@
 {
+  "command.revertSelection": "Revert Selection",
+  "command.unstageSelection": "Unstage Selection",
+  "command.stageSelection": "Stage Selection",
   "command.openPgpKeys": "PGP Keys",
   "command.popup.update": "Update Project...",
   "command.popup.commit": "Commit...",

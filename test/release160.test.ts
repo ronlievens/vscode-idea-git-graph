@@ -169,3 +169,15 @@ test('line picker keeps source indices and independent line numbers', () => {
   const hunk = {header:'',oldStart:7,newStart:10,lines:[' same','-old','+new','+more']};
   assert.deepEqual(changedLines(hunk).map(item => [item.index,item.description]), [[1,'8'],[2,'11'],[3,'12']]);
 });
+
+test('editor ranges pair replacements across hunks without adjacent changes', async () => {
+  const { rangePatch } = await import('../src/hunks');
+  const raw = 'diff --git a/f b/f\nindex abc..def 100644\n--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n-a\n-b\n+A\n+B\n@@ -20 +20 @@\n-c\n+C\n';
+  for (const reverse of [true, false]) {
+    const patch = rangePatch(raw, 'f', [[2,2],[20,20]], reverse);
+    assert.match(patch, /-b\n\+B/);
+    assert.match(patch, /-c\n\+C/);
+    assert.doesNotMatch(patch, /-a|\+A/);
+  }
+  assert.throws(() => rangePatch(raw, 'f', [[3,5]], false));
+});
