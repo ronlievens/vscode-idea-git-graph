@@ -113,7 +113,8 @@ function renderCommits() {
 }
 function avatar(commit) {
   const initials = (commit.avatarName || commit.author || '?').trim().split(/\s+/).slice(0, 2).map(word => Array.from(word)[0]).join('').toUpperCase();
-  const badge = el('span', 'author-avatar', initials);
+  const badge = el('span', 'author-avatar', (commit.avatarName || commit.author) ? initials : undefined);
+  if (!(commit.avatarName || commit.author)) badge.append(el('span', 'codicon codicon-account'));
   if (commit.avatarUri) {
     const image = el('img', '');
     image.width = image.height = 20;

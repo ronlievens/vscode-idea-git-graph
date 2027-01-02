@@ -84,6 +84,15 @@ window.addEventListener('message', (event) => {
     for (const row of state.commits) if (hashes.has(row.hash)) row.reachable = true;
     return renderCommits();
   }
+  if (message.type === 'avatarUpdate') {
+    const updates = new Map((message.avatars || []).filter(avatar =>
+      typeof avatar?.hash === 'string' &&
+      /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+=*$/.test(avatar.avatarUri || ''))
+      .map(avatar => [avatar.hash, avatar.avatarUri]));
+    for (const row of session.rawRows || []) if (updates.has(row.hash)) row.avatarUri = updates.get(row.hash);
+    for (const row of state.commits) if (updates.has(row.hash)) row.avatarUri = updates.get(row.hash);
+    return renderCommits();
+  }
   if (message.type === 'statistics') return showStats(message);
   if (message.type === 'statsDone') { statsStatus.textContent = ''; return; }
   if (message.type === 'rootStatus') return rootStatus(message);

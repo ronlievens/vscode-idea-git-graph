@@ -19,6 +19,15 @@ test('webviews limit scripts and inline styles to a fresh nonce', () => {
   assert.doesNotMatch(meta, /unsafe-inline|unsafe-eval/);
 });
 
+test('data images are enabled only for webviews that need cached avatar URIs', () => {
+  const view = { cspSource: 'https://webview.example' } as Webview;
+  const defaultPolicy = webviewSecurity(view, { images: true }).meta;
+  const avatarPolicy = webviewSecurity(view, { images: true, dataImages: true }).meta;
+  assert.ok(defaultPolicy.includes(`img-src ${view.cspSource};`));
+  assert.ok(!defaultPolicy.includes('data:'));
+  assert.ok(avatarPolicy.includes(`img-src ${view.cspSource} data:;`));
+});
+
 test('graph rejects malformed actions and filters before dispatch', () => {
   const hash = 'a'.repeat(40);
   for (const payload of [

@@ -42,11 +42,11 @@ body:is(.vscode-high-contrast,.vscode-high-contrast-light) :is(button,summary,tr
 }
 `;
 
-export function webviewSecurity(view: Webview, options: { images?: boolean; icons?: boolean } = {}) {
+export function webviewSecurity(view: Webview, options: { images?: boolean; dataImages?: boolean; icons?: boolean } = {}) {
   const nonce = randomBytes(16).toString('hex');
   const styles = `${view.cspSource} 'nonce-${nonce}'`;
   const fonts = options.icons ? ` font-src ${view.cspSource};` : '';
-  const images = options.images ? ` img-src ${view.cspSource};` : '';
+  const images = options.images ? ` img-src ${view.cspSource}${options.dataImages ? ' data:' : ''};` : '';
   const policy = `default-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; style-src ${styles};${fonts}${images} script-src 'nonce-${nonce}';`;
   return { nonce, meta: `<meta http-equiv="Content-Security-Policy" content="${policy}"><style nonce="${nonce}">${theme}</style>` };
 }

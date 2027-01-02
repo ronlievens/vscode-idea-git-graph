@@ -742,6 +742,11 @@
           "additionalProperties": { "type": "string" },
           "description": "%configuration.graph.avatarFiles.description%"
         },
+        "ideaGitGraph.avatars.remote.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Allow hashed email and public noreply lookups to contact Gravatar and Git hosts for author avatars. Disable for strict offline or air-gapped privacy."
+        },
         "ideaGitGraph.graph.showAvatars": {
           "type": "boolean",
           "scope": "resource",

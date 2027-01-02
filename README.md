@@ -9,7 +9,7 @@ Use **IDEA Git Graph** to trace a bug from a line of code to the commit that cha
 - **Investigate a regression.** Inspect line authors, test commits with bisect and use the reflog to review recent Git actions.
 - **Integrate changes.** Compare branches, review outgoing commits before pushing and resolve conflicts in a three-way editor.
 - **Local by default.** No paywalls, extension account or telemetry. Local workflows use Git and VS Code’s built-in Git extension.
-- **Privacy.** Author avatars use initials. Configured issue links open in your browser when you follow them.
+- **Privacy.** Author avatars fall back to initials. Optional remote lookups use hashed email addresses or public Git-host noreply usernames; disable them for strict offline or air-gapped privacy. Configured issue links open in your browser when you follow them.
 - **Local reviews.** Review threads remain local and can be exported or imported as deterministic JSON. Optional provider delegation requires an explicitly installed VS Code extension and adds no account or network service.
 - **Themes.** Webview colors use native `--vscode-*` tokens, including high-contrast variants.
 
@@ -125,7 +125,7 @@ In a single repository, click the **History statistics** chart icon. Choose **Fi
 
 Open the eye menu to hide or reorder **Graph**, **Subject**, **Author**, **Date**, **Hash** and **Repo**. The arrows move visible columns left or right. At least one column stays visible. **Show Timeline** adds a date slider across loaded commits. Load older pages to extend its range.
 
-**Show Author Avatars** displays author initials.
+**Show Author Avatars** displays author initials and, when available, remote images. The `ideaGitGraph.avatars.remote.enabled` setting (enabled by default) controls lookups: Gravatar receives a SHA-256 email hash, while recognized GitHub noreply addresses resolve to public profile images. Remote failures and missing avatars keep the initials badge; disabling the setting prevents outbound avatar requests. Images are fetched by the Extension Host, limited to raster formats and 128 KiB, and cached locally.
 
 In a single repository you can highlight commits matching your Git email and dim merge subjects. Enable **Show Cherry-Picked** to compare the filtered branch or a branch you choose with HEAD. A double check marks equivalent patches.
 
@@ -758,6 +758,7 @@ To try file selection and diff review together, run **Preferences: Open Workspac
 | `ideaGitGraph.inlineBlame.enabled` | boolean | `false` | Show Git blame information after the active editor line. |
 | `ideaGitGraph.graph.columns` | array of strings | `["graph","subject","author","date"]` | Choose one or more distinct columns in display order from `graph`, `repo`, `subject`, `author`, `date` and `hash`. Unified history includes `repo` by default. |
 | `ideaGitGraph.graph.showAvatars` | boolean | `false` | Show initials in the Author column. |
+| `ideaGitGraph.avatars.remote.enabled` | boolean | `true` | Allow hashed-email Gravatar and public Git-host avatar lookups. Disable for strict offline or air-gapped privacy; initials remain available. |
 | `ideaGitGraph.graph.showTimeline` | boolean | `false` | Show the date scrubber above the log. |
 | `ideaGitGraph.graph.highlightOwnCommits` | boolean | `true` | Bold the author of commits matching your configured Git email. |
 | `ideaGitGraph.graph.dimMergeCommits` | boolean | `true` | Dim merge subjects in the graph. |

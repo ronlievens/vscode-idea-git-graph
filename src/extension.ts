@@ -1,4 +1,4 @@
-import { resolveAvatars } from './localAvatars';
+import { RemoteAvatarResolver, resolveAvatars, resolveRemoteAvatars } from './localAvatars';
 import { ReviewCache } from './graphPresentation';
 import { issueLinks } from './blame';
 import { panelKeys } from './panelKeys';
@@ -64,6 +64,7 @@ import { showOperationConsole } from './operationConsole';
 export function activate(context: vscode.ExtensionContext) {
   if (vscode.workspace.onDidChangeWorkspaceFolders) context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(invalidateRepositoryPaths));
   if (vscode.workspace.isTrusted === false) return;
+  const remoteAvatars = new RemoteAvatarResolver({ storageDirectory: context.globalStorageUri?.fsPath });
   const reviewSessions = new ReviewSessionStore(context.workspaceState);
   const reviewComments = registerReviewComments(context, reviewSessions);
   registerReviewTreeView(context, reviewSessions, reviewComments);
@@ -236,7 +237,7 @@ export function activate(context: vscode.ExtensionContext) {
     const js = currentPanel.webview.asWebviewUri(vscode.Uri.joinPath(context.extensionUri, 'out', 'webview', 'main.js'));
     const codicons = currentPanel.webview.asWebviewUri(vscode.Uri.joinPath(context.extensionUri, 'node_modules', '@vscode', 'codicons', 'dist', 'codicon.css'));
     const settings = presentationSettings(vscode, selectedRepository.rootUri, !!unified);
-    const { nonce, meta } = webviewSecurity(currentPanel.webview, { icons: true, images: true });
+    const { nonce, meta } = webviewSecurity(currentPanel.webview, { icons: true, images: true, dataImages: true });
     const graphHtml = `<!DOCTYPE html><html><head><meta charset="UTF-8">${meta}<meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="${codicons}"><link rel="stylesheet" href="${css}"></head><body><script nonce="${nonce}">(${panelKeys})();</script><script nonce="${nonce}" src="${parser}"></script><script nonce="${nonce}" src="${activityScript}"></script><script nonce="${nonce}" src="${collapseScript}"></script><script nonce="${nonce}" src="${js}" data-unified="${!!unified}"></script></body></html>`;
     registerBrowseCommand(currentPanel, unified, () => service?.repository, browse);
     if (unified) {
@@ -639,7 +640,8 @@ export function activate(context: vscode.ExtensionContext) {
         const state = selectedRepository.state;
         const rows = page.map(commit => ({ ...commit, localCommit: local?.known.has(commit.hash) || undefined, bisect: bisect.marks.get(commit.hash), suspect: graph?.suspects.has(commit.hash) || undefined, refs: (byHash.get(commit.hash) || []).map(ref => ref.name).filter(name =>
             !myRefs || !/^refs\/(heads|remotes)\//.test(name) || myRefs.has(name)) }));
-        if (config.get('graph.showAvatars', false)) await resolveAvatars(git.repository, rows, signal, {
+        const showAvatars = config.get('graph.showAvatars', false);
+        if (showAvatars) await resolveAvatars(git.repository, rows, signal, {
           directories: avatarRoots.map(uri => uri.fsPath),
           mapping: config.get<Record<string,string>>('graph.avatarFiles', {}) ?? {},
           uri: path => currentPanel.webview.asWebviewUri(vscode.Uri.file(path)).toString()
@@ -667,6 +669,14 @@ export function activate(context: vscode.ExtensionContext) {
             ? { hash: selection[0], names: detailRefs(selection[0]) } : undefined,
           hasMore, filters, reloadDetails: !append && mode !== 'ready'
         } });
+        if (showAvatars && config.get('avatars.remote.enabled', true)) {
+          void resolveRemoteAvatars(rows, remoteAvatars, signal, true).then(avatars => {
+            if (avatars.length && !signal.aborted && query === queryGeneration)
+              void send({ type: 'avatarUpdate', generation: view, avatars });
+          }).catch(error => {
+            if (!signal.aborted) void vscode.window.showErrorMessage(errorMessage(error));
+          });
+        }
         if (filters.highlight && state.HEAD?.commit) {
           void git.reachableFromHead(page.map(row => row.hash), localSignal).then(hashes => {
             if (!localSignal.aborted) void send({ type: 'reachable', generation: view, hashes });
@@ -777,6 +787,9 @@ export function activate(context: vscode.ExtensionContext) {
     panelDisposables.push(vscode.workspace.onDidChangeConfiguration(event => {
       if (event.affectsConfiguration('ideaGitGraph.graph', selectedRepository.rootUri))
         void send({ type: 'graphConfig', ...presentation() });
+      if (event.affectsConfiguration('ideaGitGraph.avatars.remote.enabled', selectedRepository.rootUri) ||
+          event.affectsConfiguration('ideaGitGraph.graph.showAvatars', selectedRepository.rootUri))
+        void load('refresh');
     }));
     currentPanel.onDidDispose(() => {
       finishReveal(false);
