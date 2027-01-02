@@ -683,13 +683,14 @@
           "description": "%configuration.autolinks.description%",
           "items": {
             "type": "object",
-            "required": [
-              "prefix",
-              "url"
-            ],
+            "required": ["url"],
             "additionalProperties": false,
             "properties": {
               "prefix": {
+                "type": "string",
+                "minLength": 1
+              },
+              "pattern": {
                 "type": "string",
                 "minLength": 1
               },

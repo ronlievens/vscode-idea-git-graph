@@ -114,29 +114,50 @@ export function issueTokenizer(config: import('vscode').WorkspaceConfiguration) 
   return (text: string) => issueLinks(text, Array.isArray(rules) ? rules : []);
 }
 
-interface Autolink { prefix: string; url: string }
+interface Autolink { prefix?: string; pattern?: string; url: string }
 
 export function issueLinks(text: string, rules: Autolink[]) {
-  const urls = new Map<string, string>();
+  const matches: { index: number; end: number; text: string; url: string }[] = [];
   for (const rule of rules) {
-    if (typeof rule?.prefix === 'string' && rule.prefix && typeof rule.url === 'string' &&
-        /^https?:\/\//i.test(rule.url) && rule.url.includes('<num>')) urls.set(rule.prefix, rule.url);
+    if (!rule || typeof rule.url !== 'string' || !/^https?:\/\//i.test(rule.url)) continue;
+    if (typeof rule.pattern === 'string' && rule.pattern) {
+      let pattern: RegExp;
+      try { pattern = new RegExp(rule.pattern, 'g'); } catch { continue; }
+      for (const match of text.matchAll(pattern)) {
+        const index = match.index!;
+        let target = rule.url.replace(/<num>/g, match[1] ?? '');
+        for (let i = 1; i < match.length; i++) {
+          target = target.split('$' + i).join(match[i] ?? '');
+        }
+        try {
+          const url = new URL(target);
+          if (['https:', 'http:'].includes(url.protocol) && !url.username && !url.password) {
+            matches.push({ index, end: index + match[0].length, text: match[0], url: url.href });
+          }
+        } catch { /* ignore invalid generated URLs */ }
+      }
+    } else if (typeof rule.prefix === 'string' && rule.prefix && rule.url.includes('<num>')) {
+      const escaped = rule.prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const pattern = new RegExp('(?<![\\w/])(' + escaped + ')([0-9]+)\\b', 'g');
+      for (const match of text.matchAll(pattern)) {
+        const index = match.index!;
+        try {
+          const url = new URL(rule.url.replace(/<num>/g, match[2]));
+          if (['https:', 'http:'].includes(url.protocol) && !url.username && !url.password) {
+            matches.push({ index, end: index + match[0].length, text: match[0], url: url.href });
+          }
+        } catch { /* ignore invalid generated URLs */ }
+      }
+    }
   }
   const parts: { text: string; url?: string }[] = [];
-  const prefixes = [...urls.keys()].sort((a, b) => b.length - a.length).map(s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  matches.sort((a, b) => a.index - b.index || b.end - a.end);
   let start = 0;
-  if (prefixes.length) {
-    const pattern = new RegExp('(?<![\\w/])(' + prefixes.join('|') + ')([0-9]+)\\b', 'g');
-    for (const match of text.matchAll(pattern)) {
-      const index = match.index!;
-      let url: URL;
-      try { url = new URL(urls.get(match[1])!.replace(/<num>/g, match[2])); }
-      catch { continue; }
-      if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) continue;
-      if (index > start) parts.push({ text: text.slice(start, index) });
-      parts.push({ text: match[0], url: url.href.replace(/\(/g, '%28').replace(/\)/g, '%29') });
-      start = index + match[0].length;
-    }
+  for (const match of matches) {
+    if (match.index < start) continue;
+    if (match.index > start) parts.push({ text: text.slice(start, match.index) });
+    parts.push({ text: match.text, url: match.url });
+    start = match.end;
   }
   if (start < text.length) parts.push({ text: text.slice(start) });
   return parts;
