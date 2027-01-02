@@ -763,7 +763,7 @@ export function activate(context: vscode.ExtensionContext) {
       clearTimeout(refreshTimer);
       refreshTimer = setTimeout(() => {
         refreshTimer = undefined;
-        if (!polling.active() || logRequest) return;
+        if (!polling.active() || (logRequest && !logRequest.signal.aborted)) return;
         void load().catch(error => {
           const text = error instanceof Error ? error.message : String(error);
           void send({ type: 'error', message: text });
@@ -771,31 +771,44 @@ export function activate(context: vscode.ExtensionContext) {
         });
       }, 200);
     }
-    let lastHead = { ...selectedRepository.state.HEAD };
-    const repositoryListener = selectedRepository.state.onDidChange(() => {
+    function refreshHead(immediate = false) {
       allPreview = undefined;
       invalidateRepositoryPaths();
       if (!polling.active()) return;
-      const head = selectedRepository.state.HEAD;
-      const headChanged = head?.name !== lastHead?.name || head?.commit !== lastHead?.commit;
-      if (headChanged) lastHead = { ...head };
       if (activeJump !== undefined) {
         pendingRefresh = true;
         return;
       }
-      if (headChanged && logRequest && !refreshing) {
-        localRequest.abort();
-        details.clear();
-        loadedFilters = '';
-        logRequest?.abort();
-        cancelDetails();
-        sidebarRequest?.abort();
-        sidebar = undefined;
-        scheduleRefresh();
-      }
+      localRequest.abort();
+      details.clear();
+      loadedFilters = '';
+      logRequest?.abort();
+      cancelDetails();
+      sidebarRequest?.abort();
+      sidebar = undefined;
+      if (immediate) {
+        clearTimeout(refreshTimer);
+        refreshTimer = undefined;
+        void load().catch(error => {
+          const text = error instanceof Error ? error.message : String(error);
+          void send({ type: 'error', message: text });
+          void vscode.window.showErrorMessage(text);
+        });
+      } else scheduleRefresh();
+    }
+    let lastHead = { ...selectedRepository.state.HEAD };
+    const repositoryListener = selectedRepository.state.onDidChange(() => {
+      allPreview = undefined;
+      invalidateRepositoryPaths();
+      const head = selectedRepository.state.HEAD;
+      const changed = head?.name !== lastHead?.name || head?.commit !== lastHead?.commit;
+      if (changed) {
+        lastHead = { ...head };
+        refreshHead();
+      } else if (activeJump !== undefined) pendingRefresh = true;
     });
     const polling = autoRefresh(vscode, currentPanel, selectedRepository.rootUri, [selectedRepository.rootUri.fsPath],
-      () => !ready || !!logRequest || !!refreshTimer, () => load());
+      () => !ready || !!logRequest || !!refreshTimer, () => load(), undefined, () => refreshHead(true));
     const panelDisposables: vscode.Disposable[] = [repositoryListener, viewListener, polling];
     syncTreeIndent(currentPanel.webview, panelDisposables);
     const presentation = settings.read;
