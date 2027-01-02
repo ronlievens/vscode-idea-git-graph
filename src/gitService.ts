@@ -517,9 +517,17 @@ export class GitService {
         const message = row.split('\0')[6];
         return row.startsWith(query!) || (options.caseSensitive ? message : message.toLowerCase()).includes(query!);
       } : undefined;
-      const rows = await options.cursor.read(this.repository, [...args, ...revisions, '--', ...paths],
-        hashSearch ? 'message' : 'line', skip, limit, options.signal, match,
-        match ? JSON.stringify([prefix, query, options.caseSensitive]) : undefined);
+      const command = [...args, ...revisions, '--', ...paths];
+      const cursor = options.cursor;
+      const filter = match ? JSON.stringify([prefix, query, options.caseSensitive]) : undefined;
+      const read = () => cursor.read(this.repository, command, hashSearch ? 'message' : 'line', skip, limit,
+        options.signal, match, filter);
+      const rows = filtered && !options.since && !options.until && cursor.search
+        ? await cursor.search([this.repository, command, filter, skip, limit], async () => {
+          options.signal?.throwIfAborted();
+          const files = await refPaths(this.repository);
+          return this.refDigest + ':' + await refStamp(files);
+        }, read, options.signal) : await read();
       return rows.map(row => {
         const [hash, parents, author, email, date, subject] = row.slice(0, -1).split('\0');
         return { hash, parents: parents ? parents.split(' ', options.firstParent ? 1 : undefined) : [], author, email, date, subject };

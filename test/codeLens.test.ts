@@ -6,6 +6,7 @@ test('CodeLens resolves nested and flat symbols once per snapshot and skips canc
   const range = (line: number) => ({ start: { line }, end: { line: 3, character: 0 } });
   let queries = 0, reads = 0;
   const mock = {
+    window: { activeTextEditor: { visibleRanges: [] as any[] } },
     SymbolKind: { Class: 1, Function: 2, Method: 3, Interface: 4 },
     Range: class { constructor(public start: unknown) {} },
     CodeLens: class { constructor(public range: unknown, public command: unknown) {} },
@@ -57,4 +58,18 @@ test('CodeLens resolves nested and flat symbols once per snapshot and skips canc
   doc.version++;
   await provide();
   assert.equal(queries, 2);
+  mock.window.activeTextEditor.visibleRanges.push({ start: {line: 50001}, end: {line: 50021} });
+  doc.lineCount = 100000;
+  Object.assign(doc, { lineAt: (i: number) => ({ text: i === 50002 ? 'function visible() {}' : '', range: range(i) }) });
+  mock.commands.executeCommand = async () => [];
+  const viewport = createCodeLensProvider({
+    signalFor: () => controller.signal, formatDate: () => 'now',
+    loadRange: async (_: unknown, from: number, to: number) => {
+      assert.deepEqual([from, to], [49981, 50041]);
+      const lines = [];
+      lines[50002] = { hash: 'abc', author: 'A', authorEmail: 'a', authorTime: 1 };
+      return { lines };
+    }
+  } as any);
+  assert.equal((await viewport.provideCodeLenses(doc as any, token as any))?.length, 2);
 });

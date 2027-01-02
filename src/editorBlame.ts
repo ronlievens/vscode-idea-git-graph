@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import { relative, sep } from 'node:path';
-import { BlameCache, BlameLine, heatBucket, heatColors, issueTokenizer } from './blame';
+import { blameParser, BlameCache, BlameLine, heatBucket, heatColors, issueTokenizer } from './blame';
 import { createFileActions } from './fileActions';
 import { getGitApi, GitRepository, errorMessage } from './gitApi';
 import { gitText, GitError } from './gitProcess';
@@ -59,6 +59,32 @@ export function registerEditorBlame(context: vscode.ExtensionContext, reveal: (r
     const key = JSON.stringify([doc.uri.toString(), doc.version, root, repo.state.HEAD?.commit]);
     const lines = await cache.load(key, root, path, () => doc.getText(), signal);
     return { repo, path, lines };
+  }
+
+  let viewport: AbortController | undefined;
+  async function loadRange(doc: vscode.TextDocument, start: number, end: number): Promise<Attribution | undefined> {
+    if (doc !== active?.document || !vscode.workspace.isTrusted || doc.isDirty) return;
+    viewport?.abort();
+    const job = viewport = new AbortController();
+    const parent = controller.signal;
+    const stop = () => job.abort();
+    parent.addEventListener('abort', stop, { once: true });
+    try {
+      const repo = (await getGitApi())?.getRepository(doc.uri);
+      if (!repo || job.signal.aborted) return;
+      const root = repo.rootUri.fsPath;
+      const path = relative(root, doc.uri.fsPath).split(sep).join('/');
+      if (!isRepositoryPath(path)) return;
+      listener ??= repo.state.onDidChange(() => reset(true));
+      const { lines, consume } = blameParser(path);
+      await gitText(root, ['-c', 'core.quotePath=false', 'blame', '--porcelain', '-L',
+        (start + 1) + ',' + (end + 1), '--', path], {
+        signal: job.signal, category: 'blame', consume(chunk) { consume(chunk); return false; }
+      });
+      return { repo, path, lines };
+    } catch (error) {
+      if (!job.signal.aborted && !(error instanceof GitError)) throw error;
+    } finally { parent.removeEventListener('abort', stop); }
   }
 
   function load(doc: vscode.TextDocument) {
@@ -162,6 +188,14 @@ export function registerEditorBlame(context: vscode.ExtensionContext, reveal: (r
     } finally { cancel.dispose(); }
   }
 
+  let scroll: ReturnType<typeof setTimeout> | undefined;
+  if (vscode.window.onDidChangeTextEditorVisibleRanges) context.subscriptions.push(
+    vscode.window.onDidChangeTextEditorVisibleRanges(event => {
+      if (event.textEditor !== active || active.document.lineCount <= settings(active.document).get('codeLens.maxLines', 5000)) return;
+      viewport?.abort();
+      clearTimeout(scroll);
+      scroll = setTimeout(() => changed.fire(), 100);
+    }), { dispose() { clearTimeout(scroll); viewport?.abort(); } });
   context.subscriptions.push(inline, ...heat, changed,
     vscode.languages.registerHoverProvider([{ scheme: 'file' }, { scheme: 'untitled' }], { provideHover }),
     vscode.commands.registerCommand('ideaGitGraph.toggleHeatmap', () => {
@@ -171,7 +205,7 @@ export function registerEditorBlame(context: vscode.ExtensionContext, reveal: (r
     ...actions.map(action => vscode.commands.registerCommand(command + action, async (uri, index, value) => {
       const doc = active?.document;
       if (!doc || doc.uri.toString() !== uri || !Number.isInteger(index) || index < 0 || index >= doc.lineCount) return;
-      const data = await load(doc);
+      const data = await load(doc) ?? await loadRange(doc, index, index);
       if (!data || doc !== active?.document) return;
       const root = data.repo.rootUri.fsPath;
       if (action === 'history') {
@@ -223,7 +257,7 @@ export function registerEditorBlame(context: vscode.ExtensionContext, reveal: (r
     if (!signal.aborted) await vscode.window.showTextDocument(snapshot);
   };
   return {
-    annotate, load, onDidChangeCodeLenses: changed.event,
+    annotate, load, loadRange, onDidChangeCodeLenses: changed.event,
     signalFor: (doc: vscode.TextDocument) => !editing && doc === active?.document ? controller.signal : undefined,
     formatDate: (time: number) => relativeDate(time, format)
   };

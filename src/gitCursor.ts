@@ -1,3 +1,6 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { observeGit } from './gitConsoleStore';
 import { GitError, startGitStream, budgets, diffLimit, truncatedDiff } from './gitProcess';
 
@@ -59,6 +62,43 @@ async function* records(root: string, args: string[], format: Format, signal: Ab
 }
 
 export class GitCursor {
+  constructor(private readonly storage?: string) {}
+
+  // Index materialized result pages by repository generation and exact Git
+  // predicates, including changed paths. Fixed slots bound disk use to 64 MiB.
+  async search(key: unknown, generation: () => Promise<string>, read: () => Promise<string[]>, signal?: AbortSignal) {
+    if (!this.storage) return read();
+    signal?.throwIfAborted();
+    const stamp = await generation();
+    const id = createHash('sha256').update(JSON.stringify([key, stamp])).digest('hex');
+    const dir = join(this.storage, 'search-v1');
+    const path = join(dir, id.slice(0, 2));
+    try {
+      const page = JSON.parse(await readFile(path, { encoding: 'utf8', signal }));
+      signal?.throwIfAborted();
+      if (page.id === id && Array.isArray(page.rows) && page.rows.every((row: unknown) => typeof row === 'string')) {
+        this.dispose();
+        return page.rows as string[];
+      }
+    } catch { signal?.throwIfAborted(); }
+    const rows = await read();
+    if (rows.length > 1024 || rows.reduce((n, row) => n + row.length, 0) > 262144) return rows;
+    const data = JSON.stringify({ id, rows });
+    if (Buffer.byteLength(data) <= 262144 && stamp === await generation()) {
+      const tmp = path + '.' + randomUUID();
+      try {
+        await mkdir(dir, { recursive: true, mode: 0o700 });
+        await writeFile(tmp, data, { signal, mode: 0o600, flag: 'wx' });
+        signal?.throwIfAborted();
+        await rename(tmp, path);
+      } catch {
+        await unlink(tmp).catch(() => {});
+        signal?.throwIfAborted();
+      }
+    }
+    return rows;
+  }
+
   private generation = 0;
   private walk?: { key: string; abort: AbortController; iterator: AsyncGenerator<string>; start: number; rows: string[]; busy: boolean; detach?: () => void };
   dispose() {

@@ -45,7 +45,7 @@
   "command.editor.copy": "Copy Commit Hash",
   "command.editor.history": "Show History for Selection",
   "configuration.blame.heatmap.enabled.description": "Show line age at the editor gutter, from cool to warm.",
-  "configuration.codeLens.maxLines.description": "Maximum number of lines in a file for Git CodeLens.",
+  "configuration.codeLens.maxLines.description": "Above this line count, Git CodeLens uses visible ranges in saved files.",
   "configuration.codeLens.enabled.description": "Show Git CodeLens above classes, interfaces, functions and methods.",
   "configuration.codeLens.recentChange.enabled.description": "Show the most recent author and change date above symbols.",
   "configuration.codeLens.authors.enabled.description": "Show author and commit counts above symbols.",

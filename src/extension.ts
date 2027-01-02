@@ -166,7 +166,7 @@ export function activate(context: vscode.ExtensionContext): void {
       selectedRepository = picked;
       service = new GitService(picked.rootUri.fsPath);
     } catch (error) { void vscode.window.showErrorMessage(t('Cannot open Git repository: {0}', String(error))); return; }
-    const cursor = new GitCursor();
+    const cursor = new GitCursor(context.storageUri?.fsPath ?? context.globalStorageUri?.fsPath);
     // HEAD can contain rows outside the first --all page. Keep them separate
     // from publishedHashes so pagination still includes those rows later.
     const previewHashes = new Set<string>();

@@ -203,3 +203,21 @@ test('extreme diff pages continue the same hunk and reconstruction can be cancel
   } while (offset);
   assert.equal(count, 50001);
 });
+
+test('persistent search reuses a path query across cursors and invalidates on new HEAD', async t => {
+  const { GitCursor } = await import('../src/gitCursor');
+  const { root, service, commit, signal } = await repository(t);
+  await commit('first', 'match one');
+  const query = async (hit = false) => {
+    const cursor = new GitCursor(root);
+    if (hit) cursor.read = async () => { throw Error('unexpected history walk'); };
+    try { return await service.log({ text: 'match', path: file, cursor, signal }); }
+    finally { cursor.dispose(); }
+  };
+  assert.equal((await query()).length, 1);
+  const start = performance.now();
+  assert.equal((await query(true)).length, 1);
+  assert.ok(performance.now() - start < 100);
+  await commit('second', 'match two');
+  assert.equal((await query()).length, 2);
+});
