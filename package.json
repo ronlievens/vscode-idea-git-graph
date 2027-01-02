@@ -716,7 +716,7 @@
     }
   },
   "scripts": {
-    "benchmark": "npm run compile && node --expose-gc test/scalability.benchmark.js",
+    "benchmark": "npm run --silent compile >&2 && node --expose-gc test/scalability.benchmark.js && node --expose-gc test/benchmarkGraph.cjs",
     "bundle": "esbuild media/main.js --bundle --outfile=out/webview/main.js",
     "bundle:host": "node scripts/host.cjs",
     "compile": "npm run bundle && tsc -p ./ && npm run bundle:host",

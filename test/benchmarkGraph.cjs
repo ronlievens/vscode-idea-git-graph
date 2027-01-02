@@ -1,3 +1,4 @@
+const report = result => console.log(JSON.stringify(result));
 // Run after compilation with node --expose-gc test/benchmarkGraph.cjs.
 // Isolated measurement of the service and the disk window, without VS Code.
 const { mkdtempSync, rmSync } = require('node:fs');
@@ -24,7 +25,7 @@ function benchmarkRendering() {
   }
   const stats = view.stats();
   if (stats.rows > 30 || stats.canvases !== 1 || !stats.arcs) throw Error('Virtual rendering invariant failed');
-  console.log({ simulatedCanvas: stats, layoutMs: layout, scrollP95Ms: times.sort((a,b) => a-b)[95] });
+  report({ simulatedCanvas: stats, layoutMs: layout, scrollP95Ms: times.sort((a,b) => a-b)[95] });
 }
 async function benchmark() {
   benchmarkRendering();
@@ -47,6 +48,21 @@ async function benchmark() {
       Array.from({length:10000}, (_,i) => 'M 100644 inline f' + String(i).padStart(5,'0') + '\ndata 1\nx\n').join('') + '\n');
     if ((await done)[0]) throw Error('fast-import failed');
     git('commit-graph', 'write', '--reachable');
+    const commits = Number(git('rev-list', '--count', 'main'));
+    const tip = git('rev-parse', 'HEAD').trim();
+    execFileSync('git', ['update-ref', '--stdin'], { cwd: root,
+      input: Array.from({length:10000}, (_,i) => 'create refs/remotes/origin/b' + i + ' ' + tip + '\n').join('') });
+    git('pack-refs','--all');
+    const remoteRefs = git('for-each-ref','--format=%(refname)','refs/remotes').trim().split('\n').length;
+    report({commits, remoteRefs});
+    if (commits < 1000000 || remoteRefs < 10000) throw Error('Fixture too small');
+    global.gc();
+    const baseline = process.memoryUsage().heapUsed;
+    let peakHeapDeltaMiB = 0;
+    function sampleHeap() {
+      peakHeapDeltaMiB = Math.max(peakHeapDeltaMiB, (process.memoryUsage().heapUsed - baseline) / 1048576);
+      if (peakHeapDeltaMiB >= 150) throw Error('Graph heap budget exceeded: ' + peakHeapDeltaMiB);
+    }
     const service = new GitService(root), signal = new AbortController().signal;
     for (const [phase, budget] of [['cold', 500], ['warm', 150]]) {
       const probe = new GitCursor();
@@ -65,8 +81,9 @@ async function benchmark() {
         if (layout.rows.length !== limit) throw Error('Incomplete worker layout');
         tick();
         const ms = performance.now() - start;
-        console.log({phase, ms, block});
-        if (page.length !== limit || ms > budget || block > 16) throw Error(phase + ' first page gate failed');
+        sampleHeap();
+        report({phase, ms, block, peakHeapDeltaMiB});
+        if (page.length !== limit || ms >= budget || block >= 16) throw Error(phase + ' first page gate failed');
       } finally { clearInterval(timer); probe.dispose(); }
     }
     const controller = new AbortController();
@@ -74,7 +91,9 @@ async function benchmark() {
     const abortStart = performance.now();
     controller.abort();
     await require('node:assert/strict').rejects(pending, {name:'AbortError'});
-    if (performance.now() - abortStart > 100) throw Error('Slow abort');
+    const abortMs = performance.now() - abortStart;
+    report({abortMs});
+    if (abortMs >= 100) throw Error('Slow abort');
     const files = git('rev-parse', 'files').trim();
     git('branch', '-D', 'files');
     const fileCursor = new GitCursor();
@@ -94,9 +113,8 @@ async function benchmark() {
     const oldest = git('rev-list', '--max-parents=0', 'main').trim();
     const jump = await service.jumpWindow(oldest, signal);
     if (jump.length !== 1 || jump[0].subject !== '0') throw Error('Deep jump failed');
-    const tip = git('rev-parse', 'HEAD').trim();
     execFileSync('git', ['update-ref', '--stdin'], { cwd: root,
-      input: Array.from({length: 50000}, (_,i) => 'create refs/remotes/origin/b' + i + ' ' + tip + '\n').join('') });
+      input: Array.from({length: 40000}, (_,i) => 'create refs/remotes/origin/b' + (10000+i) + ' ' + tip + '\n').join('') });
     const startRefs = performance.now();
     const { refs, byHash } = await service.indexedRefs(signal);
     const lookup = performance.now();
@@ -104,9 +122,9 @@ async function benchmark() {
       if (!(byHash.get(tip)?.length >= 50000) || byHash.has(String(i))) throw Error('Ref index mismatch');
     }
     const lookupMs = performance.now() - lookup;
-    console.log({diffMs, maxDiffPageMs: Math.max(...pageTimes), lookupMs});
+    report({diffMs, maxDiffPageMs: Math.max(...pageTimes), lookupMs});
     if (lookupMs > 250) throw Error('Slow ref lookup');
-    console.log({ refs: refs.length, refsMs: performance.now() - startRefs });
+    report({ refs: refs.length, refsMs: performance.now() - startRefs });
     let active = [], times = [], max = 0;
     for (let skip = 0; skip < size; skip += limit) {
       const start = performance.now();
@@ -115,12 +133,13 @@ async function benchmark() {
           page.some((c, i) => Number(c.subject) !== size - 1 - skip - i)) throw Error('Gap at ' + skip);
       active.push(...page.slice(0, limit));
       await window.trim(active, signal);
+      sampleHeap();
       max = Math.max(max, active.length);
       times.push(performance.now() - start);
       if (times.length === 500 || skip + limit >= size) {
         global.gc?.();
         times.sort((a,b) => a - b);
-        console.log({ skip, p95ms: times[Math.floor(times.length * .95)], max,
+        report({ skip, p95ms: times[Math.floor(times.length * .95)], max,
           heapMiB: Math.round(process.memoryUsage().heapUsed / 1048576) });
         if (times[Math.floor(times.length * .95)] > 100 || process.memoryUsage().heapUsed > 256 * 1048576)
           throw Error('Page latency or heap budget exceeded');
@@ -136,4 +155,4 @@ async function benchmark() {
     rmSync(root, { recursive: true, force: true });
   }
 }
-benchmark().catch(error => { console.error(error); process.exitCode = 1; });
+benchmark().then(() => report({passed:true})).catch(error => { report({passed:false,error:String(error)}); process.exitCode = 1; });

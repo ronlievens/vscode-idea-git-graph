@@ -1,4 +1,5 @@
 'use strict';
+const report = result => console.log(JSON.stringify(result));
 // Run the production host services and bundled picker in one standalone Node process.
 const assert = require('node:assert/strict');
 const cp = require('node:child_process');
@@ -40,7 +41,7 @@ async function measure(label, task) {
     const elapsed = performance.now() - start;
     sample();
     const mb = bytes => (bytes / 1048576).toFixed(2);
-    console.log(label, { firstUsableMs: +(first ?? elapsed).toFixed(2), totalMs: +elapsed.toFixed(2),
+    report({ label, firstUsableMs: +(first ?? elapsed).toFixed(2), totalMs: +elapsed.toFixed(2),
       maxEventLoopDelayMs: +lag.toFixed(2), peakHeapDeltaMiB: mb(heap), peakRSSDeltaMiB: mb(rss),
       gitChildren: children - before });
   } finally { clearInterval(timer); }
@@ -150,7 +151,7 @@ async function benchmark(root) {
     assert.deepEqual(walked,[...visible,...next]);
     assert.equal(children-before,2);
   });
-  console.log('Total measured Git children (excluding fixture setup)',measured);
+  report({measured});
 }
 
 (async () => {
@@ -160,4 +161,4 @@ async function benchmark(root) {
     cp.spawn = spawn;
     await fs.rm(root,{recursive:true,force:true});
   }
-})().catch(error => { console.error(error); process.exitCode = 1; });
+})().catch(error => { report({passed:false,error:String(error)}); process.exitCode = 1; });
