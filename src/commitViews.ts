@@ -8,7 +8,7 @@ import { Shelf } from './shelf';
 import { addToGitignore } from './fileActions';
 import { chooseShelf, listAction, listActions, LocalState, shelfAction } from './shelfActions';
 import { pickFixup, offerAutosquash } from './fixup';
-import { rangePatch, changedLines, readPatch, readRawPatch, selectedPatch } from './hunks';
+import { composePatch, rangePatch, changedLines, readPatch, readRawPatch, selectedPatch } from './hunks';
 import { gitText } from './gitProcess';
 import { t } from './l10n';
 import { relative, sep, join } from 'node:path';
@@ -637,6 +637,34 @@ export function registerCommitViews(context: vscode.ExtensionContext, refresh: (
     }));
   }
 
+  context.subscriptions.push(vscode.commands.registerCommand('ideaGitGraph.buildPatch', async () => {
+    try {
+      if (!vscode.workspace.isTrusted) return;
+      const repo = active ?? (await getGitApi())?.repositories[0];
+      if (!repo) return;
+      hunkRequest?.abort();
+      const { signal } = hunkRequest = new AbortController();
+      const git = new GitService(repo.rootUri.fsPath);
+      const rows = changeRows(await git.status(true, signal)).filter(row => row.status === 'M');
+      const choices = [];
+      for (const { path, staged } of rows) {
+        const { raw, hunks } = await readPatch(git.repository, path, staged, signal);
+        for (const [index, hunk] of hunks.entries()) choices.push({
+          label: path, description: (staged ? 'Index ' : 'Working tree ') + hunk.header,
+          detail: hunk.lines.filter(line => /^[+-]/.test(line)).join(' ').slice(0, 200),
+          raw, path, staged, index
+        });
+      }
+      const picked = await vscode.window.showQuickPick(choices, { canPickMany: true, title: t('Build Patch') });
+      if (!picked?.length || signal.aborted) return;
+      for (const item of picked) if (await readRawPatch(git.repository, item.path, item.staged, signal) !== item.raw)
+        throw new Error(t('The diff changed. Refresh and review the selection.'));
+      const patch = composePatch(picked);
+      const destination = await pickPatchDestination(vscode.Uri.joinPath(repo.rootUri, 'changes.patch'));
+      if (destination && !signal.aborted) await savePatch(destination, Buffer.from(patch));
+    } catch (error) { report(error); }
+  }));
+
   async function hunkAction(repo: Repository, git: GitService, { path, staged }: ChangeRow) {
     hunkRequest?.abort();
     const { signal } = hunkRequest = new AbortController();
@@ -650,13 +678,14 @@ export function registerCommitViews(context: vscode.ExtensionContext, refresh: (
     const lineAction = staged ? t('Unstage Selected Lines') : t('Stage Selected Lines');
     actions.push(lineAction);
     if (!staged) actions.push('Revert Hunk');
-    if (lists) actions.push('Move Hunk to Changelist');
+    if (lists) actions.push('Move Hunk to Changelist', 'Move Lines to Changelist');
     const action = await vscode.window.showQuickPick(actions);
     if (!action || signal.aborted) return;
-    const lines = action === lineAction ? await vscode.window.showQuickPick(changedLines(hunks[picked.index]),
+    const movingLines = action === 'Move Lines to Changelist';
+    const lines = movingLines || action === lineAction ? await vscode.window.showQuickPick(changedLines(hunks[picked.index]),
       { canPickMany: true, placeHolder: path, title: lineAction }) : undefined;
-    if (signal.aborted || (action === lineAction && !lines?.length)) return;
-    const move = action === 'Move Hunk to Changelist';
+    if (signal.aborted || ((movingLines || action === lineAction) && !lines?.length)) return;
+    const move = movingLines || action === 'Move Hunk to Changelist';
     const revert = action === 'Revert Hunk';
     const owner = move && lists && await vscode.window.showQuickPick(
       lists.lists.map(list => ({ label: list.name, id: list.id })));
@@ -670,9 +699,10 @@ export function registerCommitViews(context: vscode.ExtensionContext, refresh: (
       if (await readRawPatch(git.repository, path, staged, signal) !== raw)
         throw new Error(t('The diff changed. Refresh and review the selection.'));
       if (owner && lists) {
-        if (await readRawPatch(git.repository, path, !staged, signal))
-          throw new Error('Unstage the file before splitting mixed changes between changelists.');
-        await lists.inspect(path, hunks, { index: picked.index, owner: owner.id });
+        const other = await readPatch(git.repository, path, !staged, signal);
+        const all = staged ? [...hunks, ...other.hunks] : [...other.hunks, ...hunks];
+        await lists.inspect(path, all, { index: picked.index + (staged ? 0 : other.hunks.length),
+          lines: lines?.map(line => line.index), owner: owner.id });
         return;
       }
       const patch = selectedPatch(raw, path, picked.index, lines?.map(line => line.index), staged || revert);

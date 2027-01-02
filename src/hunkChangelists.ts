@@ -1,11 +1,10 @@
 import { createHash } from 'node:crypto';
 import { Hunk, readPatch, selectedPatch } from './hunks';
-import { gitText } from './gitProcess';
 import { t } from './l10n';
 
 interface Mark { unique: boolean; hash: string; context: string; start: number; line: number; owner: string }
 interface Split { marks: Mark[]; counts: [string, number][]; total: number; review: boolean }
-export interface PartialFile { staged: boolean; patches: string[]; reverse: string[] }
+export interface PartialFile { staged: boolean; working?: string[]; indexReverse?: string[]; patches: string[]; reverse: string[] }
 
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const warning = () => t('Unassigned / needs review');
@@ -77,19 +76,22 @@ export class HunkChangelists {
     for (const path of paths) {
       const entry = this.entries.get(path);
       if (!entry) continue;
-      const staged = !!(await gitText(root, ['diff', '--cached', '--name-only', '-z', '--', path], { signal }));
-      if (staged && await gitText(root, ['diff', '--name-only', '-z', '--', path], { signal }))
-        throw new Error(t('Unstage all changes in {0} before splitting this file.', path));
-      const { raw, hunks } = await readPatch(root, path, staged, signal);
-      const { groups, review } = this.inspect(path, hunks, owner(path));
+      const index = await readPatch(root, path, true, signal);
+      const work = await readPatch(root, path, false, signal);
+      const staged = !!index.hunks.length;
+      const { groups, review } = this.inspect(path, [...index.hunks, ...work.hunks], owner(path));
       if (review) throw new Error(path + ' — ' + warning());
-      const build = (reverse: boolean) => groups.flatMap((group, index) => {
+      const build = (side: typeof index, reverse: boolean) => side.hunks.flatMap((_, i) => {
+        const group = groups[i + (side === work ? index.hunks.length : 0)];
         const lines = group.filter(mark => mark.owner === id).map(mark => mark.line);
-        return lines.length ? [selectedPatch(raw, path, index, lines, reverse)] : [];
+        return lines.length ? [selectedPatch(side.raw, path, i, lines, reverse)] : [];
       }).reverse();
-      const patches = build(false);
+      const cached = build(index, false), working = build(work, false);
+      const patches = [...cached, ...working];
       if (!patches.length) throw new Error(path + ' — ' + warning());
-      files.set(path, { staged, patches, reverse: build(true) });
+      const indexReverse = build(index, true);
+      files.set(path, { staged, patches, reverse: [...build(work, true), ...indexReverse],
+        ...(staged && work.hunks.length ? { working, indexReverse } : {}) });
     }
     return files;
   }

@@ -1240,6 +1240,10 @@ export class GitService {
       await index.commitIndex(message, options, false, fixup);
       try {
         if (before !== await this.stagedTree()) throw new Error(t('The index changed during the commit.'));
+        // Merge committed worktree regions into the original index, retaining
+        // all unrelated staged regions, even in the same file.
+        const working = [...partial.values()].flatMap(file => file.working ?? []);
+        if (working.length) await this.run(['apply', '--cached', '--whitespace=nowarn', '-'], working.join(''));
         const reset = files.filter(path => !partial.get(path)?.staged);
         if (reset.length) await this.run(['reset', '-q', '--pathspec-from-file=-', '--pathspec-file-nul', 'HEAD'], reset.join('\0') + '\0');
       } catch (error) {

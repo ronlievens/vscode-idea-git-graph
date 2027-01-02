@@ -174,3 +174,16 @@ export function rangePatch(raw: string, path: string, ranges: [number, number][]
   if (!parts.length) throw new Error(t('Select at least one changed line.'));
   return parts.join('');
 }
+
+export function composePatch(items: { raw: string; path: string; index: number; staged: boolean }[]) {
+  const parts: string[] = [];
+  let bytes = 0;
+  for (const item of [...items].sort((a,b) => Number(b.staged) - Number(a.staged) ||
+      a.path.localeCompare(b.path) || b.index - a.index)) {
+    const part = selectedPatch(item.raw, item.path, item.index, undefined, false);
+    bytes += Buffer.byteLength(part);
+    if (bytes > 32 << 20) throw new RangeError('Patch exceeds 32 MiB');
+    parts.push(part);
+  }
+  return parts.join('');
+}

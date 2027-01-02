@@ -1,4 +1,5 @@
 {
+  "command.buildPatch": "Build Patch from Hunks...",
   "command.revertSelection": "Revert Selection",
   "command.unstageSelection": "Unstage Selection",
   "command.stageSelection": "Stage Selection",

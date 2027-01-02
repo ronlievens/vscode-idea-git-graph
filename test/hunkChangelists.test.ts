@@ -137,3 +137,47 @@ test('context streams past multi-megabyte lines and preserves an unterminated fi
   assert.deepEqual(await contextLines(root, 'one', '', signal, 1, 20), ['near EOF', 'last']);
   await assert.rejects(contextLines(root, 'one', '', signal, 0, 20));
 });
+
+for (const action of ['commit', 'shelf']) test(action + ' mixed working region preserves staged edits', async t => {
+  const { root, run, git, dir, signal, write, shelf } = await repository(t);
+  const base = Array.from({length: 40}, (_, i) => i + '\n');
+  await write('one', base.join(''));
+  run('commit','-qam','base lines');
+  base[1] = 'staged\n';
+  await write('one', base.join(''));
+  run('add','one');
+  base[30] = 'working\n';
+  await write('one', base.join(''));
+  const lists = await Changelists.load(dir);
+  const { id } = await lists.edit('Region', '');
+  const index = await readPatch(root, 'one', true, signal);
+  const work = await readPatch(root, 'one', false, signal);
+  await lists.inspect('one', [...index.hunks, ...work.hunks], { index: 1, owner: id });
+  const partial = await lists.prepare(root, ['one'], id, signal);
+  if (action === 'commit') {
+    await git.commitSelection(['one'], 'region', defaults, async () => true, 'list', undefined, partial);
+    assert.match(run('show','HEAD:one'), /working/);
+    assert.doesNotMatch(run('show','HEAD:one'), /staged/);
+    assert.equal(run('diff'), '');
+  } else {
+    const entry = await shelf.create('region', ['one'], signal, partial);
+    assert.equal(run('diff'), '');
+    await shelf.unshelve(entry.id, undefined, true, signal);
+    assert.match(run('diff'), /working/);
+  }
+  assert.match(run('diff','--cached'), /staged/);
+  assert.doesNotMatch(run('diff','--cached'), /working/);
+});
+
+test('composed regions apply together across files', async t => {
+  const { root, run, write, signal } = await repository(t);
+  const { composePatch } = await import('../src/hunks');
+  const items = [];
+  for (const path of ['one', 'two']) {
+    await write(path, path + ' changed\n');
+    items.push({ path, index: 0, staged: false, raw: (await readPatch(root, path, false, signal)).raw });
+  }
+  execFileSync('git', ['apply', '--cached'], { cwd: root, input: composePatch(items) });
+  assert.equal(run('diff'), '');
+  assert.equal(run('diff', '--cached', '--name-only'), 'one\ntwo');
+});

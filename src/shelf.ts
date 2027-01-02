@@ -202,11 +202,24 @@ export class Shelf {
           await this.apply(Buffer.from(patch), ['--cached', '--reverse'], signal, env);
         const remaining = (await gitText(root, ['write-tree'], { env, signal })).trim();
         const selected = await this.diff(folder, remaining, tree, [...partial.keys()], signal);
+        const mixed = [...partial].filter(([, file]) => file.indexReverse);
+        let selectedIndex = new Map<string, Section>();
+        if (mixed.length) {
+          await gitText(root, ['read-tree', index], { env, signal });
+          for (const [, file] of mixed) for (const patch of file.indexReverse!)
+            await this.apply(Buffer.from(patch), ['--cached', '--reverse'], signal, env);
+          const rest = (await gitText(root, ['write-tree'], { env, signal })).trim();
+          selectedIndex = await this.diff(folder, rest, index, mixed.map(([path]) => path), signal);
+        }
         for (const [path, file] of partial) {
           const patch = selected.get(path);
           if (!patch || staged.has(path) !== file.staged) throw invalid();
           work.set(path, patch);
-          if (file.staged) staged.set(path, patch);
+          if (file.indexReverse) {
+            const cachedPatch = selectedIndex.get(path);
+            if (cachedPatch) staged.set(path, cachedPatch);
+            else staged.delete(path);
+          } else if (file.staged) staged.set(path, patch);
         }
         await gitText(root, ['read-tree', tree], { env, signal });
       }
