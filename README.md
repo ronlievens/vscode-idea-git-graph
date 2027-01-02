@@ -10,6 +10,7 @@ Use **IDEA Git Graph** to trace a bug from a line of code to the commit that cha
 - **Integrate changes.** Compare branches, review outgoing commits before pushing and resolve conflicts in a three-way editor.
 - **Local by default.** No paywalls, extension account or telemetry. Local workflows use Git and VS Code’s built-in Git extension.
 - **Privacy.** Author avatars use initials. Configured issue links open in your browser when you follow them.
+- **Local reviews.** Review threads remain local and can be exported or imported as deterministic JSON. Optional provider delegation requires an explicitly installed VS Code extension and adds no account or network service.
 - **Themes.** Webview colors use native `--vscode-*` tokens, including high-contrast variants.
 
 ![Git Graph with branches on the left, the selected commit in the log and its changed file on the right](assets/screenshots/overview.png)
@@ -508,6 +509,8 @@ Choose **Split Commit...** on a non-root commit in the current branch’s linear
 ## Large repositories
 
 Run **IDEA Git Graph: Write Commit Graph** to index reachable commits and changed paths. This can speed up history searches without rewriting commits.
+
+Run `npm run bench:scale` to execute the reproducible synthetic Linux-scale graph and diff budgets. The benchmark uses local synthetic data and requires no network access.
 
 - **Graph loading** — Ref discovery and history run in parallel. The graph can preview HEAD and renders the viewport plus a buffer. Single-repository history starts with 100 commits by default. Subsequent requests target 2.5 screens (50–250 commits). An explicit `pageSize` sets a minimum for those requests. Unified history uses viewport sizing and processes up to four repositories concurrently.
 - **Scrolling** — Scroll within 150 px of the bottom to load more. File history uses the same viewport sizing and follows renames. Selection history uses Git’s `-L` line ranges. The file history diff renderer displays up to 10,000 lines.
