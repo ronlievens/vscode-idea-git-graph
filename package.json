@@ -2,7 +2,7 @@
   "name": "idea-git-graph",
   "displayName": "%extension.displayName%",
   "description": "%extension.description%",
-  "version": "3.0.0",
+  "version": "1.7.0",
   "publisher": "ronlievens",
   "license": "MIT",
   "repository": {
