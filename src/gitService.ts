@@ -1195,6 +1195,9 @@ export class GitService {
     });
     return { text, continuation, firstLine, lastLine, lines: lines + Number(bytes > lineStart), offset,
       end: offset + size, bytes, nextHunk, truncated: offset > 0 || offset + size < bytes,
+      hasMoreChunks: offset + size < bytes,
+      nextOffset: offset + size,
+      hunkIndex: nextHunk < 0 ? undefined : nextHunk,
       ...(offset + size < bytes && { truncation: lastLine - firstLine + 1 >= 10000
         ? truncationInfo('maxLines', 10000) : truncationInfo('maxBytes', diffLimit) }) };
   }

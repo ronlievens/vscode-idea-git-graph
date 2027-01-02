@@ -99,6 +99,34 @@ async function headers(repo: string, args: string[], signal: AbortSignal) {
 }
 
 const mergeLimit = 8 * 1024 * 1024;
+
+export function mergeTextChunk(text: string, offset = 0, lineLimit = 2000, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  if (!Number.isSafeInteger(offset) || offset < 0 || offset > text.length)
+    throw new RangeError('Invalid chunk offset');
+  if (!Number.isSafeInteger(lineLimit) || lineLimit < 1)
+    throw new RangeError('Invalid chunk line limit');
+  let end = offset;
+  let lines = 0;
+  while (lines < lineLimit && end < text.length) {
+    const newline = text.indexOf('\n', end);
+    if (newline < 0) {
+      end = text.length;
+      lines++;
+      break;
+    }
+    end = newline + 1;
+    lines++;
+  }
+  signal?.throwIfAborted();
+  return {
+    text: text.slice(offset, end),
+    lines,
+    nextOffset: end,
+    hasMoreChunks: end < text.length
+  };
+}
+
 export class MergeLimitError extends Error {
   readonly truncation = { truncated: true, reason: 'maxBytes', limit: mergeLimit } as const;
   constructor() { super('Merge preview limited to 8 MiB. Use the VS Code merge editor for larger files.'); }
