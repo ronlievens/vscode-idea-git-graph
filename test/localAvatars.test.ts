@@ -45,3 +45,19 @@ test('Git failures preserve initials while cancellation propagates its reason', 
   controller.abort(reason);
   await assert.rejects(resolveAvatars('.', rows, controller.signal), error => error === reason);
 });
+
+test('canonical email resolves a bounded local avatar and ignores traversal', async t => {
+  const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
+  const { join } = await import('node:path');
+  const dir = await mkdtemp(join(require('node:os').tmpdir(), 'avatars-'));
+  t.after(() => rm(dir, {recursive:true, force:true}));
+  await writeFile(join(dir, 'image.png'), 'local');
+  t.mock.method(git, 'gitText', async () => 'Canonical <canonical@example.org>\n');
+  for (const file of ['image.png', '../image.png']) {
+    const row = {author:'Alias', email:'alias@example.org', avatarUri:''};
+    await resolveAvatars('.', [row], new AbortController().signal, {
+      directories:[dir], mapping:{'canonical@example.org':file}, uri:path => path
+    });
+    assert.equal(row.avatarUri, file === 'image.png' ? join(dir,file) : '');
+  }
+});

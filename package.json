@@ -2,7 +2,7 @@
   "name": "idea-git-graph",
   "displayName": "%extension.displayName%",
   "description": "%extension.description%",
-  "version": "2.8.0",
+  "version": "2.9.0",
   "publisher": "ronlievens",
   "license": "MIT",
   "repository": {
@@ -680,6 +680,11 @@
               "hash"
             ]
           }
+        },
+        "ideaGitGraph.graph.avatarFiles": {
+          "type": "object", "scope": "resource", "default": {},
+          "additionalProperties": { "type": "string" },
+          "description": "%configuration.graph.avatarFiles.description%"
         },
         "ideaGitGraph.graph.showAvatars": {
           "type": "boolean",

@@ -22,3 +22,11 @@ test('local review links evict least recently used entries', () => {
   assert.equal(cache.get('0',()=>-1),0);
   assert.equal(cache.get('1',()=>-1),-1);
 });
+
+test('review actions only use commands advertised by the active provider and editor', () => {
+  const provider = reviewProvider('git@github.com:a/b.git', () => true,
+    ['pr.openDescription', 'pr.pick', 'workbench.panel.comments.focus']);
+  assert.equal(provider?.checkout, 'pr.pick');
+  assert.equal(provider?.threads, 'workbench.panel.comments.focus');
+  assert.equal(reviewProvider('git@github.com:a/b.git', () => false, ['pr.openDescription']), undefined);
+});

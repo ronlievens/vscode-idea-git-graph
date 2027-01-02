@@ -140,7 +140,8 @@ function renderDetails() {
         continue;
       }
       const link = el('a', 'issue-link', part.text);
-      link.href = link.title = part.url;
+      link.href = part.url;
+      link.title = part.text + ' · ' + part.url;
       link.addEventListener('click', event => {
         event.preventDefault();
         event.stopPropagation();

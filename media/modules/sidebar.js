@@ -423,6 +423,12 @@ function renderRefs() {
       pick.addEventListener('dblclick', checkout);
       pick.append(icon(key === 'tags' ? 'tag' : 'git-branch'), document.createTextNode(' ' + displayName));
       row.append(pick);
+      if (isHead && state.refs.review?.branch === ref) {
+        const review = button('', state.refs.review.label, () => send({type:'activeReview', branch:ref}), 'text-button');
+        review.append(icon('git-pull-request'));
+        review.setAttribute('aria-label', state.refs.review.label);
+        row.append(review);
+      }
       if (generation !== undefined && key === 'local' && tracked.has(ref) && !requestedRefs.has(fullRef)) {
         row.dataset.track = fullRef;
         trackingObserver.observe(row);

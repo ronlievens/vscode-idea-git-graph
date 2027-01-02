@@ -170,27 +170,30 @@ export function registerGraphCommands(graph: GraphCommands) {
   }
 }
 
-export async function activeReview(provider: {id:string; command:string; root:string}, repo: GitRepository) {
+type Provider = NonNullable<ReturnType<typeof import('../graphPresentation').reviewProvider>>;
+
+export async function reviewLabel(provider: Provider, repo: GitRepository) {
   const extension = vscode.extensions.getExtension(provider.id);
-  if (!extension) return;
-  const api = extension.isActive && extension.exports;
-  if (provider.id === 'GitHub.vscode-pull-request-github' && typeof api?.getRepositoryDescription === 'function') {
+  if (!extension?.isActive) return;
+  const api = extension.exports;
+  if (typeof api?.getRepositoryDescription === 'function') {
     const data = await api.getRepositoryDescription(repo.rootUri);
-    if (!data?.pullRequest) {
-      void vscode.window.showInformationMessage('No active pull request for this branch.');
-      return;
+    const pr = data?.pullRequest ?? data?.mergeRequest;
+    if (Number.isSafeInteger(pr?.number)) {
+      const status = pr.isDraft ? 'Draft' : typeof pr.state === 'string' ? pr.state : '';
+      return ['#' + pr.number, status, String(pr.title ?? '').slice(0, 200)].filter(Boolean).join(' · ');
     }
-    const pr = data.pullRequest;
-    if (!Number.isSafeInteger(pr.number)) return;
-    const commands = await vscode.commands.getCommands(true);
-    const threads = ['workbench.panel.comments.focus','workbench.action.focusCommentsPanel','github:activePullRequest.focus']
-      .find(id => commands.includes(id));
-    const action = await vscode.window.showQuickPick([
-      {label:'$(git-pull-request) #' + pr.number + ' ' + pr.title, command:provider.command},
-      ...(threads ? [{label:'$(comment-discussion) Review Threads', command:threads}] : [])
-    ],{title:repo.state.HEAD?.name});
-    if (action) await vscode.commands.executeCommand(action.command);
-    return;
   }
-  await vscode.commands.executeCommand(provider.command);
+  return provider.id.startsWith('GitLab') ? 'Merge Request' : 'Pull Request';
+}
+
+export async function activeReview(provider: Provider, repo: GitRepository) {
+  const label = await reviewLabel(provider, repo);
+  if (!label) return;
+  const action = await vscode.window.showQuickPick([
+    {label:'$(git-pull-request) ' + label, command:provider.command},
+    ...(provider.threads ? [{label:'$(comment-discussion) Review Threads', command:provider.threads}] : []),
+    ...(provider.checkout ? [{label:'$(git-branch) Checkout Review Branch...', command:provider.checkout}] : [])
+  ], {title:repo.state.HEAD?.name});
+  if (action) await vscode.commands.executeCommand(action.command);
 }

@@ -1,4 +1,5 @@
 {
+  "configuration.graph.avatarFiles.description": "Map lowercase canonical email addresses to PNG, JPEG or WebP filenames in .vscode/avatars or the extension storage avatars folder (256 KiB maximum).",
   "command.recoveryTimeline": "History Editing and Recovery...",
   "command.buildPatch": "Build Patch from Hunks...",
   "command.revertSelection": "Revert Selection",

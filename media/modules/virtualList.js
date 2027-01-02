@@ -114,6 +114,13 @@ function renderCommits() {
 function avatar(commit) {
   const initials = (commit.avatarName || commit.author || '?').trim().split(/\s+/).slice(0, 2).map(word => Array.from(word)[0]).join('').toUpperCase();
   const badge = el('span', 'author-avatar', initials);
+  if (commit.avatarUri) {
+    const image = el('img', '');
+    image.width = image.height = 20;
+    image.alt = '';
+    image.onload = () => badge.replaceChildren(image);
+    image.src = commit.avatarUri;
+  }
   badge.title = commit.avatarName || commit.author || '';
   badge.setAttribute('aria-hidden', 'true');
   return badge;

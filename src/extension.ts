@@ -195,7 +195,9 @@ export function activate(context: vscode.ExtensionContext): void {
     let firstPage = unified || branch || reveal ? undefined : service.log({ cursor, all: true, limit: initialLimit, signal: logRequest.signal });
     // The panel may close before ready consumes these promises.
     void firstPage?.then(() => mark('commits', logStart), () => {}).finally(() => previewRequest.abort());
-    panel = vscode.window.createWebviewPanel('ideaGitGraph', 'Git Graph', vscode.ViewColumn.One, { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [vscode.Uri.joinPath(context.extensionUri, 'out', 'webview'), vscode.Uri.joinPath(context.extensionUri, 'out', 'src'), vscode.Uri.joinPath(context.extensionUri, 'media'), vscode.Uri.joinPath(context.extensionUri, 'node_modules', '@vscode', 'codicons', 'dist')] });
+    const avatarRoots = [vscode.Uri.joinPath(selectedRepository.rootUri, '.vscode', 'avatars')];
+    if (context.globalStorageUri) avatarRoots.push(vscode.Uri.joinPath(context.globalStorageUri, 'avatars'));
+    panel = vscode.window.createWebviewPanel('ideaGitGraph', 'Git Graph', vscode.ViewColumn.One, { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [...avatarRoots, vscode.Uri.joinPath(context.extensionUri, 'out', 'webview'), vscode.Uri.joinPath(context.extensionUri, 'out', 'src'), vscode.Uri.joinPath(context.extensionUri, 'media'), vscode.Uri.joinPath(context.extensionUri, 'node_modules', '@vscode', 'codicons', 'dist')] });
     const currentPanel = panel;
     function finishReveal(shown: boolean) {
       if (reveal?.repo.rootUri.fsPath === selectedRepository.rootUri.fsPath) {
@@ -220,7 +222,7 @@ export function activate(context: vscode.ExtensionContext): void {
     const js = currentPanel.webview.asWebviewUri(vscode.Uri.joinPath(context.extensionUri, 'out', 'webview', 'main.js'));
     const codicons = currentPanel.webview.asWebviewUri(vscode.Uri.joinPath(context.extensionUri, 'node_modules', '@vscode', 'codicons', 'dist', 'codicon.css'));
     const settings = presentationSettings(vscode, selectedRepository.rootUri, !!unified);
-    const { nonce, meta } = webviewSecurity(currentPanel.webview, { icons: true });
+    const { nonce, meta } = webviewSecurity(currentPanel.webview, { icons: true, images: true });
     const graphHtml = `<!DOCTYPE html><html><head><meta charset="UTF-8">${meta}<meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="${codicons}"><link rel="stylesheet" href="${css}"></head><body><script nonce="${nonce}">(${panelKeys})();</script><script nonce="${nonce}" src="${parser}"></script><script nonce="${nonce}" src="${activityScript}"></script><script nonce="${nonce}" src="${collapseScript}"></script><script nonce="${nonce}" src="${js}" data-unified="${!!unified}"></script></body></html>`;
     registerBrowseCommand(currentPanel, unified, () => service?.repository, browse);
     if (unified) {
@@ -249,11 +251,19 @@ export function activate(context: vscode.ExtensionContext): void {
     const links = new ReviewCache<ReturnType<typeof issueLinks>>();
     const origin = selectedRepository.state.remotes?.find(remote => remote.name === 'origin')?.fetchUrl;
     let provider: ReturnType<typeof reviewProvider>;
-    const installed = (id: string) => !!vscode.extensions?.getExtension?.(id);
-    if (origin && (installed('GitHub.vscode-pull-request-github') || installed('GitLab.gitlab-workflow'))) {
-      void vscode.commands.getCommands(true).then(commands => {
-        provider = reviewProvider(origin, installed, commands);
-      }, () => {});
+    const installed = (id: string) => !!vscode.extensions?.getExtension?.(id)?.isActive;
+    let review: { branch: string; label: string } | undefined;
+    async function updateReview() {
+      const branch = selectedRepository.state.HEAD?.name;
+      if (!origin || !branch || unified || !vscode.workspace.isTrusted ||
+          !(installed('GitHub.vscode-pull-request-github') || installed('GitLab.gitlab-workflow'))) return;
+      provider = reviewProvider(origin, installed, await vscode.commands.getCommands(true));
+      if (!provider) return;
+      const label = await (await import('./commands/graph')).reviewLabel(provider, selectedRepository);
+      if (label && branch === selectedRepository.state.HEAD?.name && !lifetime.signal.aborted) {
+        review = { branch, label };
+        void send({ type: 'refDelta', metadata: { review } });
+      }
     }
     let detailRequest = new AbortController();
     const cancelDetails = () => {
@@ -332,7 +342,7 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       const emptyRemotes = (selectedRepository.state.remotes ?? []).map(r => r.name).filter(name => !remotes.has(name));
       trackedNames = new Set(tree.tracked.map(name => 'refs/heads/' + name));
-      return { ...tree, trackingGeneration: ++trackingGeneration, pinned: pins.visible(items), emptyRemotes, head: short(items.find(ref => ref.head)?.name ?? '') };
+      return { ...tree, ...(review && { review }), trackingGeneration: ++trackingGeneration, pinned: pins.visible(items), emptyRemotes, head: short(items.find(ref => ref.head)?.name ?? '') };
     };
     const activeName = selectedRepository.state.HEAD?.name;
     let pendingTree: ReturnType<typeof branchTree> | undefined;
@@ -340,6 +350,7 @@ export function activate(context: vscode.ExtensionContext): void {
     let streamedGeneration = -1;
     let previousTree: ReturnType<typeof branchTree> | undefined;
     const readSidebar = async (git: GitService, signal: AbortSignal, initial = false) => {
+      void updateReview().catch(() => {});
       const start = performance.now();
       let branches: ReturnType<typeof branchTree> | undefined;
       let reset = true;
@@ -612,7 +623,11 @@ export function activate(context: vscode.ExtensionContext): void {
         const state = selectedRepository.state;
         const rows = page.map(commit => ({ ...commit, localCommit: local?.known.has(commit.hash) || undefined, bisect: bisect.marks.get(commit.hash), suspect: graph?.suspects.has(commit.hash) || undefined, refs: (byHash.get(commit.hash) || []).map(ref => ref.name).filter(name =>
             !myRefs || !/^refs\/(heads|remotes)\//.test(name) || myRefs.has(name)) }));
-        if (config.get('graph.showAvatars', false)) await resolveAvatars(git.repository, rows, signal);
+        if (config.get('graph.showAvatars', false)) await resolveAvatars(git.repository, rows, signal, {
+          directories: avatarRoots.map(uri => uri.fsPath),
+          mapping: config.get<Record<string,string>>('graph.avatarFiles', {}) ?? {},
+          uri: path => currentPanel.webview.asWebviewUri(vscode.Uri.file(path)).toString()
+        });
         if (previewKey && !append && !jump && !history.offset && !refreshTimer) {
           allPreview = { key: previewKey, rows: rows.slice(0, initialLimit) };
         }
@@ -784,7 +799,8 @@ export function activate(context: vscode.ExtensionContext): void {
       try {
         if (!vscode.workspace.isTrusted) throw new Error(t('Workspace trust is required'));
         if (isRecord(raw) && raw.type === 'activeReview') {
-          if (provider && raw.hash === selectedRepository.state.HEAD?.commit)
+          if (provider && installed(provider.id) && ((typeof raw.hash === 'string' && raw.hash === selectedRepository.state.HEAD?.commit) ||
+              (typeof raw.branch === 'string' && raw.branch === selectedRepository.state.HEAD?.name)))
             await (await import('./commands/graph')).activeReview(provider, selectedRepository);
           return;
         }

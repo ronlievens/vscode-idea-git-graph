@@ -88,7 +88,11 @@ export function reviewProvider(remote: string, installed: (id: string) => boolea
     .find(name => commands.includes(name));
   if (!command) return;
   const root = 'https://' + match[1] + '/' + match[2].replace(/\.git$/i, '');
-  return {id, command, root, issues: root + (github ? '/issues/<num>' : '/-/issues/<num>')};
+  const checkout = (github ? ['pr.pick','pr.checkoutFromQuickPick'] : ['gl.checkoutMr','gl.checkoutMergeRequest'])
+    .find(name => commands.includes(name));
+  const threads = ['workbench.panel.comments.focus','workbench.action.focusCommentsPanel','github:activePullRequest.focus']
+    .find(name => commands.includes(name));
+  return {id, command, root, checkout, threads, issues: root + (github ? '/issues/<num>' : '/-/issues/<num>')};
 }
 
 export class ReviewCache<T> {
