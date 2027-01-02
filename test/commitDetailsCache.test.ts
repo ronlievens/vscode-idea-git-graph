@@ -119,3 +119,13 @@ test('binary streams enforce exact byte caps and preserve arbitrary bytes', asyn
   const block = Buffer.alloc(1024);
   await assert.rejects(assemblePatch(Array(patchLimit / 1024 + 1).fill(block)), RangeError);
 });
+
+test('tabs share frozen metadata while replacement commits retain distinct values', async () => {
+  const { shareMetadata } = await import('../src/commitDetailsCache');
+  const value = { hash: hash(42), parents: [], subject: 'one', body: '', author: '', date: '', email: '',
+    committer: { name: '', email: '', date: '' } };
+  const shared = shareMetadata(value);
+  assert.equal(shareMetadata({ ...value }), shared);
+  assert.ok(Object.isFrozen(shared.parents) && Object.isFrozen(shared.committer));
+  assert.notEqual(shareMetadata({ ...value, subject: 'two' }), shared);
+});

@@ -86,6 +86,16 @@ async function benchmark() {
         if (page.length !== limit || ms >= budget || block >= 16) throw Error(phase + ' first page gate failed');
       } finally { clearInterval(timer); probe.dispose(); }
     }
+    const sidebarStart = performance.now();
+    let firstBatch;
+    const pin = 'refs/remotes/origin/b1';
+    await service.indexedRefs(signal, () => {}, batch => {
+      if (firstBatch !== undefined) return;
+      firstBatch = performance.now() - sidebarStart;
+      if (!batch[0].head || !batch.some(ref => ref.name === pin)) throw Error('Priority refs missing');
+    }, [pin]);
+    report({firstSidebarBatchMs:firstBatch});
+    if (!(firstBatch < 250)) throw Error('Slow first sidebar batch');
     const controller = new AbortController();
     const pending = service.log({all:true, skip:0, limit:size, signal:controller.signal});
     const abortStart = performance.now();

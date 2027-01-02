@@ -44,6 +44,9 @@ const startup = cleanup().catch(() => {});
 // A page can occupy multiple independently byte-limited files.
 export class CommitWindow<T extends { hash: string }> {
   private pinned = 0;
+  private prefetchedBytes = 0;
+  // Leave room for details, ref indexes, worker messages and the current page.
+  private readonly rowBudget = 96 << 20;
 
   // Active rows are pinned while the host and renderer both display them.
   // Reserve space for both copies and their decoded strings.
@@ -51,6 +54,9 @@ export class CommitWindow<T extends { hash: string }> {
     const bytes = rows.length < 32 ? 4 * Buffer.byteLength(JSON.stringify(rows)) : await this.codec.convert<number>({ measure: rows }, signal);
     await exclusive(async () => {
       signal.throwIfAborted();
+      if (bytes > this.rowBudget) throw new RangeError('Active graph exceeds row budget');
+      if (bytes + this.prefetchedBytes > this.rowBudget)
+        for (const page of this.prefetch.keys()) release(page);
       const delta = bytes - this.pinned;
       while (memory.size && used + delta > quota) release(memory.keys().next().value!);
       while (used + delta > quota) {
@@ -156,9 +162,10 @@ export class CommitWindow<T extends { hash: string }> {
       if (!paths) continue;
       const bytes = 4 * paths.reduce((sum, path) => sum + (lru.get(path) ?? 0), 0);
       while (memory.size && used + bytes > quota) release(memory.keys().next().value!);
-      if (!bytes || used + bytes > quota) continue;
+      if (!bytes || used + bytes > quota || this.pinned + this.prefetchedBytes + bytes > this.rowBudget) continue;
+      this.prefetchedBytes += bytes;
       used += bytes;
-      memory.set(paths, () => { used -= bytes; this.prefetch.delete(paths); });
+      memory.set(paths, () => { used -= bytes; this.prefetchedBytes -= bytes; this.prefetch.delete(paths); });
       this.prefetch.set(paths, this.read(paths).catch(() => undefined));
     }
   }

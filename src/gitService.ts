@@ -1,3 +1,4 @@
+import { shareMetadata } from './commitDetailsCache';
 import { truncatedDiff } from './gitProcess';
 import { records } from './gitProcess';
 import { homedir } from 'node:os';
@@ -98,8 +99,8 @@ const detailFormat = '%H%x00%P%x00%an%x00%ae%x00%aI%x00%s%x00%b%x00%cn%x00%ce%x0
 const detailDiff = ['--no-ext-diff', '--no-textconv', '--find-renames', '-l200', '--raw', '--no-abbrev', '-z'];
 
 function commitMetadata([hash, parents, author, email, date, subject, body, name, address, time]: string[]): CommitMetadata {
-  return { hash, parents: parents ? parents.split(' ') : [], author, email, date, subject, body,
-    committer: { name, email: address, date: time } };
+  return shareMetadata({ hash, parents: parents ? parents.split(' ') : [], author, email, date, subject, body,
+    committer: { name, email: address, date: time } });
 }
 
 // Git can split a rename pair or a path containing newlines across stdout chunks.
@@ -595,6 +596,7 @@ export class GitService {
         const first = (ref: Ref) => ref.name.startsWith('refs/heads/') || pinned.has(ref.name);
         for (const tier of [true, false]) {
           const list = cached.refs.filter(ref => first(ref) === tier);
+          if (tier) list.sort((a,b) => Number(b.head) - Number(a.head) || Number(pinned.has(b.name)) - Number(pinned.has(a.name)));
           for (const ref of list) ordered.push(ref);
           for (let i = 0; i < list.length; i += 512) delta(list.slice(i, i + 512));
         }
@@ -666,7 +668,7 @@ export class GitService {
     const tiers = subset ? [subset] : delta ? [['refs/heads', ...priority], ['refs/remotes', 'refs/tags']] : [['refs/heads', 'refs/remotes', 'refs/tags']];
     for (const patterns of tiers) {
       let pending = '';
-      await this.run(['for-each-ref', '--sort=-committerdate', '--sort=-creatordate',
+      await this.run(['for-each-ref', '--sort=-committerdate', '--sort=-creatordate', ...(delta && firstTier ? ['--sort=-HEAD'] : []),
         '--format=%(refname)%00%(objectname)%00%(HEAD)%00%(symref)%00%(upstream:remotename)%00%(objecttype)%00%(committerdate:unix)',
         ...patterns], undefined, signal, chunk => {
         const lines = (pending + chunk).split('\n');

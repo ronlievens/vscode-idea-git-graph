@@ -90,3 +90,22 @@ export class CommitDetailsCache {
     return detail;
   }
 }
+
+// Share only immutable commit fields. Git replacement refs can change the
+// metadata behind a hash, so compare the parsed values before reusing them.
+const metadata = new Map<string, CommitMetadata>();
+export function shareMetadata(value: CommitMetadata) {
+  const prior = metadata.get(value.hash);
+  if (prior && prior.body === value.body && prior.subject === value.subject && prior.email === value.email &&
+      prior.author === value.author && prior.date === value.date && prior.parents.join() === value.parents.join() &&
+      prior.committer.name === value.committer.name && prior.committer.email === value.committer.email &&
+      prior.committer.date === value.committer.date) return prior;
+  Object.freeze(value.parents);
+  Object.freeze(value.committer);
+  Object.freeze(value);
+  if (value.body.length + value.subject.length <= 4096 && JSON.stringify(value).length <= 8192) {
+    if (metadata.size >= 256) metadata.delete(metadata.keys().next().value!);
+    metadata.set(value.hash, value);
+  }
+  return value;
+}
