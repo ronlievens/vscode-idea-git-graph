@@ -299,6 +299,15 @@ export class GitService {
     return (await this.commitHashes([value], signal))[0];
   }
 
+  async mergeBase(base: string, head: string, signal?: AbortSignal) {
+    if (!isArgument(base) || !isArgument(head)) throw new Error(t('Invalid revision'));
+    const [baseHash, headHash] = await Promise.all([this.revision(base, signal), this.revision(head, signal)]);
+    const result = await this.run(['merge-base', baseHash, headHash], undefined, signal);
+    const hash = result.trim();
+    if (!isHash(hash)) throw new Error(t('Cannot find a common ancestor for these revisions.'));
+    return hash;
+  }
+
   private async commitHashes(values: string[], signal?: AbortSignal) {
     return (await this.targets(values, signal)).map(({ hash, type }, i) => {
       if (type !== 'commit') throw new Error(t("'{0}' points to a {1} object and has no commit history.", values[i], type));

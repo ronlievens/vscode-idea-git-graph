@@ -52,6 +52,7 @@ import { commitsPatch } from './patches';
 import { realpath } from 'node:fs/promises';
 import { basename, relative, sep } from 'node:path';
 import { revisionContent, revisionScheme, revisionUri } from './revisionUri';
+import { registerReviewRevisionProvider } from './prReview/reviewSession';
 import { registerRepositoryCommands, pickRepository, pickPatchDestination, savePatch, openComparison } from './commands/repository';
 import { routeSidebarCommand, registerGraphCommands, registerBrowseCommand, registerQuickSelectBranch } from './commands/graph';
 import { registerFileCommands } from './commands/files';
@@ -141,6 +142,7 @@ export function activate(context: vscode.ExtensionContext) {
     }
   });
   context.subscriptions.push(contentProvider);
+  registerReviewRevisionProvider(context, async repository => (await getGitRepository(repository))?.rootUri.fsPath);
   let quickSelect: (() => void) | undefined;
   context.subscriptions.push(registerQuickSelectBranch(async () => {
     await openGraph();
